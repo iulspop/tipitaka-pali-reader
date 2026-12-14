@@ -185,6 +185,11 @@ extension _Reading on _WorkspaceState {
                       overflow: TextOverflow.ellipsis,
                       style: p.style('reader/section-desktop', p.action))))));
 
+  // Chant headings travel with the text. A second, fixed title would
+  // repeat the current chant whenever its heading scrolls into view.
+  bool get inlineChants =>
+      wide && loc.layout != Layout.split && isChantingBook(loc.place.book);
+
   Widget reader() {
     if (error != null) {
       return Center(
@@ -193,6 +198,7 @@ extension _Reading on _WorkspaceState {
     if (lines.isEmpty) return const Center(child: CircularProgressIndicator());
     final split = loc.layout == Layout.split;
     final showHeading = !immersive &&
+        !inlineChants &&
         flowTitles.isEmpty &&
         section != null &&
         (openingDocument == null || split);
@@ -463,7 +469,9 @@ extension _Reading on _WorkspaceState {
             : loc.companionLanguage.isEmpty
                 ? (englishOnly ? libraryLabel(doc.label) : '')
                 : translated;
-    final roman = englishOnly || script == Script.roman;
+    final roman = englishOnly ||
+        script == Script.roman ||
+        isChantingBook(doc.place?.book ?? '');
     final titleColor = switch (p.mode) {
       TprMode.night => const Color(0xffebc484),
       TprMode.highContrast => p.action,
@@ -608,7 +616,10 @@ extension _Reading on _WorkspaceState {
                     ]);
                   }
                   final line = items[i - 1];
-                  if (!other && i == 1 && line == promotedHeading) {
+                  if (!other &&
+                      i == 1 &&
+                      line == promotedHeading &&
+                      (!inlineChants || opening != null)) {
                     return const SizedBox.shrink();
                   }
                   final anchorKey = i == (prependAnchor[other] ?? 1)
@@ -627,7 +638,11 @@ extension _Reading on _WorkspaceState {
                       return KeyedSubtree(key: anchorKey, child: header);
                     }
                   }
-                  final language = other ? loc.companionLanguage : loc.language;
+                  final language = line.englishProse
+                      ? 'en'
+                      : other
+                          ? loc.companionLanguage
+                          : loc.language;
                   final translated =
                       language.isNotEmpty && line.translation.isNotEmpty;
                   final text = translated ? line.translation : line.pali;
@@ -667,58 +682,104 @@ extension _Reading on _WorkspaceState {
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (language.isNotEmpty && !translated)
+                            if (language.isNotEmpty &&
+                                !translated &&
+                                !isChantingBook(line.place.book))
                               Text('Translation unavailable · Pāḷi',
                                   style: p.style('ui/label', p.muted)),
-                            _Line(
-                                center: s.chant ||
-                                    (!wide &&
-                                        loc.layout != Layout.split &&
-                                        text.trim().endsWith("?")),
-                                text: text,
-                                script: translated ? Script.roman : script,
-                                style: style.copyWith(
-                                    color: active && playing ? p.action : null,
-                                    fontFamily: translated ? 'TPR Serif' : font,
-                                    fontSize: s.textSize,
-                                    height: s.lineSpacing),
-                                selected:
-                                    word != null && occurrence == line.place.key
-                                        ? occurrenceStart
-                                        : -1,
-                                marks: marks.where((m) =>
-                                    m.language == (translated ? language : "")),
-                                speaking: active &&
-                                        (translated
-                                            ? activeVoice == language
-                                            : activeVoice == TtsPlan.pali)
-                                    ? (offset, end)
-                                    : null,
-                                onWord: translated
-                                    ? (loc.layout == Layout.split && !other
-                                        ? (_, __) => align(line)
-                                        : null)
-                                    : (v, start) {
-                                        occurrence = line.place.key;
-                                        occurrenceStart = start;
-                                        if (player && !other) {
-                                          pause();
-                                          speaking = i - 1;
-                                          offset = start;
-                                          end = start + v.length;
-                                        }
-                                        if (loc.layout == Layout.split &&
-                                            !other) {
-                                          align(line);
-                                        }
-                                        define(v);
-                                      },
-                                onHover: translated ? null : previewWord,
-                                onLeave: hidePreview,
-                                onSelection: (value, start) => selection(
-                                    line, value, start,
-                                    language: translated ? language : '')),
-                            if (interleaved)
+                            if (line.chantNote)
+                              Text.rich(
+                                  TextSpan(children: [
+                                    for (final (piece, bold) in _chantPieces(
+                                        line.pali, line.chantMarks, 0))
+                                      TextSpan(
+                                          text: piece,
+                                          style: bold
+                                              ? const TextStyle(
+                                                  fontWeight: FontWeight.bold)
+                                              : null)
+                                  ]),
+                                  style: p.style('ui/label', p.muted))
+                            else if (inlineChants && line.heading)
+                              Builder(
+                                  builder: (context) => Padding(
+                                      padding: EdgeInsets.only(
+                                          top: i == 1 ? 40 : 16),
+                                      child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: InkWell(
+                                              onTap: () async {
+                                                final heading =
+                                                    await corpus.at(line.place);
+                                                if (context.mounted) {
+                                                  sections(
+                                                      target: heading,
+                                                      anchor: context);
+                                                }
+                                              },
+                                              child: Text(text,
+                                                  style: p.style(
+                                                      'reader/section-desktop',
+                                                      p.action))))))
+                            else
+                              _Line(
+                                  center: s.chant ||
+                                      (!wide &&
+                                          loc.layout != Layout.split &&
+                                          text.trim().endsWith("?")),
+                                  text: text,
+                                  chantMarks: !translated && script == Script.roman
+                                      ? line.chantMarks
+                                      : const [],
+                                  script: translated || (line.heading && isChantingBook(line.place.book))
+                                      ? Script.roman
+                                      : script,
+                                  style: style.copyWith(
+                                      color:
+                                          active && playing ? p.action : null,
+                                      fontFamily:
+                                          translated ? 'TPR Serif' : font,
+                                      fontSize: s.textSize,
+                                      height: s.lineSpacing),
+                                  selected: word != null && occurrence == line.place.key
+                                      ? occurrenceStart
+                                      : -1,
+                                  marks: marks.where((m) =>
+                                      m.language ==
+                                      (translated ? language : "")),
+                                  speaking: active &&
+                                          (translated
+                                              ? activeVoice == language
+                                              : activeVoice == TtsPlan.pali)
+                                      ? (offset, end)
+                                      : null,
+                                  onWord: translated
+                                      ? (loc.layout == Layout.split && !other
+                                          ? (_, __) => align(line)
+                                          : null)
+                                      : (v, start) {
+                                          occurrence = line.place.key;
+                                          occurrenceStart = start;
+                                          if (player && !other) {
+                                            pause();
+                                            speaking = i - 1;
+                                            offset = start;
+                                            end = start + v.length;
+                                          }
+                                          if (loc.layout == Layout.split &&
+                                              !other) {
+                                            align(line);
+                                          }
+                                          define(v);
+                                        },
+                                  onHover: translated ? null : previewWord,
+                                  onLeave: hidePreview,
+                                  onSelection: (value, start) => selection(line, value, start,
+                                      language: translated ? language : '')),
+                            if (interleaved &&
+                                !line.englishProse &&
+                                (!isChantingBook(line.place.book) ||
+                                    line.translation.isNotEmpty))
                               Padding(
                                   padding:
                                       const EdgeInsets.only(left: 15, top: 4),
@@ -780,7 +841,26 @@ extension _Reading on _WorkspaceState {
   }
 }
 
+// Split only the paint spans. Each syllable keeps the whole word's tap
+// recognizer, dictionary lookup range and playback position.
+Iterable<(String, bool)> _chantPieces(
+    String text, List<int> marks, int start) sync* {
+  var cursor = 0;
+  var marked = false;
+  for (final edge in marks) {
+    final end = edge - start;
+    if (end >= text.length) break;
+    if (end > cursor) {
+      yield (text.substring(cursor, end), marked);
+      cursor = end;
+    }
+    marked = !marked;
+  }
+  if (cursor < text.length) yield (text.substring(cursor), marked);
+}
+
 class _Line extends StatefulWidget {
+  final List<int> chantMarks;
   final bool center;
   final String text;
   final Script script;
@@ -793,7 +873,8 @@ class _Line extends StatefulWidget {
   final VoidCallback onLeave;
   final void Function(String, int) onSelection;
   const _Line(
-      {required this.center,
+      {this.chantMarks = const [],
+      required this.center,
       required this.text,
       required this.script,
       required this.style,
@@ -908,20 +989,34 @@ class _LineState extends State<_Line> {
             ? null
             : () => widget.onWord!(raw, match.start);
       final displayStart = ranges.last.$1;
-      parts.add(TextSpan(
-          text: display,
-          recognizer: tap,
-          onEnter: selected
-              ? null
-              : (e) => enter(raw, display, displayStart, e.position),
-          onExit: (_) => widget.onLeave(),
-          style: TextStyle(
-              color: selected || spoken ? p.action : null,
-              decoration: spoken ? TextDecoration.underline : null,
-              decorationColor:
-                  p.mode == TprMode.paper ? p.gold : p('mark/current'),
-              decorationThickness: 2,
-              backgroundColor: marked || selected ? p.selected : null)));
+      void addPiece(String piece, bool tone) {
+        parts.add(TextSpan(
+            text: piece,
+            recognizer: tap,
+            onEnter: selected
+                ? null
+                : (e) => enter(raw, display, displayStart, e.position),
+            onExit: (_) => widget.onLeave(),
+            style: TextStyle(
+                color: selected || spoken ? p.action : null,
+                decoration: spoken || tone ? TextDecoration.underline : null,
+                decorationColor: !spoken
+                    ? null
+                    : p.mode == TprMode.paper
+                        ? p.gold
+                        : p('mark/current'),
+                decorationThickness: spoken ? 2 : 1,
+                backgroundColor: marked || selected ? p.selected : null)));
+      }
+
+      if (widget.chantMarks.isEmpty) {
+        addPiece(display, false);
+      } else {
+        for (final (piece, tone)
+            in _chantPieces(display, widget.chantMarks, match.start)) {
+          addPiece(piece, tone);
+        }
+      }
       cursor = match.end;
     }
     punctuation(text.length);

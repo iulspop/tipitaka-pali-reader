@@ -135,25 +135,8 @@ extension _Library on _WorkspaceState {
           child: Text('Open a text to see its contents.',
               style: p.style('ui/body', p.muted)));
     }
-    final document =
-        current.path.where((n) => n.isLibraryDocument).lastOrNull ??
-            (linkedFrom != null
-                ? current
-                : current.parent?.place != null
-                    ? current.parent!
-                    : current);
-    final entries = <(Branch, int)>[];
-    void append(Branch n, int depth) {
-      if (n.isLibraryDocument) return;
-      if (n.place != null) entries.add((n, depth));
-      for (final child in n.children) {
-        append(child, depth + 1);
-      }
-    }
-
-    for (final child in document.children) {
-      append(child, 0);
-    }
+    final document = outlineDocument(current);
+    final entries = _outline(document);
     final ref = linkedFrom?.ref ?? document.ref;
     final category = linkedFrom == null
         ? null
@@ -166,7 +149,7 @@ extension _Library on _WorkspaceState {
           source: loc.librarySource);
     }
 
-    final activeIndex = entries.indexWhere((e) => e.$1 == current);
+    final activeIndex = _activeSection(entries, current);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
           padding: const EdgeInsets.fromLTRB(23, 30, 23, 0),
@@ -204,7 +187,7 @@ extension _Library on _WorkspaceState {
                 itemCount: entries.length,
                 itemBuilder: (context, index) {
                   final (entry, depth) = entries[index];
-                  final active = entry == current;
+                  final active = index == activeIndex;
                   return Semantics(
                       selected: active,
                       child: InkWell(

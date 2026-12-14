@@ -387,7 +387,7 @@ extension _ReaderMenus on _WorkspaceState {
 
 extension _LayoutMenu on _WorkspaceState {
   void layoutMenu({bool preferSplit = false}) {
-    final available = readerLanguages(corpus);
+    final available = documentLanguages;
     final langs = {
       if (available.contains(mainTranslation)) mainTranslation,
       ...available

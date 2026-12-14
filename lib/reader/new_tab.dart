@@ -322,7 +322,8 @@ class _NewTabState extends State<_NewTab> {
       for (final (label, key) in const [
         ('Commentaries', 'Aṭṭhakathā'),
         ('Subcommentaries', 'Ṭīkā'),
-        ('Other works', 'Añña')
+        ('Other works', 'Añña'),
+        ('Chanting', 'Chanting')
       ])
         link(
             Row(children: [

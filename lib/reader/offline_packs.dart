@@ -73,8 +73,9 @@ class _OfflinePacksState extends State<OfflinePacks> {
             onPressed: () => cancelled = true,
             child: const Text('Pause download')),
       if (status.isNotEmpty) Text(status),
-      choice(corpus.books[widget.book]?.label ?? widget.book,
-          corpus.packs(book: widget.book, language: widget.language)),
+      if (corpus.volumes.containsKey(widget.book))
+        choice(corpus.books[widget.book]?.label ?? widget.book,
+            corpus.packs(book: widget.book, language: widget.language)),
       choice('Pāḷi search index', corpus.packs(index: true)),
       choice('Digital Pāḷi Dictionary', corpus.packs(dictionary: true)),
       for (final lang in corpus.languages)

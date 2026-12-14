@@ -69,6 +69,7 @@ const ends = {
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('Simplified Vinaya and Abhidhamma keep distinct chapter targets',
       () async {
     final release = ReleaseData();

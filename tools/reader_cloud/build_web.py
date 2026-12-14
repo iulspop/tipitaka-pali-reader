@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     js = worker.read_text()
     if 'const CORE = [' not in js:
         raise SystemExit('Review Flutter offline bootstrap after SDK change')
-    worker.write_text(js.replace('const CORE = [', 'const CORE = ["./", ', 1))
+    worker.write_text(js.replace('const CORE = [', 'const CORE = ["./", "assets/assets/chanting.json.gz", ', 1))
     dest = site / 'content'
     dest.mkdir()
     manifest = (content / 'manifest.json').read_text()

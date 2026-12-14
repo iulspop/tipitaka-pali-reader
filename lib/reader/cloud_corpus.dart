@@ -24,6 +24,7 @@ class CloudCorpus extends Corpus {
     final catalog = await store.get(manifest['catalog']) as List;
     populate(
         (catalog[0] as List).cast<DbRow>(), (catalog[1] as List).cast<DbRow>());
+    await loadChanting();
     headings = (catalog[2] as List).cast<DbRow>();
     for (final row in headings) {
       (_byBook[row['book_id'] as String] ??= []).add(row);
@@ -45,10 +46,12 @@ class CloudCorpus extends Corpus {
   @override
   Future<List<DbRow>> headingRows() async => headings;
   @override
-  Future<List<Branch>> tree(String id) async =>
-      _trees.putIfAbsent(id, () => branches(id, _byBook[id] ?? []));
+  Future<List<Branch>> tree(String id) async => isChantingBook(id)
+      ? await super.tree(id)
+      : _trees.putIfAbsent(id, () => branches(id, _byBook[id] ?? []));
   @override
   Future<Place?> fromPage(String book, int page) async {
+    if (isChantingBook(book)) return super.fromPage(book, page);
     for (final r in await store.get(manifest['pages']) as List) {
       if (r[0] == book && r[1] >= page) return Place(r[2], r[3], r[4]);
     }
@@ -108,6 +111,10 @@ class CloudCorpus extends Corpus {
       bool variants = false,
       int count = 100,
       bool before = false}) async {
+    if (isChantingBook(p.book)) {
+      return super.read(p,
+          language: language, variants: variants, count: count, before: before);
+    }
     if (!volumes.containsKey(p.book) || blocks(p.book).isEmpty) return [];
     final packs = blocks(p.book);
     final result = <Passage>[];
@@ -280,7 +287,7 @@ class CloudCorpus extends Corpus {
   }
 
   @override
-  Stream<List<Passage>> passages(String query,
+  Stream<List<Passage>> indexedPassages(String query,
       {String? book, bool exact = false, String language = ''}) async* {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return;

@@ -491,6 +491,11 @@ extension _ReaderTools on _WorkspaceState {
           return;
         }
         track = nextTrack;
+        if ((ending == _Ending.section && nextTrack.starts.isEmpty) ||
+            (ending == _Ending.next &&
+                isChantingBook(lines[speaking].place.book))) {
+          ending = _Ending.stop;
+        }
         refresh();
       }
 
@@ -503,7 +508,7 @@ extension _ReaderTools on _WorkspaceState {
         if (spokenPart >= languages.length) spokenPart = 0;
         final lang = languages[spokenPart];
         final pali = lang == TtsPlan.pali;
-        final text = pali ? row.pali : row.translation;
+        final text = row.speechText(pali);
         final map = SpeechMap(text,
             start: offset < text.length ? offset : 0, pali: pali);
         if (map.text.trim().isNotEmpty) {
@@ -568,6 +573,16 @@ extension _ReaderTools on _WorkspaceState {
           final current = track;
           if (current != null && current.index.containsKey(row.place.key)) {
             final nextIndex = current.index[row.place.key]! + 1;
+            if (ending == _Ending.section) {
+              final start = current.loopStart(nextIndex);
+              if (start != null) {
+                if (!heard) break;
+                heard = false;
+                await _moveTo(current, start, id);
+                continue;
+              }
+              if (nextIndex == current.rows.length) break;
+            }
             if (nextIndex == current.rows.length) {
               if (!heard || ending == _Ending.stop) break;
               var target = current;

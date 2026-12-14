@@ -41,6 +41,7 @@ part 'lacquer.dart';
 part 'tab_search.dart';
 part 'tab_shortcuts.dart';
 part 'discovery.dart';
+part 'floating_contents.dart';
 part 'palette.dart';
 part 'new_tab.dart';
 part 'reading.dart';
@@ -80,6 +81,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   Corpus get corpus => widget.corpus;
   late final s = Session(Prefs.instance, window: ReaderWindows.secondary);
   Location get loc => s.current;
+  List<String> get documentLanguages =>
+      isChantingBook(loc.place.book) ? const ['en'] : readerLanguages(corpus);
   final tabSearchKey = GlobalKey();
   final scaffold = GlobalKey<ScaffoldState>();
   final addressAnchor = GlobalKey();
@@ -434,9 +437,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     return true;
   }
 
+  Branch? pendingSection;
+  final contentsKey = GlobalKey<_FloatingContentsState>();
+
   void escape() {
     if (scaffold.currentState?.isDrawerOpen == true) {
       scaffold.currentState!.closeDrawer();
+    } else if (contentsKey.currentState?.open == true) {
+      contentsKey.currentState!.close();
     } else if (preview != null) {
       hidePreview();
     } else {
@@ -449,7 +457,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     continuous = s.continuousFlow;
     documentRange = companionRange = null;
     appliedLayout = s.prefs.getString(Session.layoutKey);
-    s.readingLayout?.apply(loc, corpus, readerLanguages(corpus));
+    final layout = s.readingLayout ??
+        (isChantingBook(loc.place.book)
+            ? const ReadingLayout(Layout.interleaved, second: 'en')
+            : null);
+    layout?.apply(loc, corpus, documentLanguages);
     final ticket = ++revision;
     if (player) stop();
     hidePreview();
@@ -460,7 +472,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     immersive = false;
     condensed = false;
     displayed = loc;
-    section = null;
+    section =
+        pendingSection?.place?.key == loc.place.key ? pendingSection : null;
+    pendingSection = null;
     linkedFrom = null;
     promotedHeading = null;
     openingDocument = null;
@@ -695,6 +709,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                                     fit: StackFit.expand,
                                                     children: [
                                                         reader(),
+                                                        if (!phone &&
+                                                            !immersive &&
+                                                            !pinned &&
+                                                            section != null &&
+                                                            error == null)
+                                                          floatingContents(
+                                                              section!),
                                                         if (player &&
                                                             !phone &&
                                                             !immersive)

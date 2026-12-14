@@ -4,6 +4,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import 'voice_pack.dart';
 import 'pratham_text.dart';
+import 'ashoka.dart';
 
 /// Keep inference and lexicon parsing off Flutter's raster and UI threads.
 class VoiceWorker {
@@ -66,9 +67,15 @@ class VoiceWorker {
                     textConditioner: '$dir/text_conditioner.onnx',
                     vocabJson: '$dir/vocab.json',
                     tokenScoresJson: '$dir/token_scores.json')),
-            VoicePack.qwen ||
-            VoicePack.ashoka =>
-              throw StateError('Requires Python voice runtime'),
+            VoicePack.ashoka => sherpa.OfflineTtsModelConfig(
+                numThreads: 2,
+                vits: sherpa.OfflineTtsVitsModelConfig(
+                    model: '$dir/$ashokaModel',
+                    tokens: '$dir/tokens.txt',
+                    noiseScale: .667,
+                    noiseScaleW: .8,
+                    lengthScale: 1.16)),
+            VoicePack.qwen => throw StateError('Requires Python voice runtime'),
             VoicePack.english => sherpa.OfflineTtsModelConfig(
                 numThreads: 2,
                 kokoro: sherpa.OfflineTtsKokoroModelConfig(
@@ -93,7 +100,17 @@ class VoiceWorker {
             request as (String, double, String, SendPort);
         try {
           final sherpa.GeneratedAudio audio;
-          if (words == null) {
+          if (pack == VoicePack.ashoka) {
+            final phones = ashokaPhones(text);
+            if (phones.isEmpty) {
+              response.send(null);
+              continue;
+            }
+            audio = tts.generateWithConfig(
+                text: text,
+                config: sherpa.OfflineTtsGenerationConfig(
+                    speed: rate, phonemeCodepoints: phones));
+          } else if (words == null) {
             audio = tts.generateWithConfig(
                 text: reference == null ? text : plainEnglish(text),
                 config: sherpa.OfflineTtsGenerationConfig(

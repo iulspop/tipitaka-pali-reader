@@ -164,6 +164,7 @@ flutter:
     - assets/fonts/reader/lora-OFL.txt
     - assets/web/
     - assets/reader_titles_en.json.gz
+    - assets/chanting.json.gz
     - assets/papers/
     - assets/icon/icon.png
     - assets/icon/tpr_dictionary.png

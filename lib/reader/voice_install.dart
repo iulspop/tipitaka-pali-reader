@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
 import 'voice_pack.dart';
 import 'python_voice.dart';
+import 'ashoka.dart';
 
 /// Install only the pinned release. Extract in a sibling
 /// directory so a failed download cannot become an active voice.
@@ -15,6 +16,7 @@ class VoiceInstall {
   VoiceInstall(this.home, this.spec);
   Directory get destination => Directory(path.join(home.path, spec.directory));
   Future<bool> valid(Directory dir) async {
+    if (spec == VoicePack.ashoka) return validAshoka(dir);
     for (final entry in spec.files.entries) {
       final file = File(path.join(dir.path, entry.key));
       if (!await file.exists() || await file.length() != entry.value) {
@@ -50,9 +52,9 @@ class VoiceInstall {
     final tmp = await home.createTemp('voice-');
     try {
       final pack = Directory(
-          path.join(tmp.path, spec.usesPython ? 'model' : spec.folder));
-      if (spec.usesPython) {
-        await installPythonVoice(spec, pack, client, progress);
+          path.join(tmp.path, spec.folder.isEmpty ? 'model' : spec.folder));
+      if (spec.folder.isEmpty) {
+        await installVoiceFiles(spec, pack, client, progress);
       } else {
         final archive = File(path.join(tmp.path, 'voice.tar.bz2'));
         final response = await client

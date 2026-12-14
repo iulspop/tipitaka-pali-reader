@@ -81,6 +81,7 @@ class LibraryNames {
   const LibraryNames(this.corpus, this.language, this.script, this.translated);
 
   String label(String raw, [Place? place]) {
+    if (raw == 'Chanting' || isChantingBook(place?.book ?? '')) return raw;
     if (translated) {
       final key = raw == 'Aṅguttaranikāya' ? 'Aṅguttara Nikāya' : raw;
       final name = _groups[language]?[key] ??

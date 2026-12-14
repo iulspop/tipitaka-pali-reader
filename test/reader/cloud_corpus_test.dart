@@ -11,6 +11,7 @@ import 'package:tipitaka_pali/reader/cloud_corpus.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late PackCache cache;
   final url = Uri.parse('https://example.invalid/content/');
@@ -95,6 +96,18 @@ void main() {
     final restart = CloudCorpus(PackStore(url, cache, client, offline: true));
     final n = requests.length;
     await restart.load();
+    final guide = (await restart.titles('Daily Chanting')).first;
+    expect(guide.place.book, 'annya_chant_daily');
+    final chants = await restart.read(guide.place, language: 'en');
+    expect(
+        chants.any((r) => r.translation.contains('the Fortunate One')), isTrue);
+    expect((await restart.tree(guide.place.book)).map((b) => b.label),
+        contains('Reverence'));
+    expect(
+        (await restart.passages('Namo tassa', book: guide.place.book).first)
+            .first
+            .pali,
+        startsWith('Namo tassa'));
     expect((await restart.read(p)).first.pali, lines.first.pali);
     if (corpus.languages.contains('en')) {
       expect(

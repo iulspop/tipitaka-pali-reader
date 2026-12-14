@@ -5,7 +5,7 @@ import 'dart:isolate';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'voice_pack.dart';
-import '../utils/pali_script_converter.dart';
+import 'ashoka.dart';
 
 const _checksums = {
   'si_LK-ashoka-medium.onnx':
@@ -90,18 +90,13 @@ const _wheels = [
   'urllib3==2.8.0',
 ];
 
-const _piperWheels = [
-  'flatbuffers==25.12.19',
-  'numpy==2.5.5',
-  'onnxruntime==1.32.0',
-  'packaging==26.4',
-  'pathvalidate==3.3.1',
-  'piper-tts==1.9.0',
-  'protobuf==7.36.2'
-];
-
 Future<void> _setup(Directory dir, VoicePack spec) async {
-  final ashoka = spec == VoicePack.ashoka;
+  if (Platform.isMacOS &&
+      (Platform.environment.containsKey('APP_SANDBOX_CONTAINER_ID') ||
+          dir.path.contains('/Library/Containers/'))) {
+    throw const FormatException(
+        'This sandboxed build cannot install the Qwen Python runtime');
+  }
   final uv = [
     '/opt/homebrew/bin/uv',
     '/usr/local/bin/uv',
@@ -111,7 +106,7 @@ Future<void> _setup(Directory dir, VoicePack spec) async {
     throw FormatException('Install uv to enable ${spec.model} on this Mac');
   }
   for (final args in [
-    ['venv', '--python', ashoka ? '3.12' : '3.13', 'env'],
+    ['venv', '--python', '3.13', 'env'],
     [
       'pip',
       'install',
@@ -120,7 +115,7 @@ Future<void> _setup(Directory dir, VoicePack spec) async {
       '--no-deps',
       '--only-binary',
       ':all:',
-      ...(ashoka ? _piperWheels : _wheels)
+      ..._wheels
     ],
   ]) {
     final result = await Process.run(uv, ['--no-config', ...args],
@@ -135,10 +130,10 @@ Future<void> _setup(Directory dir, VoicePack spec) async {
 Future<bool> _verified(String file, String digest) => Isolate.run(() async =>
     (await sha256.bind(File(file).openRead()).first).toString() == digest);
 
-Future<void> installPythonVoice(VoicePack spec, Directory dir,
+Future<void> installVoiceFiles(VoicePack spec, Directory dir,
     http.Client client, void Function(double) progress) async {
   await dir.create(recursive: true);
-  await _setup(dir, spec);
+  if (spec.usesPython) await _setup(dir, spec);
   var done = 0;
   for (final entry in spec.files.entries) {
     final target = File('${dir.path}/${entry.key}');
@@ -177,6 +172,7 @@ Future<void> installPythonVoice(VoicePack spec, Directory dir,
       throw const FormatException('Voice checksum mismatch');
     }
   }
+  if (spec == VoicePack.ashoka) await prepareAshoka(dir);
 }
 
 Map<String, String> _rangeHeaders(int size, int block, int start, int end) =>
@@ -193,8 +189,8 @@ class PythonVoice {
   Future<int> render(String text, String file, double speed) async {
     if (_closed) throw StateError('Closed');
     if (_process == null) {
-      final proc = await Process.start('$dir/env/bin/python',
-          ['-I', '-u', '-c', pack == VoicePack.ashoka ? _ashoka : _script],
+      final proc = await Process.start(
+          '$dir/env/bin/python', ['-I', '-u', '-c', _script],
           workingDirectory: dir,
           environment: {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1'});
       if (_closed) {
@@ -206,7 +202,6 @@ class PythonVoice {
       _lines = StreamIterator(
           proc.stdout.transform(utf8.decoder).transform(const LineSplitter()));
     }
-    if (pack == VoicePack.ashoka) text = ashokaText(text);
     _process!.stdin.writeln(jsonEncode([text, file, speed]));
     while (await _lines!.moveNext().timeout(const Duration(seconds: 90))) {
       final line = _lines!.current;
@@ -239,41 +234,4 @@ for line in sys.stdin:
         frames=out.getnframes()
         assert frames>0
     print('duration='+str(round(frames/24)))
-''';
-
-String ashokaText(String source) {
-  final roman = source
-      .toLowerCase()
-      .replaceAll('ṁ', 'ṃ')
-      .replaceAll(RegExp(r'[^a-zāīūṭḍṅñṇḷṃ,;:.!?]+'), ' ')
-      .replaceFirst(RegExp(r'^[\s,;:.!?]+'), '')
-      .trim();
-  // Match the audition's long e/o except before a consonant cluster.
-  final sinhala =
-      TextProcessor.convertFrom(roman, Script.roman).replaceAll('\u200d', '');
-  const longVowels = {'ෙ': 'ේ', 'ො': 'ෝ', 'එ': 'ඒ', 'ඔ': 'ඕ'};
-  return sinhala.replaceAllMapped(
-      RegExp(r'[ෙොඑඔ](?![ක-ෆ]්)'), (m) => longVowels[m[0]]!);
-}
-
-const _ashoka = r'''
-import json, sys, wave
-from piper_tts import PiperVoice, SynthesisConfig
-import numpy as np
-voice=PiperVoice.load('si_LK-ashoka-medium.onnx')
-phonemize=voice.phonemize
-# Keep the short a audible in unstressed syllables of the Sinhala reading.
-def full_a(text):
-    return [['ɐ' if p=='ə' else p for p in line] for line in phonemize(text)]
-voice.phonemize=full_a
-for line in sys.stdin:
-    text,path,speed=json.loads(line)
-    cfg=SynthesisConfig(length_scale=1.16/speed)
-    data=np.concatenate([c.audio_float_array for c in voice.synthesize(text,syn_config=cfg)])
-    assert np.std(data)>0
-    data*=min(.95/np.max(np.abs(data)),.14/np.std(data))
-    with wave.open(path,'wb') as out:
-        out.setparams((1,2,22050,0,'NONE','NONE'))
-        out.writeframes((data*32767).astype('<i2').tobytes())
-    print('duration='+str(round(len(data)*1000/22050)))
 ''';

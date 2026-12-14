@@ -1,13 +1,40 @@
 part of 'workspace.dart';
 
-enum _Ending { stop, repeat, next }
+enum _Ending { stop, section, repeat, next }
 
 class _Track {
   final List<Passage> rows;
   final Branch? next;
   final Map<String, int> index;
-  _Track(this.rows, this.next)
-      : index = {for (var i = 0; i < rows.length; i++) rows[i].place.key: i};
+  final Set<int> starts = {};
+  _Track(this.rows, this.next, Branch document)
+      : index = {for (var i = 0; i < rows.length; i++) rows[i].place.key: i} {
+    var i = 0;
+    for (final (heading, _) in _outline(document)) {
+      while (i < rows.length && rows[i].place.para < heading.place!.para) {
+        i++;
+      }
+      // A chapter immediately followed by its first chant is a title,
+      // not a standalone section to repeat.
+      if (i == rows.length ||
+          (heading.children.isNotEmpty &&
+              heading.children.first.place?.para == heading.place!.para + 1)) {
+        continue;
+      }
+      // Consecutive bilingual headings and rubrics introduce a single chant.
+      if (starts.isNotEmpty &&
+          rows[i].chantMetadata &&
+          rows.getRange(starts.last, i).every((r) => r.chantMetadata)) {
+        starts.remove(starts.last);
+      }
+      starts.add(i);
+    }
+  }
+
+  int? loopStart(int nextIndex) {
+    if (nextIndex != rows.length && !starts.contains(nextIndex)) return null;
+    return starts.where((start) => start < nextIndex).lastOrNull;
+  }
 
   // A chapter can be followed by a new division heading before the next
   // numbered discourse. Exclude that heading from the current recording.
@@ -49,7 +76,7 @@ class _Track {
       if (batch.isEmpty) break;
       for (final row in batch) {
         if (boundary != null && row.place.para >= boundary.place!.para) {
-          return _Track(result, next);
+          return _Track(result, next, doc);
         }
         result.add(row);
       }
@@ -57,7 +84,7 @@ class _Track {
       final edge = batch.last.place;
       cursor = Place(edge.book, edge.para, edge.line + 1);
     }
-    return _Track(result, next);
+    return _Track(result, next, doc);
   }
 }
 
@@ -70,7 +97,8 @@ extension _Listening on _WorkspaceState {
   Future<_Track> _loadTrack(Place start, int id) => _Track.load(corpus, start,
       _speechLanguage, s.variants, () => mounted && id == speechId);
 
-  Future<void> _moveTo(_Track target, int index, int id) async {
+  Future<void> _moveTo(_Track target, int index, int id,
+      {double alignment = .25}) async {
     final row = target.rows[index];
     final changingDocument = target != track;
     var i = changingDocument
@@ -117,18 +145,19 @@ extension _Listening on _WorkspaceState {
     refresh();
     await WidgetsBinding.instance.endOfFrame;
     if (mounted && speechId == id && scroll.isAttached) {
-      scroll.jumpTo(index: speaking + 1, alignment: .25);
+      scroll.jumpTo(index: speaking + 1, alignment: alignment);
     }
   }
 
-  Future<void> _seek(int index) async {
+  Future<void> _seek(int index, {double alignment = .25}) async {
     final target = track;
     if (target == null || target.rows.isEmpty) return;
     final resume = playing;
     pause();
     final id = speechId;
     try {
-      await _moveTo(target, index.clamp(0, target.rows.length - 1), id);
+      await _moveTo(target, index.clamp(0, target.rows.length - 1), id,
+          alignment: alignment);
       if (mounted && id == speechId && resume) play();
     } catch (_) {
       if (mounted && id == speechId) message('Could not load that passage.');

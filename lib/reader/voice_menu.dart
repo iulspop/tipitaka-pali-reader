@@ -5,7 +5,7 @@ enum _VoicePage {
   voices('Voice and speed', 396),
   speed('Reading speed', 386),
   languages('Read aloud', 326),
-  ending('After this sutta', 326),
+  ending('Playback mode', 326),
   english('English voices', 396),
   pali('Pāḷi voice', 364),
   fallback('System fallback', 326),
@@ -17,6 +17,8 @@ enum _VoicePage {
 }
 
 extension _VoiceMenu on _WorkspaceState {
+  bool get _guide =>
+      isChantingBook(track?.rows.firstOrNull?.place.book ?? loc.place.book);
   Future<void> _voiceMenu(_VoicePage start, {bool anchored = true}) async {
     if (playing && start != _VoicePage.speed) pause();
     final stack = [start];
@@ -404,7 +406,14 @@ extension _VoiceMenu on _WorkspaceState {
       case _VoicePage.playback:
         return column([
           link(_VoicePage.languages, read),
-          link(_VoicePage.ending, ['Stop', 'Repeat', 'Continue'][ending.index]),
+          link(
+              _VoicePage.ending,
+              switch (ending) {
+                _Ending.stop => 'Stop',
+                _Ending.section => 'Repeat section',
+                _Ending.repeat => 'Repeat',
+                _Ending.next => 'Continue'
+              }),
           const SizedBox(height: 5),
           rule(),
           const SizedBox(height: 5),
@@ -423,17 +432,22 @@ extension _VoiceMenu on _WorkspaceState {
       case _VoicePage.ending:
         return options([
           for (final mode in _Ending.values)
-            option(
-                [
-                  'Stop',
-                  'Repeat this sutta',
-                  'Continue to next sutta'
-                ][mode.index],
-                ending == mode,
-                () => change(() {
-                      ending = mode;
-                      refresh();
-                    }))
+            if ((mode != _Ending.section ||
+                    (track?.starts.isNotEmpty ?? false)) &&
+                (mode != _Ending.next || !_guide))
+              option(
+                  switch (mode) {
+                    _Ending.stop => 'Stop',
+                    _Ending.section => 'Repeat this section',
+                    _Ending.repeat =>
+                      _guide ? 'Repeat this book' : 'Repeat this sutta',
+                    _Ending.next => 'Continue to next sutta',
+                  },
+                  ending == mode,
+                  () => change(() {
+                        ending = mode;
+                        refresh();
+                      }))
         ]);
       case _VoicePage.fallback:
         return options([
@@ -487,7 +501,7 @@ extension _VoiceMenu on _WorkspaceState {
                 Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Text(
-                        'Sinhala voice for Pāḷi · also installs a private Python runtime with uv.',
+                        'Sinhala pronunciation · runs offline on this device.',
                         style: p.style('ui/label', muted))),
               rule()
             ],

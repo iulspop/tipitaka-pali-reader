@@ -22,7 +22,7 @@ enum VoicePack {
       'pali',
       'Pāḷi',
       'Ashoka',
-      'ashoka-si-v1',
+      'ashoka-si-native-v2',
       'Namo tassa bhagavato arahato sammāsambuddhassa. Kathañca pana bhikkhave, bhikkhu vedanāsu vedanānupassī viharati?',
       'https://huggingface.co/unicef/piper-si_LK-ashoka-medium/resolve/53a757787e4b1f01d19119061a244bf576a3b557',
       '',
@@ -112,6 +112,6 @@ enum VoicePack {
   final String language, label, model, directory, sample, base, folder, digest;
   final int bytes;
   final Map<String, int> files;
-  bool get usesPython => this == qwen || this == ashoka;
+  bool get usesPython => this == qwen;
   Uri get url => Uri.parse('$base/$folder.tar.bz2');
 }

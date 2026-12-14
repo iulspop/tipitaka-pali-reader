@@ -42,3 +42,50 @@ over 220 characters to avoid showing passage text as a title.
 For translated passage search, include the translation when exporting content.
 For example, use `python3 tools/reader_cloud/export.py --translation en=/path/to/lang_en.db --translation zh=/path/to/lang_zh.db`. Each language gets
 a separate heading pack so switching titles does not fetch the volume text.
+
+## Chanting guides
+
+The reader bundles six guides. Five are original TPR guides from
+[bksubhuti/tpr_downloads at a63b5ba](https://github.com/bksubhuti/tpr_downloads/tree/a63b5ba/release_zips).
+Run `python3 tools/reader_cloud/chanting.py` with that repository next to
+this one to regenerate `assets/chanting.json.gz`. The importer reads page
+markup without executing the extension SQL. It keeps the release book IDs
+and page offsets. The importer first pairs adjacent marked lines, then applies
+`chanting_alignment.json` to those stable, one-based paragraph numbers.
+The SHA-256 covers the intermediate JSON before editorial corrections.
+
+Each override contains a Pāḷi and an English selector. Positive numbers use
+the original text slot, negative numbers use the translation slot, and lists
+join fragments. A book and rows object reuses a parallel reading, including
+the two complementary versions of the SBS Wheel discourse. Literal strings
+are generated English translations or adaptations, primarily for IIT and
+SBS. These additions have not been checked by a Pāḷi editor.
+
+An omitted row keeps its original pair or heading. A null row redirects
+old bookmarks to the joined chant. A note becomes a display-only row with
+level −1. Headings and notes stay outside both speech channels.
+
+The web service worker caches the supplement with the app. No separate
+English download is required for these guides. When updating the source,
+check existing paragraph addresses before replacing the asset because
+bookmarks use the order of the imported rows.
+
+### A Chanting Guide (Dhammayut Order)
+
+The sixth guide is [A Chanting Guide](https://www.dhammatalks.org/books/ChantingGuide/),
+© 1994 The Dhammayut Order in the United States of America, fourth edition
+revised 2017. The text is distributed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+The publisher considers any sale commercial. Retain these terms and the
+in-book credit when redistributing the data.
+
+The importer downloads the [official EPUB](https://www.dhammatalks.org/Archive/Writings/Ebooks/ChantingGuide210709.epub)
+once per rebuild and checks its SHA-256. To rebuild offline, run
+`python3 tools/reader_cloud/chanting.py ../tpr_downloads/release_zips /path/to/ChantingGuide210709.epub`.
+The app only needs the bundled asset. The 95 numbered EPUB sections
+serve as page targets. Artwork and embedded fonts are excluded.
+
+TPR groups verse lines with their translations, adds English for four
+leader prompts and reuses the preceding English for a repeated invitation.
+The optional fourth row field contains pairs of UTF-16 offsets for syllable
+marks in Roman Pāḷi or emphasis in explanatory notes. The English meditation
+appendix uses an empty Pāḷi field. No recordings are included.

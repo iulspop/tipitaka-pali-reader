@@ -85,6 +85,17 @@ class ListeningFixture extends Fixture {
   }
 }
 
+class SectionFixture extends ListeningFixture {
+  late final second = Branch('Second section',
+      level: 5, place: const Place('M-i', 314), parent: discourse);
+  @override
+  Future<List<Branch>> tree(String id) async =>
+      [volume, discourse, section, second, next];
+  @override
+  Future<Branch> at(Place p) async =>
+      p.para == 314 ? second : await super.at(p);
+}
+
 class MarginFixture extends Fixture {
   final bool compound;
   MarginFixture(this.compound);
@@ -707,7 +718,7 @@ void main() {
     expect(packs[VoicePack.pocket]!.installed, isTrue);
     await tap(back);
     await tap(back);
-    await tap(find.text('After this sutta'));
+    await tap(find.text('Playback mode'));
     await tap(find.text('Repeat this sutta'));
     await tap(find.text('Done'));
     expect(spoken, hasLength(1));
@@ -718,7 +729,7 @@ void main() {
     expect(spoken, hasLength(3));
     expect(spoken.last, spoken.first);
     await tap(find.byTooltip('Voice and playback'));
-    await tap(find.text('After this sutta'));
+    await tap(find.text('Playback mode'));
     await tap(find.text('Continue to next sutta'));
     await tap(find.text('Done'));
     await tap(find.byTooltip('Next sentence'));
@@ -863,7 +874,7 @@ void main() {
           await tap(find.byTooltip('Listen'));
           if (ending != 'Stop') {
             await tap(find.byTooltip('Voice and playback'));
-            await tap(find.text('After this sutta'));
+            await tap(find.text('Playback mode'));
             await tap(find.text(ending));
             await tap(find.text('Done'));
             await tap(find.byTooltip('Play'));
@@ -1455,6 +1466,260 @@ void main() {
     expect(session.selected, 1);
     expect(session.tabs.last.current.title, 'Third');
     session.dispose();
+  });
+
+  testWidgets(
+      'Floating contents follows chant headings and yields to the library',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 960);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    final session = Session(Prefs.instance);
+    session.tabs[0] =
+        Document(Location(const Place('annya_sbs_chants', 5), 'SBS Chants'));
+    await session.flush();
+    session.dispose();
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary, child: MaterialApp(home: Workspace(corpus: corpus))));
+    await t.pumpAndSettle();
+    final rail = find.byKey(const ValueKey('floating-contents'));
+    expect(rail, findsNothing);
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    expect(rail, findsOneWidget);
+    final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(t.getTopLeft(rail) + const Offset(6, 12));
+    await t.pumpAndSettle();
+    Finder item(String name) =>
+        find.descendant(of: rail, matching: find.text(name));
+    expect(item('Dedication of Offerings'), findsOneWidget);
+    expect(item('Buddh’ādi-āmisa-pūjā'), findsNothing);
+    await capture(t, boundary, 'chant-outline');
+    await t.tap(item('Homage to the Buddha'));
+    await mouse.moveTo(const Offset(1230, 400));
+    await t.pumpAndSettle();
+    expect(item('Dedication of Offerings'), findsNothing);
+    await mouse.moveTo(t.getTopLeft(rail) + const Offset(6, 12));
+    await t.pumpAndSettle();
+    expect(
+        find.ancestor(
+            of: item('Homage to the Buddha'),
+            matching: find.byWidgetPredicate(
+                (w) => w is Semantics && w.properties.selected == true)),
+        findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(item('Homage to the Buddha'), findsNothing);
+    await t.tapAt(const Offset(1300, 530));
+    await t.pumpAndSettle();
+    expect(rail, findsNothing);
+    await mouse.removePointer();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Daily Chanting keeps its title fixed while browsing Tuesday',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1512, 949);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    final session = Session(Prefs.instance)..mode = TprMode.night;
+    session.tabs[0] = Document(
+        Location(const Place('annya_chant_daily', 206), 'Daily Chanting'));
+    await session.flush();
+    session.dispose();
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            home: Workspace(corpus: corpus))));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    final rail = find.byKey(const ValueKey('floating-contents'));
+    Finder item(String title) =>
+        find.descendant(of: rail, matching: find.text(title));
+    final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    final origin = t.getTopLeft(rail);
+    await capture(t, boundary, 'daily-rest');
+    await mouse.moveTo(origin + const Offset(8, 42));
+    await t.pump(const Duration(milliseconds: 80));
+    await t.pump(const Duration(milliseconds: 65));
+    final title = item('Daily Chanting');
+    final list = find.byKey(const ValueKey('outline-scroll'));
+    final top = t.getTopLeft(title).dy;
+    void checkTitle() {
+      expect(t.getTopLeft(title).dy, top);
+      expect(t.getTopLeft(list).dy, greaterThan(t.getBottomLeft(title).dy));
+    }
+
+    checkTitle();
+    await t.pumpAndSettle();
+    checkTitle();
+    expect(
+        t.getTopLeft(item('Protective Meditations')).dy -
+            t.getBottomLeft(item('Tuesday')).dy,
+        lessThan(26));
+    await capture(t, boundary, 'daily-open');
+    final destination = t.getCenter(item('Recollection of the Buddha'));
+    await mouse.moveTo(destination);
+    await mouse.down(destination);
+    await mouse.up();
+    await t.pump();
+    checkTitle();
+    await t.pumpAndSettle();
+    checkTitle();
+    expect(t.getCenter(item('Recollection of the Buddha')).dy, destination.dy);
+    await mouse.moveTo(origin + const Offset(20, 25));
+    t.view.physicalSize = const Size(1512, 590);
+    await t.pumpAndSettle();
+    final beforeScroll = t.getTopLeft(item('Worship')).dy;
+    await t.drag(list, const Offset(0, -230));
+    await t.pumpAndSettle();
+    checkTitle();
+    expect(t.getTopLeft(item('Worship')).dy, lessThan(beforeScroll));
+    await capture(t, boundary, 'daily-short');
+    await mouse.moveTo(const Offset(1250, 540));
+    await t.pump(const Duration(milliseconds: 150));
+    await t.pumpAndSettle();
+    expect(title, findsNothing);
+    await mouse.removePointer();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Repeat this section wraps before the next heading', (t) async {
+    Prefs.ttsLanguages = ['pali'];
+    final (spoken, completions) = mockPlayback(t);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: SectionFixture())));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('Listen'));
+    await tap(find.byTooltip('Voice and playback'));
+    await tap(find.text('Playback mode'));
+    await tap(find.text('Repeat this section'));
+    await tap(find.text('Done'));
+    await tap(find.byTooltip('Play'));
+    final first = spoken.last;
+    for (var i = 0; i < 2; i++) {
+      completions.last.complete(1);
+      await t.pumpAndSettle();
+    }
+    expect(spoken[spoken.length - 2], isNot(first));
+    expect(spoken.last, first);
+    await tap(find.byTooltip('Next sentence'));
+    await tap(find.byTooltip('Next sentence'));
+    final last = spoken.last;
+    expect(last, isNot(first));
+    completions.last.complete(1);
+    await t.pumpAndSettle();
+    expect(spoken.last, last);
+    await tap(find.text('Stop'));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('SBS sends the Three Refuges to separate voices', (t) async {
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    final session = Session(Prefs.instance);
+    session.tabs[0] =
+        Document(Location(const Place('annya_sbs_chants', 3026), 'SBS Chants'));
+    await session.flush();
+    session.dispose();
+    Prefs.ttsLanguages = ['pali', 'en'];
+    await Prefs.instance.setString('reader.voice.en', 'qwen');
+    final voices = {
+      for (final pack in VoicePack.values) pack: TestVoice()..installed = true
+    };
+    const channel = MethodChannel('flutter_tts');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => 1);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(corpus: corpus, voiceFactory: (pack) => voices[pack])));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    final pali = voices[VoicePack.pali]!.attempts;
+    final english = voices[VoicePack.qwen]!.attempts;
+    expect(
+        pali,
+        containsAllInOrder([
+          'Buddhaṃ saraṇaṃ gacchāmi',
+          'Dhammaṃ saraṇaṃ gacchāmi',
+          'Saṅghaṃ saraṇaṃ gacchāmi'
+        ]));
+    expect(
+        english,
+        containsAllInOrder([
+          'To the Buddha I go for refuge.',
+          'To the Dhamma I go for refuge.',
+          'To the Saṅgha I go for refuge.'
+        ]));
+    expect(pali.join(' '), isNot(contains('refuge')));
+    expect(english.length, pali.length);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Dhammayut morning chant shows tone marks and translation',
+      (t) async {
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    final session = Session(Prefs.instance);
+    session.tabs[0] = Document(Location(
+        (await corpus.fromPage('annya_chant_dhammayut', 4))!,
+        'A Chanting Guide'));
+    await session.flush();
+    session.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+    await t.pumpAndSettle();
+    final spans = t
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .map((w) => w.textSpan)
+        .whereType<TextSpan>();
+    final first = spans.firstWhere((s) => s.toPlainText().startsWith('Arahaṁ'));
+    expect(
+        first.children!.whereType<TextSpan>().any((s) =>
+            s.text == 'haṁ' && s.style?.decoration == TextDecoration.underline),
+        isTrue);
+    expect(find.textContaining('The Blessed One is Worthy', findRichText: true),
+        findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Open a bilingual chanting guide from the new tab', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 1000);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await Prefs.instance.clear();
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Chanting').last);
+    await t.pumpAndSettle();
+    expect(find.text('SBS Chants'), findsWidgets);
+    expect(find.text('A Chanting Guide (Dhammayut Order)'), findsWidgets);
+    await t.tap(find.text('Daily Chanting').last);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Namo tassa', findRichText: true), findsWidgets);
+    expect(find.textContaining('the Fortunate One', findRichText: true),
+        findsWidgets);
+    expect(find.textContaining('Translation unavailable'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(

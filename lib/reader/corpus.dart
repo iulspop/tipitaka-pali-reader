@@ -10,6 +10,7 @@ import 'native_reader.dart' if (dart.library.js_interop) 'browser_reader.dart'
 import '../services/database/reading_first.dart';
 
 part 'gloss.dart';
+part 'chanting.dart';
 part 'library_headings.dart';
 
 typedef DbRow = Map<String, Object?>;
@@ -68,6 +69,7 @@ class Branch {
   // The two introductory passages precede the numbered works.
   bool get isDocument =>
       ref.isNotEmpty ||
+      (level == 0 && isChantingBook(place?.book ?? '')) ||
       (place?.book == 'Vin-i' && place?.para == 4) ||
       (place?.book == 'Th' && place?.para == 4);
 
@@ -225,9 +227,30 @@ class Passage {
   final Place place;
   final String pali, translation;
   final String matchLanguage;
-  final bool heading;
+  final bool heading, chantNote;
+  // Alternating start/end offsets for the Roman edition's chant marks.
+  final List<int> chantMarks;
+  bool get englishProse =>
+      pali.isEmpty && translation.isNotEmpty && isChantingBook(place.book);
   const Passage(this.place, this.pali,
-      {this.translation = '', this.heading = false, this.matchLanguage = ''});
+      {this.translation = '',
+      this.heading = false,
+      this.chantNote = false,
+      this.chantMarks = const [],
+      this.matchLanguage = ''});
+
+  bool get chantMetadata =>
+      chantNote || (heading && isChantingBook(place.book));
+
+  String speechText(bool original) {
+    if (chantMetadata) return '';
+    final text = original ? pali : translation;
+    if (!isChantingBook(place.book)) return text;
+    // Mask beat marks and rubrics without shifting word highlight offsets.
+    return text.replaceAllMapped(_rubrics, (m) => ' ' * (m.end - m.start));
+  }
+
+  static final _rubrics = RegExp(r'\(3×\)|\(Women:[^)]*\)|\||\{\d+\}|\[\d+\]');
 }
 
 class Entry {
@@ -261,6 +284,18 @@ class Corpus {
   final Database? _db;
   Database get db =>
       _db ?? (throw StateError('No local database for this corpus'));
+  final _guides = <String, _Guide>{};
+
+  Future<void> loadChanting() async {
+    if (_guides.isNotEmpty) return;
+    _guides.addAll(await _loadGuides());
+    for (final entry in _guides.entries) {
+      final title = entry.value.rows.first;
+      books[entry.key] = Branch(title.pali,
+          parent: root.group('Chanting'), place: title.place);
+    }
+  }
+
   final extra = <String>{};
   final root = Branch('Library');
   final books = <String, Branch>{};
@@ -309,6 +344,7 @@ class Corpus {
     populate(await db.rawQuery('SELECT * FROM epi.books ORDER BY id'),
         await db.rawQuery('''SELECT b.id,b.name,min(e.para_id) AS first_para
       FROM ext.extra_sentence e JOIN books b ON e.book_id=b.id GROUP BY b.id'''));
+    await loadChanting();
   }
 
   void populate(Iterable<DbRow> volumes, Iterable<DbRow> extras) {
@@ -342,6 +378,8 @@ class Corpus {
   Future<List<Branch>> tree(String id) =>
       _trees.putIfAbsent(id, () => _loadTree(id));
   Future<List<Branch>> _loadTree(String id) async {
+    final guide = _guides[id];
+    if (guide != null) return branches(id, guide.headings);
     final rows = await db.rawQuery(
         'SELECT * FROM epi.headings WHERE book_id=? AND level<10 ORDER BY para_id,level',
         [id]);
@@ -384,6 +422,7 @@ class Corpus {
   }
 
   Future<Place?> fromPage(String book, int page) async {
+    if (_guides.containsKey(book)) return _guides[book]!.fromPage(page);
     final rows = await db.rawQuery(
         'SELECT * FROM ext.page_break WHERE tpr_book=? AND tpr_page>=? ORDER BY tpr_page LIMIT 1',
         [book, page]);
@@ -396,6 +435,8 @@ class Corpus {
           int count = 100,
           bool before = false}) =>
       ReadingFirst.run(() async {
+        final guide = _guides[p.book];
+        if (guide != null) return guide.read(p, count, before, language);
         final translated = installedReaderLanguages.contains(language) &&
             RegExp(r'^[a-z0-9_]+$').hasMatch(language);
         final dir = before ? 'DESC' : 'ASC';
@@ -571,7 +612,8 @@ class Corpus {
       _headings;
   Future<List<({Passage hit, String title, String folded, String ref})>>
       _indexTitles() async {
-    final rows = await headingRows();
+    final rows = (await headingRows())
+        .followedBy(_guides.values.expand((guide) => guide.headings));
     final result = <({Passage hit, String title, String folded, String ref})>[];
     for (final row in _navigationRows(rows)) {
       if (!books.containsKey(row['book_id'])) continue;
@@ -701,6 +743,34 @@ class Corpus {
   /// Search each index in batches. Use a cursor rather than OFFSET so late
   /// pages cost the same as the first one. Several units can hit one sentence.
   Stream<List<Passage>> passages(String query,
+      {String? book, bool exact = false, String language = ''}) async* {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return;
+    if (book == null || !_guides.containsKey(book)) {
+      yield* indexedPassages(query,
+          book: book, exact: exact, language: language);
+    }
+    if (language.isNotEmpty && language != 'en') return;
+    final needle = exact ? q : fold(q);
+    for (final entry in _guides.entries) {
+      if (book != null && entry.key != book) continue;
+      final hits = <Passage>[];
+      for (final row in entry.value.rows) {
+        if (row.chantMetadata) continue;
+        final text = language.isEmpty ? row.pali : row.translation;
+        if ((exact ? text.toLowerCase() : fold(text)).contains(needle)) {
+          hits.add(Passage(row.place, text));
+          if (hits.length == 32) {
+            yield hits.toList();
+            hits.clear();
+          }
+        }
+      }
+      if (hits.isNotEmpty) yield hits;
+    }
+  }
+
+  Stream<List<Passage>> indexedPassages(String query,
       {String? book, bool exact = false, String language = ''}) async* {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return;

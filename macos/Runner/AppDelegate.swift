@@ -3,6 +3,11 @@ import FlutterMacOS
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  override func applicationWillFinishLaunching(_ notification: Notification) {
+    // A helper closing its pipe should fail the write, not terminate the reader.
+    signal(SIGPIPE, SIG_IGN)
+    super.applicationWillFinishLaunching(notification)
+  }
 
 
 // Add this method to handle Universal Links (e.g. from WhatsApp)
