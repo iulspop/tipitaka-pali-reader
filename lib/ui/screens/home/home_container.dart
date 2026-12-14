@@ -1,3 +1,4 @@
+import '../../../reader/workspace.dart';
 import 'package:tipitaka_pali/ui/dialogs/dpd_language_offer.dart';
 import 'dart:async';
 import 'dart:io';
@@ -20,14 +21,22 @@ import 'openning_books_provider.dart';
 
 // enum Screen { Home, Bookmark, Recent, Search }
 
-class Home extends StatefulWidget {
+class Home extends StatelessWidget {
   const Home({super.key});
 
   @override
-  State<Home> createState() => _HomeState();
+  Widget build(BuildContext context) =>
+      ReaderHome(fallback: (_) => const _OriginalHome());
 }
 
-class _HomeState extends State<Home> {
+class _OriginalHome extends StatefulWidget {
+  const _OriginalHome();
+
+  @override
+  State<_OriginalHome> createState() => _HomeState();
+}
+
+class _HomeState extends State<_OriginalHome> {
   @override
   void initState() {
     super.initState();

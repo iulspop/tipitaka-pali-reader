@@ -1,36 +1,41 @@
 @TestOn('windows || linux || mac-os')
+@Timeout(Duration(minutes: 8))
 library;
 
-import 'dart:io';
+import 'reader/release_data.dart';
+import 'package:tipitaka_pali/reader/corpus.dart';
+import 'package:tipitaka_pali/services/database/database_helper.dart';
+import 'package:tipitaka_pali/services/database/sentence_fts_builder.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// Runs real searches against the installed database.
-///
-/// This is the check that the unit tests cannot make: that the index the app
-/// built on device actually answers the queries the search screen sends, and
-/// that every result names a book and page the reader can open.
-///
-/// Skipped when the database is not installed, so it does not fail on a
-/// machine that has never run the app.
+/// Build the production index against the same data the reader ships.
 void main() {
-  const dbDir =
-      r'C:\Users\Vasil\AppData\Roaming\com.paauk\tipitaka_pali_reader';
-  final dbPath = '$dbDir\\tipitaka_pali.db';
-
+  final release = ReleaseData();
   late Database db;
-
   setUpAll(() async {
-    sqfliteFfiInit();
-    db = await databaseFactoryFfi.openDatabase(
-      dbPath,
-      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-    );
-    await db.execute("ATTACH DATABASE '$dbDir\\tpr_extension.db' AS ext");
+    db = await release.open();
+    await SentenceFtsBuilder.build(db);
   });
+  tearDownAll(release.close);
 
-  tearDownAll(() async => db.close());
+  test('the new search resolves indexed excerpts to readable sentences',
+      () async {
+    final corpus = Corpus(db);
+    await corpus.load();
+    DatabaseHelper.sentenceSearchAvailable = true;
+    try {
+      final hits = await corpus.passages('vedanāsu', book: 'M-i').first;
+      expect(hits.any((r) => r.place.para == 313), true);
+      final result = await corpus
+          .passages('bhagavantaṃ piṭṭhito piṭṭhito anubandhā')
+          .first;
+      expect(result.first.pali, contains('piṭṭhito'));
+    } finally {
+      DatabaseHelper.sentenceSearchAvailable = false;
+    }
+  });
 
   /// The query the search screen builds for an exact phrase.
   ///
@@ -52,8 +57,8 @@ void main() {
   }
 
   test('the index the app built is present and covers the books', () async {
-    final units = (await db.rawQuery('SELECT count(*) AS n FROM search_unit'))
-        .first['n'];
+    final units =
+        (await db.rawQuery('SELECT count(*) AS n FROM search_unit')).first['n'];
     final books = (await db
             .rawQuery('SELECT count(DISTINCT bookid) AS n FROM search_unit'))
         .first['n'] as int;

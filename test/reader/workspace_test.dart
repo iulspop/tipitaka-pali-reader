@@ -1,0 +1,1717 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tipitaka_pali/reader/corpus.dart';
+import 'package:tipitaka_pali/reader/session.dart';
+import 'package:tipitaka_pali/reader/workspace.dart';
+import 'package:tipitaka_pali/services/prefs.dart';
+import 'package:tipitaka_pali/services/database/database_helper.dart';
+
+class MarginFixture extends Fixture {
+  final bool compound;
+  MarginFixture(this.compound);
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      [Passage(p, compound ? 'vedanānupassī' : 'vedanāsu')];
+  @override
+  Future<Map<String, Gloss>> quickGlosses(Set<String> words) async => {
+        for (final word in words)
+          word: compound
+              ? const Gloss(
+                  'contemplating feeling', 'Nominative singular · masculine')
+              : const Gloss('in feelings', 'Locative plural · feminine')
+      };
+  @override
+  Future<List<Entry>> lookup(String word) async => [
+        Entry(
+            compound ? word : 'vedanā 1',
+            'feeling',
+            'Digital Pāḷi Dictionary',
+            '',
+            compound
+                ? {
+                    'Grammar': 'adj, comp',
+                    'Commentary': '(SNa) vedanāsū',
+                    'Compound': 'dutiyā tappurisa (vedanaṃ + anupassī)',
+                    'Construction': 'vedanā + anupassī'
+                  }
+                : {
+                    'Root': '√vid 8 *e (know, sense, feel)',
+                    'Construction': '√vid > ved + *anā'
+                  }),
+        if (!compound)
+          Entry('vedana', 'with feeling', 'Digital Pāḷi Dictionary', '', {}),
+      ];
+}
+
+class LinkedFixture extends Fixture {
+  @override
+  Map<String, Branch> get books => {...super.books, 'comm': commentary.parent!};
+  late final commentary = Branch('Commentary title',
+      place: const Place('comm', 20),
+      parent: Branch('Commentary volume', parent: root.group('Aṭṭhakathā')));
+  @override
+  List<String> related(String id) => id == 'M-i' ? ['comm'] : [];
+  @override
+  Map<String, DbRow> get records => {
+        'comm': {'category': 'Aṭṭhakathā'}
+      };
+  @override
+  Future<List<Passage>> links(Place p, String target, {int? until}) async =>
+      [Passage(commentary.place!, 'Explanation')];
+  @override
+  Future<Branch> at(Place p) async => p.book == 'comm' ? commentary : section;
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      [Passage(p, 'Example text')];
+}
+
+class TabFixture extends Fixture {
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      [Passage(p, 'Kathañca pana, bhikkhave')];
+
+  @override
+  Future<Branch> at(Place p) async {
+    if (p.book == 'M-i') return section;
+    final dn = p.book == 'D-ii';
+    return Branch(dn ? 'Mahāsatipaṭṭhāna' : 'Kāyagatāsatisutta',
+        ref: dn ? 'DN 22' : 'MN 119', level: 4, place: p, parent: chapter);
+  }
+}
+
+class PagedFixture extends Fixture {
+  @override
+  Future<List<Passage>> read(Place p,
+      {String language = '',
+      bool variants = false,
+      int count = 100,
+      bool before = false}) async {
+    final start = before ? p.para - 12 : p.para + (p.line > 1 ? 1 : 0);
+    return [
+      for (int i = start; i < start + 12; i++)
+        Passage(Place('M-i', i), 'Passage $i')
+    ];
+  }
+}
+
+class AdjacentHeadings extends Fixture {
+  final visits = <int>[];
+  late final next = Branch('Next discourse',
+      ref: 'MN 11', level: 4, place: const Place('M-i', 313), parent: chapter);
+
+  @override
+  Future<Branch> at(Place p) async {
+    visits.add(p.para);
+    return p.para == 312 ? discourse : next;
+  }
+
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      [
+        Passage(p, discourse.label, heading: true),
+        Passage(next.place!, next.label, heading: true),
+        for (int i = 314; i < 355; i++)
+          Passage(Place('M-i', i), 'Kathañca pana, bhikkhave')
+      ];
+}
+
+class DhammapadaFixture extends Fixture {
+  late final dhp = Branch('Dhammapadapāḷi',
+      place: const Place('Dhp', 3),
+      parent: root.group('Sutta Piṭaka').group('Khuddaka Nikāya'));
+  late final first = Branch('Yamakavaggo',
+      ref: 'DHP 1–20', level: 2, place: const Place('Dhp', 4), parent: dhp);
+  late final third = Branch('Cittavaggo',
+      ref: 'DHP 33–43', level: 2, place: const Place('Dhp', 110), parent: dhp);
+  @override
+  Future<List<Branch>> tree(String id) async =>
+      id == 'Dhp' ? [dhp, first, third] : await super.tree(id);
+  @override
+  Future<Branch> at(Place p) async => p.book == 'Dhp'
+      ? (await tree('Dhp')).lastWhere((n) => n.place!.para <= p.para)
+      : await super.at(p);
+  @override
+  Future<List<Passage>> titles(String q,
+          {int limit = 40, bool exact = false, String scope = ''}) async =>
+      [Passage(dhp.place!, dhp.title, heading: true)];
+}
+
+class LibraryFixture extends Fixture {
+  late final following = Branch('Cūḷasīhanādasutta',
+      ref: 'MN 11', level: 4, place: const Place('M-i', 340), parent: chapter);
+  LibraryFixture({int earlier = 0}) {
+    for (var i = 0; i < earlier; i++) {
+      Branch('Title $i', level: 4, place: Place('M-i', i + 1), parent: chapter);
+    }
+    // Adjacent rows at multiple depths should survive document changes.
+    Branch('Earlier discourse',
+        ref: 'MN 8', level: 4, place: const Place('M-i', 250), parent: chapter);
+    Branch('Sammādiṭṭhisutta',
+        ref: 'MN 9', level: 4, place: const Place('M-i', 260), parent: chapter);
+    section;
+    following;
+    Branch('Later discourse',
+        ref: 'MN 12',
+        level: 4,
+        place: const Place('M-i', 360),
+        parent: chapter);
+    Branch('Another division', level: 2, parent: volume);
+    Branch('Another collection', parent: volume.parent!.parent);
+  }
+  @override
+  Future<Branch> at(Place p) async => p.para >= 340 ? following : section;
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      [Passage(p, 'Kathañca pana, bhikkhave')];
+}
+
+class Fixture implements Corpus {
+  @override
+  final root = Branch('Library');
+  late final volume = Branch('Mūlapaṇṇāsa',
+      place: const Place('M-i', 3),
+      parent: root.group('Sutta Piṭaka').group('Majjhima Nikāya'));
+  late final chapter = Branch('1. Mūlapariyāyavaggo',
+      level: 2, place: const Place('M-i', 4), parent: volume);
+  late final discourse = Branch('Satipaṭṭhānasutta',
+      ref: 'MN 10', level: 4, place: const Place('M-i', 280), parent: chapter);
+  late final section = Branch('Vedanānupassanā',
+      level: 5, place: const Place('M-i', 312), parent: discourse);
+  @override
+  Map<String, Branch> get books => {'M-i': volume};
+  @override
+  List<String> related(String id) => [];
+  @override
+  Future<Branch> at(Place p) async => section;
+  @override
+  Future<List<Branch>> tree(String id) async => [volume, discourse, section];
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      const [
+        Passage(Place('M-i', 313),
+            'Kathañca pana, bhikkhave, bhikkhu vedanāsu vedanānupassī viharati?'),
+        Passage(Place('M-i', 313, 2),
+            'Idha, bhikkhave, bhikkhu sukhaṃ vā vedanaṃ vedayamāno ‘sukhaṃ vedanaṃ vedayāmī’ti pajānāti;')
+      ];
+  @override
+  Future<Map<String, Gloss>> quickGlosses(Set<String> words) async => {
+        for (final w in words)
+          w: w == 'bhikkhu'
+              ? const Gloss('monk', 'Nominative singular · masculine')
+              : const Gloss('and how?', 'Sandhi')
+      };
+  @override
+  Future<List<Entry>> lookup(String word) async => [
+        Entry(word, word == 'bhikkhu' ? 'monk' : 'and how?',
+            'Digital Pāḷi Dictionary', '', {})
+      ];
+  @override
+  Future<List<Passage>> titles(String q,
+          {int limit = 40, bool exact = false, String scope = ""}) async =>
+      [const Passage(Place('M-i', 280), 'MN10', heading: true)];
+  @override
+  Stream<List<Passage>> passages(String query,
+          {String? book, bool exact = false, String language = ""}) =>
+      query == 'vedana'
+          ? Stream.value([const Passage(Place('M-i', 313), 'vedanā ca vedanā')])
+          : const Stream.empty();
+  @override
+  Future<List<String>> grammar(String word) async => ['masc nom sg'];
+  @override
+  Future<List<String>> family(String word) async => ['vedanā · feeling'];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    for (final entry in {
+      'Gentium Plus': ['GentiumPlus-Regular', 'GentiumPlus-Italic'],
+      'Inter': ['Inter'],
+      'TPR Serif': ['TPRSerif', 'TPRSerif-Italic'],
+      'Literata': ['Literata']
+    }.entries) {
+      final loader = FontLoader(entry.key);
+      for (final f in entry.value) {
+        loader.addFont(rootBundle.load('assets/fonts/reader/$f.ttf'));
+      }
+      await loader.load();
+    }
+    SharedPreferences.setMockInitialValues({});
+    await Prefs.init();
+  });
+  setUp(() async {
+    await Prefs.instance.clear();
+    Prefs.currentScriptLanguage = 'ro';
+  });
+  testWidgets('Scroll across reader batches without navigation buttons',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1200, 580);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: PagedFixture())));
+    await t.pumpAndSettle();
+    expect(find.text('↑ Previous'), findsNothing);
+    expect(find.text('Continue ↓'), findsNothing);
+    final first = (t
+        .widget<SelectableText>(find.byType(SelectableText).first)
+        .textSpan!
+        .toPlainText());
+    final start = int.parse(RegExp(r'\d+').firstMatch(first)![0]!);
+    Future<void> drag(double dy) async {
+      await t.dragFrom(const Offset(810, 365), Offset(0, dy));
+      await t.pumpAndSettle();
+    }
+
+    await drag(130);
+    await drag(150);
+    expect(find.textContaining('Passage ${start - 1}', findRichText: true),
+        findsWidgets);
+    for (int i = 0; i < 5; i++) {
+      await drag(-200);
+    }
+    expect(find.textContaining('Passage ${start + 12}', findRichText: true),
+        findsWidgets);
+  });
+
+  for (final compound in [false, true]) {
+    testWidgets(
+        'Desktop margin follows the 03A ${compound ? 'compound' : 'inflection'} frame',
+        (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1440, 920);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final boundary = GlobalKey();
+      await t.pumpWidget(RepaintBoundary(
+          key: boundary,
+          child:
+              MaterialApp(home: Workspace(corpus: MarginFixture(compound)))));
+      await t.pumpAndSettle();
+      await t.tapAt(t.getTopLeft(find.byType(SelectableText).first) +
+          const Offset(26, 14));
+      await t.pumpAndSettle();
+      final panel = find.byKey(const ValueKey('Dictionary margin'));
+      expect(t.getRect(panel), const Rect.fromLTWH(1106, 108, 334, 812));
+      void position(String text, double y) {
+        final offset = t.getTopLeft(
+                find.descendant(of: panel, matching: find.text(text))) -
+            t.getTopLeft(panel);
+        expect(offset.dx, closeTo(23, 1), reason: text);
+        expect(offset.dy, closeTo(y, 1), reason: text);
+      }
+
+      position('DICTIONARY', 35);
+      position(compound ? 'vedanānupassī' : 'vedanāsu', 81);
+      position(compound ? 'contemplating feeling' : 'in feelings', 128);
+      if (!compound) {
+        position('HEADWORD', 205);
+        position('vedanā', 229);
+        position('√vid · know, sense, feel', 377);
+      } else {
+        position('Adjective · nominative singular', 244);
+        position('vedanā + anupassī', 315);
+      }
+      position('FORM IN THIS PASSAGE', compound ? 220 : 282);
+      position('READING NOTE', compound ? 362 : 424);
+      position('View entry', 736);
+      position('Digital Pāḷi Dictionary', 772);
+      if (const bool.fromEnvironment('TPR_CAPTURE')) {
+        await t.runAsync(() async {
+          final image = await (boundary.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary)
+              .toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('${Directory.systemTemp.path}/tpr-margin-$compound.png')
+              .writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      Future<void> tap(String text) async {
+        await t.tap(find.text(text).first);
+        await t.pumpAndSettle();
+      }
+
+      await tap('View entry');
+      final study = find.byKey(const ValueKey('Dictionary entry'));
+      expect(t.getRect(study), const Rect.fromLTWH(1029, 108, 411, 812));
+      expect(find.byKey(const ValueKey('Reader toolbar')), findsOneWidget);
+      expect(find.byType(SelectableText), findsWidgets);
+      expect(find.text('In this passage'), findsOneWidget);
+      if (const bool.fromEnvironment('TPR_CAPTURE')) {
+        await t.runAsync(() async {
+          final image = await (boundary.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary)
+              .toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('${Directory.systemTemp.path}/tpr-entry-$compound.png')
+              .writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      if (compound) {
+        await tap('Commentary excerpt');
+        expect(find.text('(SNa) vedanāsū'), findsOneWidget);
+        await tap('Return to the passage note');
+        await tap('anupassī');
+        expect(find.text('feeling'), findsOneWidget);
+        await tap('Nominative singular · masculine');
+        expect(find.text('Possible readings'), findsOneWidget);
+      } else {
+        await tap('su');
+        expect(find.text('Ending −su'), findsOneWidget);
+      }
+      await tap('Family');
+      expect(find.text('Related words'), findsOneWidget);
+      await tap('Senses');
+      expect(find.text('Senses and usage'), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(panel, findsOneWidget);
+      expect(study, findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  testWidgets('Toolbar menus stay beside the reader and save changes',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(home: Workspace(corpus: LinkedFixture()))));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await t.tap(f.last);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> inspect(String title) async {
+      final menu = find.byKey(ValueKey('Reader menu $title'));
+      final rect = t.getRect(menu);
+      expect(rect.top, greaterThanOrEqualTo(108));
+      expect(rect.right, lessThanOrEqualTo(1440));
+      expect(rect.width, title == 'Bookmark' ? 480 : 390);
+      if (const bool.fromEnvironment('TPR_CAPTURE')) {
+        await t.runAsync(() async {
+          final image = await (boundary.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary)
+              .toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('${Directory.systemTemp.path}/tpr-menu-$title.png')
+              .writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+    }
+
+    for (final title in ['Reading layout', 'Appearance', 'Bookmark', 'More']) {
+      await tap(find.byTooltip(title));
+      await inspect(title);
+      if (title == 'More') {
+        await tap(find.text('Settings'));
+        await inspect('Settings');
+        await tap(find.text('Chanting'));
+      }
+      if (title == 'Appearance') {
+        await tap(find.byTooltip('Increase Margins'));
+        await tap(find.text('Night'));
+        await tap(find.text('Paper'));
+      }
+      if (title == 'Bookmark') {
+        await t.enterText(find.byType(TextFormField), 'Test bookmark');
+        await tap(find.text('Save'));
+      } else {
+        await tap(find.byTooltip('Close'));
+      }
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+    final restored = Session(Prefs.instance);
+    expect(restored.saved.first.title, 'Test bookmark');
+    expect(restored.marginOffset, 4);
+    expect(restored.chant, isTrue);
+    restored.dispose();
+  });
+  test(
+      'Global companion resolves by category and preserves independent positions',
+      () {
+    final corpus = LinkedFixture();
+    final s = Session(Prefs.instance);
+    s.setReadingLayout(const ReadingLayout(Layout.split,
+        category: 'Aṭṭhakathā', fraction: .62));
+    final other = Session(Prefs.instance, window: 'other');
+    final layout = other.readingLayout!;
+    final doc = other.current
+      ..related = 'previous'
+      ..companion = const Place('previous', 1)
+      ..companionProgress = .7;
+    layout.apply(doc, corpus, []);
+    expect(doc.layout, Layout.split);
+    expect(doc.related, 'comm');
+    expect(doc.fraction, .62);
+    expect(doc.companion, isNull);
+    expect(doc.companionProgress, 0);
+    doc.companion = const Place('comm', 20);
+    layout.apply(doc, corpus, []);
+    expect(doc.companion?.para, 20);
+    final unpaired = Location(const Place('comm', 20), 'Commentary');
+    layout.apply(unpaired, corpus, []);
+    expect(unpaired.layout, Layout.single);
+    expect(other.readingLayout!.mode, Layout.split);
+    other.dispose();
+    s.dispose();
+  });
+
+  testWidgets(
+      'Reading layout survives navigation, restart and removing a companion',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 850);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    Future<void> launch() async {
+      await t
+          .pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
+      await t.pumpAndSettle();
+    }
+
+    Future<void> tap(Finder item) async {
+      await t.tap(item.first);
+      await t.pumpAndSettle();
+    }
+
+    await launch();
+    await tap(find.byTooltip('Reading layout'));
+    await tap(find.text('English'));
+    await tap(find.text('Split'));
+    await tap(find.text('Return to reading'));
+    expect(find.byTooltip('Companion options'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    final session = Session(Prefs.instance);
+    session.open(Location(const Place('M-i', 340), 'MN 11'), newTab: true);
+    await session.flush();
+    session.dispose();
+    await launch();
+    expect(find.byTooltip('Companion options'), findsOneWidget);
+    await tap(find.byTooltip('Companion options'));
+    await tap(find.text('Remove companion'));
+    expect(find.byTooltip('Companion options'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+    final restored = Session(Prefs.instance);
+    expect(restored.readingLayout!.mode, Layout.single);
+    restored.dispose();
+  });
+  test(
+      'A translated note keeps its edition and sharing always defaults to private',
+      () {
+    final mark = Mark(const Place('M-i', 313), 'MN 10', 'feeling',
+        kind: 'Note', language: 'en', note: 'Private');
+    final restored = Mark.from(mark.toJson());
+    expect(restored.language, 'en');
+    expect(restored.citation(includeNote: true), contains('Private'));
+    expect(restored.citation(), isNot(contains('Private')));
+    expect(restored.citation(), contains('M-i:313:1 · en'));
+  });
+  test('tab history, restart, close and restore', () {
+    final s = Session(Prefs.instance);
+    s.search();
+    s.current.query = 'mettā';
+    s.current.aligned = true;
+    s.open(Location(const Place('D-i', 20), 'DN 1'));
+    s.back();
+    expect(s.current.query, 'mettā');
+    s.forward();
+    s.open(Location(const Place('D-i', 30), 'DN 2'), newTab: true);
+    s.close(s.tab);
+    s.dispose();
+    final restored = Session(Prefs.instance);
+    expect(restored.current.title, 'DN 1');
+    restored.back();
+    expect(restored.current.aligned, true);
+    restored.restore(restored.closed.first);
+    expect(restored.current.place.para, 30);
+    restored.dispose();
+  });
+  test('window histories, pinning, groups and reorder survive restart',
+      () async {
+    final session = Session(Prefs.instance);
+    final a = session.tab;
+    session.search(newTab: true);
+    final b = session.tab;
+    session.group(a, 'Study');
+    session.drop(b, a);
+    expect(b.group, 'Study');
+    session.pin(b);
+    expect(session.tabs.first, b);
+    final second = Session(Prefs.instance, window: 'second');
+    second.open(Location(const Place('D-i', 4), 'DN 1'));
+    await second.flush();
+    await session.flush();
+    final first = Session(Prefs.instance);
+    expect(first.tabs.first.pinned, true);
+    expect(first.tabs.last.group, 'Study');
+    final copy = Session(Prefs.instance, window: 'second');
+    expect(copy.current.title, 'DN 1');
+    for (final item in [session, second, first, copy]) {
+      item.dispose();
+    }
+  });
+  test('Background opening and restoring preserve the tab order', () {
+    final session = Session(Prefs.instance);
+    final original = session.tab;
+    session.open(Location(const Place('M-i', 100), 'Second'), background: true);
+    expect(session.tab, original);
+    session.open(Location(const Place('M-i', 200), 'Third'), newTab: true);
+    final middle = session.tabs[1];
+    session.close(middle);
+    expect(session.current.title, 'Third');
+    session.restore(session.closed.first);
+    expect(session.tab, middle);
+    expect(session.selected, 1);
+    expect(session.tabs.last.current.title, 'Third');
+    session.dispose();
+  });
+
+  testWidgets('Tab commands work with address and tab search focused',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: Fixture())));
+    await t.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key,
+        {bool shift = false, bool ctrl = false, bool alt = false}) async {
+      final modifier = ctrl || !Platform.isMacOS
+          ? LogicalKeyboardKey.controlLeft
+          : LogicalKeyboardKey.metaLeft;
+      await t.sendKeyDownEvent(modifier);
+      if (shift) await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      if (alt) await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(key);
+      if (alt) await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      if (shift) await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyUpEvent(modifier);
+      await t.pumpAndSettle();
+    }
+
+    expect(
+        find.byTooltip(Platform.isMacOS ? 'Library (⌘B)' : 'Library (Ctrl+B)'),
+        findsOneWidget);
+    await press(LogicalKeyboardKey.keyB);
+    expect(find.byTooltip('Filter library'), findsNothing);
+    await press(LogicalKeyboardKey.keyB);
+    expect(find.byTooltip('Filter library'), findsOneWidget);
+    await press(LogicalKeyboardKey.keyL);
+    await press(LogicalKeyboardKey.keyT);
+    expect(find.text('New tab'), findsOneWidget);
+    expect(t.widget<TextField>(find.byType(TextField).last).focusNode!.hasFocus,
+        isTrue);
+    await press(LogicalKeyboardKey.keyT);
+    expect(find.text('New tab'), findsNWidgets(2));
+    await press(LogicalKeyboardKey.keyW);
+    expect(find.text('New tab'), findsOneWidget);
+    await press(LogicalKeyboardKey.keyT, shift: true);
+    expect(find.text('New tab'), findsNWidgets(2));
+    await press(LogicalKeyboardKey.digit1);
+    expect(find.byType(SelectableText), findsWidgets);
+    await press(LogicalKeyboardKey.digit9);
+    expect(find.byType(SelectableText), findsNothing);
+    await press(LogicalKeyboardKey.tab, ctrl: true);
+    expect(find.byType(SelectableText), findsWidgets);
+    await press(LogicalKeyboardKey.tab, ctrl: true, shift: true);
+    expect(find.byType(SelectableText), findsNothing);
+    await press(LogicalKeyboardKey.keyA, shift: true);
+    expect(find.text('OPEN TABS'), findsOneWidget);
+    await press(LogicalKeyboardKey.digit1);
+    expect(find.text('OPEN TABS'), findsNothing);
+    expect(find.byType(SelectableText), findsWidgets);
+    if (Platform.isMacOS) {
+      await press(LogicalKeyboardKey.arrowRight, alt: true);
+      expect(find.byType(SelectableText), findsNothing);
+      await press(LogicalKeyboardKey.arrowLeft, alt: true);
+      expect(find.byType(SelectableText), findsWidgets);
+    }
+    await press(LogicalKeyboardKey.pageDown, ctrl: true, shift: true);
+    await press(LogicalKeyboardKey.digit2);
+    expect(find.byType(SelectableText), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final width in [1440.0, 320.0]) {
+    testWidgets('Grouped library citations stay intact at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 900);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final f = Fixture();
+      Branch('3. Manussacutipettivisayasuttaṃ',
+          ref: 'SN 56.104',
+          level: 4,
+          place: const Place('M-i', 2819),
+          parent: f.chapter);
+      Branch('4-5-6. Manussacutidevanirayādisuttaṃ',
+          ref: 'SN 56.105–107',
+          level: 4,
+          place: const Place('M-i', 2821),
+          parent: f.chapter);
+      Branch('(11) 1. Āsāduppajahavaggo',
+          ref: 'AN 2.118–129',
+          level: 4,
+          place: const Place('M-i', 2823),
+          parent: f.chapter);
+      await t.pumpWidget(MaterialApp(home: Workspace(corpus: f)));
+      await t.pumpAndSettle();
+      if (width < 600) {
+        await t.tap(find.byTooltip('Library'));
+        await t.pumpAndSettle();
+      }
+      final citation = find.text('SN 56.105–107');
+      expect(t.widget<Text>(citation).softWrap, isFalse);
+      expect(t.getSize(citation).height, lessThan(24));
+      final title = find.text('Manussacutidevanirayādisuttaṃ');
+      expect(title, findsOneWidget);
+      expect(t.widget<Text>(title).maxLines, 1);
+      expect(t.widget<Text>(title).style?.fontFamily,
+          width > 600 ? 'TPR Serif' : 'Inter');
+      expect(t.getCenter(title).dy, closeTo(t.getCenter(citation).dy, 1));
+      expect(t.widget<Text>(find.text('Satipaṭṭhānasutta').first).maxLines, 1);
+      expect(find.text('Āsāduppajahavaggo'), findsOneWidget);
+      if (width > 600) {
+        expect(t.getTopLeft(title).dx,
+            t.getTopLeft(find.text('Manussacutipettivisayasuttaṃ')).dx);
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Simplify tree keeps discourse links and restores the full path',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    Future<void> load() async {
+      await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+      await t.pumpAndSettle();
+    }
+
+    Future<void> toggle() async {
+      await t.tap(find.byTooltip('Library settings'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Simplify tree'));
+      await t.pumpAndSettle();
+    }
+
+    final chapter = find.bySemanticsLabel('Collapse 1. Mūlapariyāyavaggo');
+    final nikaya = find.bySemanticsLabel('Collapse Majjhima Nikāya');
+    final link = find.widgetWithText(ListTile, 'Aṭṭhakathā');
+    await load();
+    expect(chapter, findsNothing);
+    expect(nikaya, findsOneWidget);
+    expect(link, findsOneWidget);
+    final companion =
+        find.descendant(of: link, matching: find.text('Aṭṭhakathā'));
+    final title = find.text('Satipaṭṭhānasutta').last;
+    expect(t.getTopLeft(companion).dx, closeTo(t.getTopLeft(title).dx, 0.5));
+    expect(t.getCenter(companion).dy - t.getCenter(title).dy, closeTo(39, 1));
+    expect(t.widget<ListTile>(link).leading, isNull);
+    await t.tap(link);
+    await t.pumpAndSettle();
+    expect(t.widget<ListTile>(link).selected, isTrue);
+    final source = find.descendant(
+        of: find.byKey(const ValueKey('Canonical address')),
+        matching: find.text('MN 10  Satipaṭṭhānasutta'));
+    await t.tap(source);
+    await t.pumpAndSettle();
+    expect(find.widgetWithText(MenuItemButton, 'MN 10  Satipaṭṭhānasutta'),
+        findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await toggle();
+    expect(chapter, findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await load();
+    expect(chapter, findsOneWidget);
+    expect(t.widget<ListTile>(link).selected, isTrue);
+    await toggle();
+    expect(chapter, findsNothing);
+    expect(t.widget<ListTile>(link).selected, isTrue);
+  });
+
+  for (final width in [390.0, 1440.0]) {
+    testWidgets('Title opens a standalone outline on $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 900);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final fixture = LibraryFixture();
+      Branch('3. Cittānupassanā',
+          level: 5, place: const Place('M-i', 315), parent: fixture.discourse);
+      await t.pumpWidget(MaterialApp(home: Workspace(corpus: fixture)));
+      await t.pumpAndSettle();
+      if (width > 1100) {
+        await t.tap(find.byTooltip('Close library'));
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.text('Vedanānupassanā').last);
+      await t.pumpAndSettle();
+      expect(find.text('Cittānupassanā').hitTestable(), findsOneWidget);
+      expect(find.text('Collection'), findsNothing);
+      expect(find.byType(Dialog), findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Contents separates headings and jumps within the document',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final fixture = LibraryFixture();
+    Branch('Cittānupassanā',
+        level: 5, place: const Place('M-i', 315), parent: fixture.discourse);
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary, child: MaterialApp(home: Workspace(corpus: fixture))));
+    await t.pumpAndSettle();
+    expect(find.text('Cittānupassanā'), findsNothing);
+    final sibling = t.getTopLeft(find.text('Sammādiṭṭhisutta'));
+    await t.tap(find.text('Vedanānupassanā').last);
+    await t.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('Contents'), findsNothing);
+    expect(find.text('01'), findsOneWidget);
+    expect(find.text('Sammādiṭṭhisutta'), findsOneWidget);
+    expect(find.text('Cittānupassanā'), findsOneWidget);
+    if (const bool.fromEnvironment('TPR_CAPTURE')) {
+      await t.runAsync(() async {
+        final image = await (boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary)
+            .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('${Directory.systemTemp.path}/tpr-outline.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.tap(find.text('Cittānupassanā'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Back'), findsWidgets);
+    expect(find.text('Cittānupassanā'), findsNothing);
+    expect(t.getTopLeft(find.text('Sammādiṭṭhisutta')), sibling);
+  });
+
+  testWidgets('Show commentaries persists without changing the open work',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    Future<void> load() async {
+      await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+      await t.pumpAndSettle();
+    }
+
+    Future<void> toggle() async {
+      await t.tap(find.byTooltip('Library settings'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Show commentaries'));
+      await t.pumpAndSettle();
+    }
+
+    await load();
+    final link = find.widgetWithText(ListTile, 'Aṭṭhakathā');
+    await t.tap(link);
+    await t.pumpAndSettle();
+    await toggle();
+    expect(link, findsNothing);
+    expect(find.text('Aṭṭhakathā · Commentary title'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await load();
+    expect(link, findsNothing);
+    await toggle();
+    expect(t.widget<ListTile>(link).selected, isTrue);
+  });
+
+  testWidgets(
+      'Nested commentary stays under its source across history and restart',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    Future<void> load() async {
+      await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+      await t.pumpAndSettle();
+    }
+
+    await load();
+    final link = find.widgetWithText(ListTile, 'Aṭṭhakathā');
+    await t.tap(link);
+    await t.pumpAndSettle();
+    void verify() {
+      expect(t.widget<ListTile>(link).selected, isTrue);
+      expect(find.text('Aṭṭhakathā · Commentary title'), findsOneWidget);
+      expect(find.text('Commentary volume'), findsNothing);
+      expect(find.text('Satipaṭṭhānasutta'), findsWidgets);
+    }
+
+    verify();
+    await t.tap(find.byTooltip('Library settings'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Reveal in library'));
+    await t.pumpAndSettle();
+    verify();
+    await t.tap(find.byTooltip('Back'));
+    await t.pumpAndSettle();
+    expect(t.widget<ListTile>(link).selected, isFalse);
+    await t.tap(find.byTooltip('Forward'));
+    await t.pumpAndSettle();
+    verify();
+    await t.pumpWidget(const SizedBox.shrink());
+    await load();
+    verify();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Opening adjacent headings settles on the requested document',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 850);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final corpus = AdjacentHeadings();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+    for (int i = 0; i < 18; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(corpus.visits, [312]);
+    expect(find.text('MN 10'), findsWidgets);
+    ScrollPosition position() =>
+        Scrollable.of(t.element(find.byType(SelectableText).first)).position;
+    final top = position().pixels;
+    position().jumpTo(top + 28);
+    await t.pumpAndSettle(const Duration(milliseconds: 16),
+        EnginePhase.sendSemanticsUpdate, const Duration(seconds: 1));
+    expect(find.text('MN 11'), findsWidgets);
+    position().jumpTo(top);
+    await t.pumpAndSettle(const Duration(milliseconds: 16),
+        EnginePhase.sendSemanticsUpdate, const Duration(seconds: 1));
+    expect(corpus.visits, [312, 313, 312]);
+    expect(find.text('MN 10'), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Listening replaces the mobile address until stopped', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    const channel = MethodChannel('flutter_tts');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final utterances = <Completer<int>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'speak') {
+        final response = Completer<int>();
+        utterances.add(response);
+        return response.future;
+      }
+      if (call.method == 'stop' &&
+          utterances.isNotEmpty &&
+          !utterances.last.isCompleted) {
+        utterances.last.complete(0);
+      }
+      return 1;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: Fixture())));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(utterances, hasLength(1));
+    expect(find.byTooltip('Listen'), findsNothing);
+    await t.tap(find.byTooltip('Pause'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Play'));
+    await t.pumpAndSettle();
+    expect(utterances, hasLength(2));
+    await t.tap(find.byTooltip('Stop'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Listen'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Tab actions anchor under the tab and edit groups separately',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: Fixture())));
+    await t.pumpAndSettle();
+    final tab = find.text('Satipaṭṭhānasutta').first;
+    await t.tap(tab);
+    await t.pumpAndSettle();
+    final menu = find.byKey(const ValueKey('Tab actions'));
+    expect(t.getSize(menu).width, 310);
+    expect(t.getTopLeft(menu).dy, closeTo(46, 2));
+    expect(find.text('MN 10   /   TAB ACTIONS'), findsOneWidget);
+    expect(find.byType(TextFormField), findsNothing);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(menu, findsNothing);
+    await t.tap(tab);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Name this group'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextFormField), 'Study');
+    await t.tap(find.text('Done'));
+    await t.pumpAndSettle();
+    expect(menu, findsNothing);
+    expect(find.text('Study'), findsOneWidget);
+    await t.tap(tab);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Read side by side'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('Reader menu Reading layout')),
+        findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'phone tab sheet toggles quick and full and restores a closed tab',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: Fixture())));
+    await t.pumpAndSettle();
+    await t.tap(find.text('1'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Full overview'));
+    await t.pumpAndSettle();
+    expect(find.text('Tab options'), findsOneWidget);
+    await t.tap(find.byTooltip('Close tab').first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Tab closed · Undo'));
+    await t.pumpAndSettle();
+    expect(find.text('Tab options'), findsWidgets);
+    await t.tap(find.byTooltip('Quick list'));
+    await t.pumpAndSettle();
+    expect(find.text('Tab options'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Simplified address goes directly from Nikāya to documents',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final corpus = LibraryFixture(earlier: 24);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+    await t.pumpAndSettle();
+    final address = find.byKey(const ValueKey('Canonical address'));
+    Finder crumb(String label) =>
+        find.descendant(of: address, matching: find.text(label));
+    expect(crumb('Mūlapaṇṇāsa'), findsNothing);
+    expect(crumb('Mūlapariyāyavaggo'), findsNothing);
+    await t.tap(crumb('Majjhima Nikāya'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(MenuItemButton, 'Majjhima Nikāya'));
+    await t.pumpAndSettle();
+    expect(find.widgetWithText(MenuItemButton, 'Mūlapaṇṇāsa'), findsNothing);
+    expect(find.widgetWithText(MenuItemButton, 'Title 0'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Library settings'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Simplify tree'));
+    await t.pumpAndSettle();
+    expect(crumb('Mūlapaṇṇāsa'), findsOneWidget);
+    expect(crumb('Mūlapariyāyavaggo'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Address levels stay anchored while descending to a discourse',
+      (t) async {
+    await Prefs.instance.setBool('reader.library.simplify', false);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 810);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final boundary = GlobalKey();
+    final corpus = Fixture();
+    final collection = corpus.chapter.parent!.parent!;
+    for (final label in [
+      '2. Sīhanādavaggo',
+      '3. Opammavaggo',
+      '4. Mahāyamakavaggo',
+      '5. Cūḷayamakavaggo'
+    ]) {
+      Branch(label, level: 2, parent: corpus.volume);
+    }
+    collection.parent!.group('Dīgha Nikāya');
+    collection.parent!.group('Saṃyutta Nikāya');
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary, child: MaterialApp(home: Workspace(corpus: corpus))));
+    await t.pumpAndSettle();
+    final trigger = find.text('Majjhima Nikāya').first;
+    final x = t.getTopLeft(trigger).dx;
+    await t.tap(trigger);
+    await t.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('Nikāya'), findsOneWidget);
+    expect(t.getTopLeft(find.text('Nikāya')).dx, closeTo(x, 22));
+    expect(find.byType(MenuItemButton), findsNWidgets(3));
+    await t.tap(find.widgetWithText(MenuItemButton, 'Majjhima Nikāya'));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(MenuItemButton, 'Mūlapaṇṇāsa'));
+    await t.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsNWidgets(5));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsNothing);
+    await t.tap(find.text('Mūlapariyāyavaggo').first);
+    await t.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsNWidgets(5));
+    expect(t.getSize(find.byType(MenuItemButton).first).width, 367);
+    if (const bool.fromEnvironment('TPR_CAPTURE')) {
+      await t.runAsync(() async {
+        final image = await (boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary)
+            .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('${Directory.systemTemp.path}/tpr-menu.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.tap(find.widgetWithText(MenuItemButton, 'Mūlapariyāyavaggo'));
+    await t.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.byType(MenuItemButton), findsNothing);
+    expect(find.byType(SelectableText), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets(
+      'Address opens quick search over the reader and dismisses without a history jump',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 810);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary, child: MaterialApp(home: Workspace(corpus: Fixture()))));
+    await t.pumpAndSettle();
+    expect(t.getRect(find.byKey(const ValueKey('Reader toolbar'))),
+        const Rect.fromLTWH(0, 46, 1440, 62));
+    final field = t.getRect(find.byKey(const ValueKey('Canonical address')));
+    expect(field, const Rect.fromLTWH(180, 57, 981, 40));
+    expect(find.text(Platform.isMacOS ? '⌘ L' : 'Ctrl L'), findsOneWidget);
+    final address = find.text('MN 10  Satipaṭṭhānasutta').last;
+    await t.tap(address);
+    await t.pumpAndSettle();
+    expect(t.getRect(find.byType(TextField).last), field);
+    expect(find.text('Recently opened'), findsOneWidget);
+    expect(find.byType(Discovery), findsNothing);
+    if (const bool.fromEnvironment('TPR_CAPTURE')) {
+      await t.runAsync(() async {
+        final image = await (boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary)
+            .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('${Directory.systemTemp.path}/tpr-quick.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.text('Recently opened'), findsNothing);
+    expect(find.byType(SelectableText), findsWidgets);
+    final modifier = Platform.isMacOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await t.sendKeyDownEvent(modifier);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await t.sendKeyUpEvent(modifier);
+    await t.pumpAndSettle();
+    expect(find.text('Recently opened'), findsOneWidget);
+    expect(t.widget<TextField>(find.byType(TextField).last).focusNode!.hasFocus,
+        isTrue);
+    await t.enterText(find.byType(TextField).last, 'mn10');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(find.text('Advanced search'), findsNothing);
+    expect(find.byType(SelectableText), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Desktop tab search filters, switches and reopens documents',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 840);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final session = Session(Prefs.instance);
+    final active = session.tab..group = 'Study';
+    session.tabs.insertAll(0, [
+      Document(Location(const Place('Dhp', 183), 'Dhp 183  Buddhavagga'))
+        ..group = 'Verses',
+      Document(Location(const Place('D-ii', 22), 'DN 22  Mahāsatipaṭṭhāna'))
+        ..group = 'Study',
+    ]);
+    session.select(active);
+    session.closed.add(Document(
+        Location(const Place('M-iii', 119), 'MN 119  Kāyagatāsatisutta'))
+      ..closedAt = DateTime.now());
+    await session.flush();
+    session.dispose();
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(home: Workspace(corpus: TabFixture()))));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Search tabs'));
+    await t.pumpAndSettle();
+    expect(find.text('OPEN TABS'), findsOneWidget);
+    expect(find.text('RECENTLY CLOSED'), findsOneWidget);
+    expect(t.getTopLeft(find.text('OPEN TABS')).dx, closeTo(34, 2));
+    if (const bool.fromEnvironment('TPR_CAPTURE')) {
+      await t.runAsync(() async {
+        final image = await (boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary)
+            .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('${Directory.systemTemp.path}/tpr-tab-search.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.enterText(find.byType(TextField).last, 'dn22');
+    await t.pumpAndSettle();
+    expect(find.text('RECENTLY CLOSED'), findsNothing);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(find.text('OPEN TABS'), findsNothing);
+    expect(t.widget<Text>(find.text('DN 22').first).style!.color,
+        const Color(0xff8a4319));
+    await t.tap(find.byTooltip('Search tabs'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Kāyagatāsatisutta'));
+    await t.pumpAndSettle();
+    expect(find.text('MN 119'), findsNWidgets(2));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets(
+      'Lacquer group headings collapse their tabs and keep the current tab visible',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 840);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final session = Session(Prefs.instance);
+    final active = session.tab..group = 'Study';
+    session.tabs.insertAll(0, [
+      Document(Location(const Place('Dhp', 183), 'Dhp 183  Buddhavagga'))
+        ..group = 'Verses',
+      Document(Location(const Place('D-ii', 22), 'DN 22  Mahāsatipaṭṭhāna'))
+        ..group = 'Study',
+    ]);
+    session.select(active);
+    await session.flush();
+    session.dispose();
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary, child: MaterialApp(home: Workspace(corpus: Fixture()))));
+    await t.pumpAndSettle();
+    expect(find.text('Dhp 183'), findsOneWidget);
+    expect(find.text('DN 22'), findsOneWidget);
+    expect(find.text('MN 10'), findsNWidgets(2));
+    expect(
+        t.widget<Text>(find.text('Study')).style!.fontStyle, FontStyle.italic);
+    expect(find.byTooltip('Search tabs'), findsOneWidget);
+    if (const bool.fromEnvironment('TPR_CAPTURE')) {
+      await t.runAsync(() async {
+        final image = await (boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary)
+            .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('${Directory.systemTemp.path}/tpr-tabs.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await t.tap(find.text('Study'));
+    await t.pumpAndSettle();
+    expect(find.text('DN 22'), findsNothing);
+    expect(find.text('MN 10'), findsNWidgets(2));
+    await t.tap(find.text('Study'));
+    await t.pumpAndSettle();
+    expect(find.text('DN 22'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Escape never consumes the current tab history', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cūḷasīhanādasutta'));
+    await t.pumpAndSettle();
+    expect(find.text('MN 11'), findsNWidgets(2));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.text('MN 11'), findsNWidgets(2));
+    await t.tap(find.byTooltip('Back').first);
+    await t.pumpAndSettle();
+    expect(find.text('MN 10'), findsNWidgets(2));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A book filter includes the chapters hidden behind its volume',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t
+        .pumpWidget(MaterialApp(home: Workspace(corpus: DhammapadaFixture())));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Filter library'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'dhp');
+    await t.pumpAndSettle(const Duration(milliseconds: 250));
+    expect(find.text('Dhammapadapāḷi'), findsNothing);
+    expect(find.text('Yamakavaggo'), findsOneWidget);
+    expect(find.text('Cittavaggo'), findsOneWidget);
+    await t.tap(find.bySemanticsLabel('Collapse Khuddaka Nikāya'));
+    await t.pumpAndSettle();
+    expect(find.text('Cittavaggo'), findsNothing);
+    expect(find.text('dhp'), findsOneWidget);
+    await t.tap(find.bySemanticsLabel('Expand Khuddaka Nikāya'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Library settings'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Simplify tree'));
+    await t.pumpAndSettle();
+    expect(find.text('Dhammapadapāḷi'), findsOneWidget);
+    expect(find.text('Yamakavaggo'), findsOneWidget);
+    await t.tap(find.byTooltip('Clear filter'));
+    await t.pumpAndSettle();
+    expect(find.text('Cittavaggo'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Collapse all and Reveal reset a long and filtered tree',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: LibraryFixture(earlier: 100))));
+    await t.pumpAndSettle();
+    Future<void> menu(String item) async {
+      await t.tap(find.byTooltip('Library settings'));
+      await t.pumpAndSettle();
+      await t.tap(find.text(item));
+      await t.pumpAndSettle();
+    }
+
+    final current = find.text('Sammādiṭṭhisutta').hitTestable();
+    expect(current, findsOneWidget);
+    await menu('Collapse all');
+    expect(current, findsNothing);
+    expect(find.bySemanticsLabel('Expand Sutta Piṭaka'), findsOneWidget);
+    await menu('Reveal in library');
+    expect(current, findsOneWidget);
+    await t.dragFrom(const Offset(164, 500), const Offset(0, 630));
+    await t.pumpAndSettle();
+    expect(current, findsNothing);
+    await menu('Reveal in library');
+    expect(current, findsOneWidget);
+    await t.tap(find.byTooltip('Filter library'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).first, 'MN 10');
+    await t.pumpAndSettle(const Duration(milliseconds: 250));
+    await menu('Reveal in library');
+    expect(find.byType(TextField), findsNothing);
+    expect(current, findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Library hover spans the chevron, citation and title', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final fixture = LinkedFixture();
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary, child: MaterialApp(home: Workspace(corpus: fixture))));
+    await t.pumpAndSettle();
+    final title = find.text('Satipaṭṭhānasutta').last;
+    final chevron = find.bySemanticsLabel('Collapse MN 10  Satipaṭṭhānasutta');
+    final left = t.getCenter(chevron);
+    final right = t.getCenter(title);
+    final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    Future<int> background() async {
+      final image = await (boundary.currentContext!.findRenderObject()
+              as RenderRepaintBoundary)
+          .toImage();
+      final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      int sample(Offset point) => data!.getUint32(
+          4 * ((point.dy - 14).round() * image.width + point.dx.round()));
+      final color = sample(left);
+      expect(sample(right), color);
+      image.dispose();
+      return color;
+    }
+
+    final idle = await t.runAsync(background);
+    for (final point in [left, right]) {
+      await mouse.moveTo(point);
+      await t.pumpAndSettle();
+      expect(await t.runAsync(background), isNot(idle));
+    }
+    await t.tap(chevron);
+    await t.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Aṭṭhakathā'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Closing all collections aligns the roots under the tabs',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final fixture = LibraryFixture();
+    for (final label in [
+      'Vinaya Piṭaka',
+      'Abhidhamma Piṭaka',
+      'Aṭṭhakathā',
+      'Ṭīkā',
+      'Añña'
+    ]) {
+      fixture.root.group(label);
+    }
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: fixture)));
+    await t.pumpAndSettle();
+    final chevron = find.bySemanticsLabel('Collapse Sutta Piṭaka');
+    final button = t.widget<IconButton>(
+        find.ancestor(of: chevron, matching: find.byType(IconButton)));
+    expect(button.tooltip, isNull);
+    expect(button.style!.overlayColor!.resolve({WidgetState.hovered}),
+        Colors.transparent);
+    await t.tap(chevron);
+    await t.pumpAndSettle();
+    final top = t.getTopLeft(find.bySemanticsLabel('Expand Sutta Piṭaka')).dy;
+    expect(top - t.getBottomLeft(find.text('Library')).dy,
+        inInclusiveRange(0, 45));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A long library reveals the open document with its neighbors',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 850);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: LibraryFixture(earlier: 80))));
+    await t.pumpAndSettle();
+    expect(find.text('Sammādiṭṭhisutta').hitTestable(), findsOneWidget);
+    expect(find.text('Cūḷasīhanādasutta').hitTestable(), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Library keeps sibling rows when selecting and revealing a document',
+      (t) async {
+    await Prefs.instance.setBool('reader.library.simplify', false);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 1000);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
+    await t.pumpAndSettle();
+    void checkSiblings() {
+      for (final title in [
+        'Earlier discourse',
+        'Sammādiṭṭhisutta',
+        'Later discourse',
+        'Another division',
+        'Another collection'
+      ]) {
+        expect(find.text(title), findsOneWidget);
+      }
+    }
+
+    checkSiblings();
+    final before = t.getTopLeft(find.text('Sammādiṭṭhisutta'));
+    await t.tap(find.text('Cūḷasīhanādasutta'));
+    await t.pumpAndSettle();
+    expect(find.text('MN 11'), findsNWidgets(2));
+    checkSiblings();
+    expect(t.getTopLeft(find.text('Sammādiṭṭhisutta')), before);
+    await t.tap(find.bySemanticsLabel('Collapse 1. Mūlapariyāyavaggo'));
+    await t.pumpAndSettle();
+    expect(find.text('Earlier discourse'), findsNothing);
+    expect(find.text('Another division'), findsOneWidget);
+    await t.tap(find.byTooltip('Library settings'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Reveal in library'));
+    await t.pumpAndSettle();
+    checkSiblings();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Filter, reveal and collapse the library without changing the reader',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 850);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: Fixture())));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Filter library'), findsOneWidget);
+    expect(
+        find.text('Tap a word for its meaning. Hold to select.'), findsNothing);
+    final heading = find.text('Vedanānupassanā').last;
+    expect(t.getTopLeft(heading).dx,
+        t.getTopLeft(find.byType(SelectableText).first).dx);
+    expect(t.widget<Text>(heading).style!.fontSize, 33);
+    await t.tap(find.byTooltip('Filter library'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).first, 'MN 10');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    expect(find.byType(Discovery), findsNothing);
+    await t.tap(find.byTooltip('Library settings'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Reveal in library'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    expect(find.text('Filter library'), findsNothing);
+    await t.tap(
+        find.byTooltip(Platform.isMacOS ? 'Library (⌘B)' : 'Library (Ctrl+B)'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Filter library'), findsOneWidget);
+    expect(find.byType(SelectableText), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  for (final width in [320, 768, 1340]) {
+    testWidgets('large type, split, dictionary and controls at $width',
+        (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width.toDouble(), 740);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final s = Session(Prefs.instance)..hint = false;
+      final installed = DatabaseHelper.installedLanguages;
+      DatabaseHelper.installedLanguages = ['en'];
+      addTearDown(() => DatabaseHelper.installedLanguages = installed);
+      s.current.layout = Layout.split;
+      s.current.companionLanguage = 'en';
+      await s.flush();
+      s.dispose();
+      await t.pumpWidget(MaterialApp(
+          home: MediaQuery(
+              data: MediaQueryData(
+                  size: Size(width.toDouble(), 740),
+                  textScaler: TextScaler.linear(2)),
+              child: Workspace(corpus: Fixture()))));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Companion options'), findsOneWidget);
+      await t.tap(find.text('Aa'));
+      await t.pumpAndSettle();
+      expect(find.text('Appearance'), findsOneWidget);
+      await t.tap(find.text('Typeface'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('Literata'));
+      await t.tap(find.text('Literata'));
+      await t.pumpAndSettle();
+      expect(Prefs.romanFontName, 'Literata');
+      await t.ensureVisible(find.byTooltip('Close').last);
+      await t.tap(find.byTooltip('Close').last);
+      await t.pumpAndSettle();
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  for (final width in [320, 390, 768, 1340]) {
+    testWidgets('read, define and search at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width.toDouble(), 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final boundary = GlobalKey();
+      await t.pumpWidget(RepaintBoundary(
+          key: boundary,
+          child: MaterialApp(home: Workspace(corpus: Fixture()))));
+      await t.pumpAndSettle();
+      expect(find.byType(SelectableText), findsWidgets);
+      if (const bool.fromEnvironment('TPR_CAPTURE')) {
+        await t.runAsync(() async {
+          final image = await (boundary.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary)
+              .toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('${Directory.systemTemp.path}/tpr-$width.png')
+              .writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      if (width == 1340) {
+        final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        final start = t.getTopLeft(find.byType(SelectableText).first);
+        await mouse.moveTo(start + const Offset(26, 16));
+        await t.pump();
+        expect(find.text('and how?'), findsOneWidget);
+        expect(find.text('Sandhi'), findsOneWidget);
+        expect(t.getTopLeft(find.text('Sandhi')).dy, lessThan(start.dy));
+        if (const bool.fromEnvironment('TPR_CAPTURE')) {
+          await t.runAsync(() async {
+            final image = await (boundary.currentContext!.findRenderObject()
+                    as RenderRepaintBoundary)
+                .toImage();
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File('${Directory.systemTemp.path}/tpr-hover.png')
+                .writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+        await mouse.moveTo(Offset.zero);
+        await t.pump();
+        expect(find.text('and how?'), findsNothing);
+        await mouse.removePointer();
+      }
+      final start = t.getTopLeft(find.byType(SelectableText).first);
+      await t.tapAt(start +
+          Offset(t.getSize(find.byType(SelectableText).first).width * .5, 12));
+      await t.pumpAndSettle();
+      expect(find.text(width == 1340 ? 'monk' : 'and how?'), findsOneWidget);
+      if (width == 1340) {
+        final surface = find.byKey(const ValueKey('Dictionary margin'));
+        final address = find.byTooltip('Reading layout');
+        expect(t.getTopLeft(surface).dy - t.getBottomLeft(address).dy,
+            closeTo(9, 2));
+        expect(t.getSize(surface).width, 334);
+        expect(t.getBottomRight(surface).dx, 1340);
+        expect(find.text('DICTIONARY'), findsOneWidget);
+        final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(t.getTopLeft(find.byType(SelectableText).first) +
+            const Offset(26, 16));
+        await t.pump();
+        expect(find.text('Sandhi'), findsOneWidget);
+        expect(find.text('and how?'), findsOneWidget);
+        expect(find.text('monk'), findsOneWidget);
+        await mouse.moveTo(Offset.zero);
+        await t.pump();
+        expect(find.text('monk'), findsOneWidget);
+        expect(find.text('and how?'), findsNothing);
+        await mouse.removePointer();
+      }
+      if (width == 1340 && const bool.fromEnvironment('TPR_CAPTURE')) {
+        await t.runAsync(() async {
+          final image = await (boundary.currentContext!.findRenderObject()
+                  as RenderRepaintBoundary)
+              .toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('${Directory.systemTemp.path}/tpr-definition.png')
+              .writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      await t
+          .tap(width < 1100 ? find.text('and how?') : find.text('View entry'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Forms'));
+      await t.pumpAndSettle();
+      expect(find.text('masc nom sg'), findsOneWidget);
+      await t.tap(find.byTooltip('Return to passage'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Close definition'));
+      await t.pumpAndSettle();
+      if (width < 600) {
+        await t.tap(find.text('Satipaṭṭhānasutta').first);
+      } else {
+        await t.tap(find.byTooltip('New tab'));
+      }
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).last, 'MN 10');
+      await t.pump(const Duration(milliseconds: 350));
+      await t.pumpAndSettle();
+      expect(find.text('MN10', findRichText: true), findsWidgets);
+      await t.enterText(find.byType(TextField).last, 'vedana');
+      await t.pump(const Duration(milliseconds: 350));
+      await t.pumpAndSettle();
+      expect(find.byType(Discovery), findsNothing);
+      expect(find.textContaining('vedanā ca vedanā', findRichText: true),
+          findsOneWidget);
+      await t.tap(find.text('Advanced search'));
+      await t.pumpAndSettle();
+      expect(find.byType(Discovery), findsOneWidget);
+      expect(t.widget<TextField>(find.byType(TextField).last).controller!.text,
+          'vedana');
+      await t.tap(find.text('Concordance'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Preview passage'), findsNWidgets(3));
+      expect(find.text('vedanā', findRichText: true), findsNWidgets(2));
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+}

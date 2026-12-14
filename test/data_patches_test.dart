@@ -4,7 +4,7 @@ library;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-import 'package:tipitaka_pali/services/database/data_patches.dart';
+import 'dart:io';
 
 /// The page-break patch moves only the wrong first page of a second volume,
 /// and leaves a database that is already right untouched.
@@ -35,8 +35,21 @@ void main() {
       'SELECT tpr_book, para_id, line_id, word_index FROM ext.page_break '
       'WHERE tpr_page = 1 ORDER BY tpr_book');
 
+  // Version 64 moved the patch into the release migration.
+  Future<int> apply() async {
+    final source =
+        await File('tools/epitaka_migration/data_fixes.sql').readAsString();
+    final updates =
+        RegExp(r'UPDATE ext\.page_break SET [^;]+;').allMatches(source);
+    var changed = 0;
+    for (final update in updates) {
+      changed += await db.rawUpdate(update[0]!);
+    }
+    return changed;
+  }
+
   test('moves the second volume to its own beginning', () async {
-    await DataPatches.apply(db);
+    final changed = await apply();
     expect(await firstPages(), [
       {'tpr_book': 'annya_vi_10', 'para_id': 1, 'line_id': 1, 'word_index': 0},
       {
@@ -46,12 +59,12 @@ void main() {
         'word_index': 0
       },
     ]);
-    expect(DataPatches.changedBooks, ['Vin-vn-t']);
+    expect(changed, 1);
   });
 
   test('changes nothing the second time, or on fixed data', () async {
-    await DataPatches.apply(db);
-    await DataPatches.apply(db);
-    expect(DataPatches.changedBooks, isEmpty);
+    await apply();
+    final changed = await apply();
+    expect(changed, 0);
   });
 }

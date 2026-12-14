@@ -30,6 +30,7 @@ import 'package:window_manager/window_manager.dart';
 import 'providers/font_provider.dart';
 import 'providers/navigation_provider.dart';
 import 'routes.dart';
+import 'reader/workspace.dart' show pendingReaderLink;
 import 'services/provider/locale_change_notifier.dart';
 import 'services/provider/script_language_provider.dart';
 import 'services/provider/theme_change_notifier.dart';
@@ -201,6 +202,14 @@ class _AppState extends State<App> with WindowListener {
 
 // Internal helper to trigger the ViewModel
   void _executeOpen(BuildContext context, Bookmark bookmark) {
+    if (DatabaseHelper.sentenceDataAvailable) {
+      pendingReaderLink.value = (
+        book: bookmark.bookID,
+        page: bookmark.pageNumber,
+        excerpt: bookmark.selectedText
+      );
+      return;
+    }
     Future.delayed(const Duration(milliseconds: 200), () {
       final vm = Provider.of<BookmarkPageViewModel>(context, listen: false);
       vm.openBook(bookmark, context);

@@ -1,3 +1,5 @@
+import 'language_names.dart';
+export 'language_names.dart' show LanguageOption;
 import 'dart:io';
 
 import 'package:archive/archive_io.dart' hide ZLibDecoder;
@@ -10,20 +12,6 @@ import 'package:tipitaka_pali/services/database/data_patches.dart';
 import 'package:tipitaka_pali/services/database/database_helper.dart';
 import 'package:tipitaka_pali/services/prefs.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-
-/// A translation that can be installed.
-class LanguageOption {
-  /// The ePitaka code, e.g. 'en'.
-  final String code;
-
-  /// What to call it in the interface.
-  final String name;
-
-  const LanguageOption(this.code, this.name);
-
-  String get fileName => 'lang_$code.db';
-  String get archiveName => 'epitaka_$code.zip';
-}
 
 /// The stages of installing or removing a language, in order, so a screen
 /// can show where it has got to rather than one message that never changes.
@@ -77,40 +65,11 @@ class LanguageInstaller {
       defaultValue:
           'https://github.com/dhammanana/epitaka_app/releases/download/latest');
 
-  /// The translations ePitaka publishes.
-  static const available = <LanguageOption>[
-    LanguageOption('en', 'English'),
-    LanguageOption('my', 'Myanmar'),
-    LanguageOption('si', 'Sinhala'),
-    LanguageOption('th', 'Thai'),
-    LanguageOption('vi', 'Vietnamese'),
-    LanguageOption('zh', 'Chinese'),
-    LanguageOption('km', 'Khmer'),
-    LanguageOption('lo', 'Lao'),
-    LanguageOption('hi', 'Hindi'),
-    LanguageOption('ru', 'Russian'),
-    LanguageOption('pt', 'Portuguese'),
-    LanguageOption('de', 'German'),
-    LanguageOption('ja', 'Japanese'),
-    LanguageOption('ta', 'Tamil'),
-    LanguageOption('es', 'Spanish'),
-    LanguageOption('fr', 'French'),
-    LanguageOption('cs', 'Czech'),
-    LanguageOption('id', 'Indonesian'),
-    LanguageOption('ko', 'Korean'),
-    LanguageOption('bn', 'Bengali'),
-    LanguageOption('mr', 'Marathi'),
-    LanguageOption('ne', 'Nepali'),
-  ];
-
+  static const available=readerLanguagesAvailable;
   static String get _dir => Prefs.databaseDirPath;
 
   /// What to call a language code in the interface.
-  static String nameOf(String code) => available
-      .firstWhere((o) => o.code == code,
-          orElse: () => LanguageOption(code, code.toUpperCase()))
-      .name;
-
+  static String nameOf(String code)=>languageName(code);
   /// Whether a language is installed: on the device, whole, and attached.
   /// A file alone is not enough; one left part written is removed at start.
   static bool isInstalled(String code) =>

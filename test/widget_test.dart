@@ -1,28 +1,27 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility that Flutter provides. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tipitaka_pali/reader/appearance.dart';
+import 'package:tipitaka_pali/reader/tpr_design_tokens.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    // await tester.pumpWidget(const App());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
-  });
+  for (final mode in TprMode.values) {
+    testWidgets('Library control is accessible in ${mode.name}',
+        (tester) async {
+      final semantics = tester.ensureSemantics();
+      var opened = false;
+      final paper = Paper(mode);
+      await tester.pumpWidget(MaterialApp(
+        theme: paper.theme,
+        home: Scaffold(body: Tool('Library', 'Library', () => opened = true)),
+      ));
+      await tester.pumpAndSettle();
+      final control = find.byTooltip('Library');
+      expect(tester.getSize(control).shortestSide, greaterThanOrEqualTo(44));
+      expect(Theme.of(tester.element(control)).scaffoldBackgroundColor,
+          paper.page);
+      await tester.tap(control);
+      expect(opened, isTrue);
+      semantics.dispose();
+    });
+  }
 }

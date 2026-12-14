@@ -552,8 +552,10 @@ class Prefs {
   static bool get useM3 => instance.getBool(useM3Pref) ?? defaultUseM3;
   static set useM3(bool value) => instance.setBool(useM3Pref, value);
 
-  static String get romanFontName =>
-      instance.getString(romanFontNamePref) ?? defaultRomanFontName;
+  static String get romanFontName {
+    final name = instance.getString(romanFontNamePref) ?? defaultRomanFontName;
+    return name == 'Lora' ? 'TPR Serif' : name;
+  }
   static set romanFontName(String value) =>
       instance.setString(romanFontNamePref, value);
 

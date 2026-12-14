@@ -1,0 +1,123 @@
+import 'release_data.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tipitaka_pali/reader/session.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:tipitaka_pali/reader/corpus.dart';
+
+void main() {
+  test('Release database supports the library, search, links and DPD',
+      () async {
+    final release = ReleaseData();
+    final db = await release.open();
+    try {
+      final c = Corpus(db);
+      await c.load();
+      final previews =
+          await c.quickGlosses({'vedanāsu', 'kathañca', 'bhikkhave'});
+      expect(previews['kathañca']?.meaning, 'and how?');
+      expect(previews['vedanāsu']?.form, 'Locative plural · feminine');
+      expect(previews['bhikkhave']?.meaning, 'monks');
+      SharedPreferences.setMockInitialValues({
+        'savedTabs':
+            '{"selected":0,"books":[{"id":"annya_bi_01","page":1,"name":"Vism"}]}'
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await db.insert('bookmark', {
+        'name': 'Read again',
+        'book_id': 'annya_bi_01',
+        'page_number': 1,
+        'note': 'Private'
+      });
+      await Session(prefs).importLegacy(c, restoreTabs: true);
+      await Session(prefs).importLegacy(c, restoreTabs: true);
+      final restored = Session(prefs);
+      expect(restored.saved.where((m) => m.title == 'Read again').single.note,
+          'Private');
+      expect(restored.current.place.book, 'Vism-i');
+      expect(
+          (await db
+              .query('bookmark', where: 'name=?', whereArgs: ['Read again'])),
+          hasLength(1));
+      expect(c.books.length, greaterThan(150));
+      expect(
+          (await c.read(c.books['annya_sadda_09']!.place!, count: 1))
+              .first
+              .pali,
+          isNotEmpty);
+      expect((await c.lookup('kathañca')).first.gloss, contains('and how'));
+      expect((await c.grammar('vedanānupassī')).length, 8);
+      expect((await c.family('vedanānupassī')), isNotEmpty);
+      expect((await c.titles('M-i:313:1')).first.place.para, 313);
+      expect(
+          (await c.titles('satipatthanasutta', scope: 'M-i')).first.place.para,
+          280);
+      expect(
+          (await c.linkedHeading(const Place('M-i', 313), 'Ps-i'))?.para, 1330);
+      final dhp = await c.at((await c.titles('dhp')).first.place);
+      expect(dhp.children.where((n) => n.isDocument), hasLength(26));
+      expect((await c.titles('dhp 42')).first.place.key, 'Dhp:110:1');
+      final kp = (await c.tree('Khp')).where((n) => n.isDocument);
+      expect(kp, hasLength(9));
+      for (final (i, n) in kp.indexed) {
+        final chapter = await c.libraryCompanion(n, 'Pj-i');
+        expect(chapter?.book, 'Pj-i');
+        expect(chapter?.para, [52, 91, 170, 314, 406, 777, 922, 1021, 1130][i],
+            reason: n.ref);
+      }
+      expect((await c.linkedHeading(const Place('Khp', 16), 'Pj-i'))?.para, 91);
+      expect(await c.links(const Place('Khp', 16), 'Pj-i'), isEmpty);
+      final sn = await nikayaDocuments(c, c.books['S-i']!.parent!);
+      expect(sn.take(11).map((n) => n.ref),
+          [for (int i = 1; i <= 11; i++) 'SN 1.$i']);
+      expect(sn.map((n) => n.place!.book).toSet().toList(),
+          ['S-i', 'S-ii', 'S-iii', 'S-iv', 'S-v']);
+      expect(sn.where((n) => n.ref == 'SN 12.1').single.place!.book, 'S-ii');
+      for (final (ref, para, title) in const [
+        ('SN 51.45–54', 1741, 'Appamādavaggo'),
+        ('SN 51.55–66', 1745, 'Balakaraṇīyavaggo'),
+        ('SN 51.67–76', 1749, 'Esanāvaggo'),
+        ('SN 51.77–86', 1754, 'Oghādisuttadasakaṃ'),
+        ('SN 56.105–107', 2821, 'Manussacutidevanirayādisuttaṃ'),
+        ('SN 56.108–110', 2823, 'Devacutinirayādisuttaṃ'),
+      ]) {
+        final row = sn.singleWhere((n) => n.ref == ref);
+        expect(row.label, title);
+        expect((await c.titles(ref)).first.place.key, 'S-v:$para:1');
+        expect((await c.at(row.place!)), same(row));
+        expect(
+            (await c.read(row.place!, count: 1)).first.pali, contains(title));
+      }
+      expect((await c.titles('sn51.60')).first.place.para, 1745);
+      expect((await c.titles('SN 56.106')).first.place.para, 2821);
+      expect((await c.titles('AN 2.52-63')).first.pali,
+          'AN 2.52–63   Puggalavaggo');
+      expect((await c.titles('AN 2.118')).first.pali,
+          'AN 2.118–129   Āsāduppajahavaggo');
+      final flatMn = await nikayaDocuments(c, c.books['M-i']!.parent!);
+      expect(
+          flatMn
+              .where((n) => n.ref == 'MN 10')
+              .single
+              .children
+              .map((n) => n.label),
+          contains('Vedanānupassanā'));
+      final mn = (await c.titles('MN 10')).first;
+      expect(mn.place.key, 'M-i:280:1');
+      const p = Place('M-i', 313);
+      expect((await c.at(p)).path.map((n) => n.ref), contains('MN 10'));
+      final rows = await c.read(p, count: 3);
+      expect(rows.first.pali, contains('vedanānupassī'));
+      expect(rows[1].pali, isNot(contains('[')));
+      expect(c.related(p.book), contains('Ps-i'));
+      expect((await c.links(rows[1].place, 'Ps-i')).first.place.para, 1331);
+      expect((await c.lookup('vedanāsu')).first.gloss, contains('feeling'));
+      expect(
+          (await c.passages('vedanāsu', book: p.book).first)
+              .any((r) => r.place.key == p.key),
+          isTrue);
+    } finally {
+      await release.close();
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}

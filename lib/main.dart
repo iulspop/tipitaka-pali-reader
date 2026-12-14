@@ -4,6 +4,12 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show LicenseRegistry, LicenseEntryWithLineBreaks;
+import 'reader/windows.dart';
+import 'reader/workspace.dart';
+import 'services/database/database_helper.dart';
+import 'routes.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:streaming_shared_preferences/streaming_shared_preferences.dart';
@@ -22,6 +28,27 @@ final ValueNotifier<String?> deepLinkNotifier = ValueNotifier(null);
 void main(List<String> args) async {
   // Required for async calls in `main`
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    for (final name in ['Gentium Plus', 'Lora', 'Inter', 'Literata']) {
+      final file = name.toLowerCase().replaceAll(' ', '');
+      yield LicenseEntryWithLineBreaks([name == 'Lora' ? 'TPR Serif' : name],
+          await rootBundle.loadString('assets/fonts/reader/$file-OFL.txt'));
+    }
+  });
+
+  if (PlatformInfo.isDesktop && await ReaderWindows.initialize()) {
+    await Prefs.init();
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    DatabaseHelper.suspendBackgroundSetup = true;
+    runApp(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        onGenerateRoute: RouteGenerator.generateRoute,
+        home: ReaderHome(
+            fallback: (_) => const Scaffold(
+                body: Center(child: Text('Library unavailable'))))));
+    return;
+  }
 
   // Edge to edge on every Android, not only from 15, where it is forced:
   // the app already draws its bars transparent and keeps clear of them.
@@ -102,7 +129,7 @@ void main(List<String> args) async {
     //Setup default window properties
 
     WindowOptions windowOptions = WindowOptions(
-      size: Size(800, 600), // Fallback default size
+      size: Size(1340, 810), // Fallback default size
       center: true,
       backgroundColor: Colors.white,
       skipTaskbar: false,
@@ -249,8 +276,6 @@ Future<bool> ensureSingleInstance(List<String> args) async {
       client.listen((List<int> data) {
         final message = utf8.decode(data);
         if (message.isNotEmpty) {
-          print("Received deep link from second instance: $message");
-
           // --- FIX: ACTUAL LOGIC CONNECTED HERE ---
           deepLinkNotifier.value = message;
           // ----------------------------------------

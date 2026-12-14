@@ -1,7 +1,8 @@
 @TestOn('windows || linux || mac-os')
+@Timeout(Duration(minutes: 8))
 library;
 
-import 'dart:io';
+import 'reader/release_data.dart';
 
 import 'package:beautiful_soup_dart/beautiful_soup.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,26 +20,14 @@ import 'package:tipitaka_pali/utils/page_composer.dart';
 /// descriptions of the same thing, and if they ever disagree the list scrolls
 /// to the wrong place — silently. So it is checked here against real books.
 void main() {
-  const dbDir =
-      r'C:\Users\Vasil\AppData\Roaming\com.paauk\tipitaka_pali_reader';
   const books = ['mula_di_01', 'annya_vi_12', 'mula_bi_07_04', 'tika_vi_04'];
 
   late Database db;
-  var ready = false;
-
+  final release = ReleaseData();
   setUpAll(() async {
-    sqfliteFfiInit();
-    if (!File('$dbDir\\epitaka.db').existsSync()) return;
-    db = await databaseFactoryFfi.openDatabase('$dbDir\\tipitaka_pali.db',
-        options: OpenDatabaseOptions(readOnly: true, singleInstance: false));
-    await db.execute("ATTACH DATABASE '$dbDir\\epitaka.db' AS epi");
-    await db.execute("ATTACH DATABASE '$dbDir\\tpr_extension.db' AS ext");
-    ready = true;
+    db = await release.open();
   });
-
-  tearDownAll(() async {
-    if (ready) await db.close();
-  });
+  tearDownAll(release.close);
 
   /// The pages of a book as lists of sentences, read the way the reader does.
   Future<List<List<PageSentence>>> pagesOf(String book) async {
@@ -88,10 +77,6 @@ void main() {
   }
 
   test('the block count matches what composing actually writes', () async {
-    if (!ready) {
-      markTestSkipped('databases not installed');
-      return;
-    }
     var checked = 0;
     for (final book in books) {
       for (final page in await pagesOf(book)) {
@@ -112,10 +97,6 @@ void main() {
   });
 
   test('what opening a book costs', () async {
-    if (!ready) {
-      markTestSkipped('databases not installed');
-      return;
-    }
     const book = 'annya_vi_12';
     final pages = await pagesOf(book);
 

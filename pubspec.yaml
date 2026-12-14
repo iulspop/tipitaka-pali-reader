@@ -29,6 +29,7 @@ dependencies:
   # -----------------------------
 
   path: ^1.8.2
+  flutter_svg: ^2.2.0
   path_provider: ^2.1.5
   shared_preferences: ^2.5.3
   flutter_slidable: ^4.0.0
@@ -58,6 +59,7 @@ dependencies:
   beautiful_soup_dart: ^0.3.0
   html: ^0.15.4
   super_clipboard: ^0.9.1
+  web: ^1.1.1
   http: ^1.3.0
   internet_connection_checker: ^3.0.1
   archive: ^3.6.1
@@ -91,6 +93,7 @@ dependencies:
   wakelock_plus: ^1.5.2
   envied: ^1.3.8
   flutter_tts: ^4.2.5
+  desktop_multi_window: ^0.3.1
 
 dev_dependencies:
   flutter_test:
@@ -151,6 +154,11 @@ flutter:
     - assets/database/epitaka_part.ac
     - assets/database/epitaka_part.ad
     - assets/database/tpr_extension_part.aa
+    - docs/design-system/icons/
+    - assets/fonts/reader/gentiumplus-OFL.txt
+    - assets/fonts/reader/inter-OFL.txt
+    - assets/fonts/reader/literata-OFL.txt
+    - assets/fonts/reader/lora-OFL.txt
     - assets/web/
     - assets/papers/
     - assets/icon/icon.png
@@ -164,6 +172,22 @@ flutter:
     - assets/data/verses_to_know.json
 
   fonts:
+    - family: Gentium Plus
+      fonts:
+        - asset: assets/fonts/reader/GentiumPlus-Regular.ttf
+        - asset: assets/fonts/reader/GentiumPlus-Italic.ttf
+          style: italic
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/reader/Inter.ttf
+    - family: TPR Serif
+      fonts:
+        - asset: assets/fonts/reader/TPRSerif.ttf
+        - asset: assets/fonts/reader/TPRSerif-Italic.ttf
+          style: italic
+    - family: Literata
+      fonts:
+        - asset: assets/fonts/reader/Literata.ttf
     - family: Pyidaungsu
       fonts:
         - asset: assets/fonts/Pyidaungsu-Regular.ttf

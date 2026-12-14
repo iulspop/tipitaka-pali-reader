@@ -1,7 +1,9 @@
 @TestOn('windows || linux || mac-os')
+@Timeout(Duration(minutes: 8))
 library;
 
 import 'dart:io';
+import 'reader/release_data.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -19,25 +21,16 @@ import 'package:tipitaka_pali/utils/page_composer.dart';
 /// So this builds real pages from the installed data and asserts the markup
 /// each feature depends on is present and well formed.
 void main() {
-  const dbDir =
-      r'C:\Users\Vasil\AppData\Roaming\com.paauk\tipitaka_pali_reader';
-
+  final release = ReleaseData();
+  final english = Platform.environment['TPR_LANG_EN'];
   late Database db;
-
   setUpAll(() async {
-    sqfliteFfiInit();
-    db = await databaseFactoryFfi.openDatabase(
-      '$dbDir\\tipitaka_pali.db',
-      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-    );
-    await db.execute("ATTACH DATABASE '$dbDir\\epitaka.db' AS epi");
-    await db.execute("ATTACH DATABASE '$dbDir\\tpr_extension.db' AS ext");
-    if (File('$dbDir\\lang_en.db').existsSync()) {
-      await db.execute("ATTACH DATABASE '$dbDir\\lang_en.db' AS lang_en");
+    db = await release.open();
+    if (english != null) {
+      await db.execute('ATTACH DATABASE ? AS lang_en', [english]);
     }
   });
-
-  tearDownAll(() async => db.close());
+  tearDownAll(release.close);
 
   /// Builds a page the way the reader's repository does.
   Future<String> composePage(String book, int page,
@@ -99,7 +92,8 @@ void main() {
         paraNum: row['line_id'] == 1 ? row['vripara'] as String? : null,
         anchors: [
           for (final m in marks)
-            if (m['para_id'] == row['para_id'] && m['line_id'] == row['line_id'])
+            if (m['para_id'] == row['para_id'] &&
+                m['line_id'] == row['line_id'])
               PageAnchor(
                 edition: m['edition'] as String,
                 volume: (m['vol'] as int?) ?? 0,
@@ -117,7 +111,8 @@ void main() {
   group('a composed page keeps what the reader looks for', () {
     test('paragraphs are opened and closed in balance', () async {
       final html = await composePage('mula_di_01', 3);
-      expect('<p class='.allMatches(html).length, '</p>'.allMatches(html).length,
+      expect(
+          '<p class='.allMatches(html).length, '</p>'.allMatches(html).length,
           reason: 'the reader splits on </p> to insert line breaks');
       expect(html.startsWith('<p class="'), isTrue);
     });
@@ -142,7 +137,8 @@ void main() {
       }
     });
 
-    test('page-number anchors are spelled the way the reader converts', () async {
+    test('page-number anchors are spelled the way the reader converts',
+        () async {
       // The reader turns <a name="V1.0023"></a> into a visible [V 1.23] badge.
       final html = await composePage('mula_di_01', 3);
       final anchors =
@@ -168,7 +164,7 @@ void main() {
 
     test('a bilingual page carries the spans styling and TTS depend on',
         () async {
-      if (!File('$dbDir\\lang_en.db').existsSync()) {
+      if (english == null) {
         markTestSkipped('no translation installed');
         return;
       }

@@ -1,0 +1,598 @@
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:window_manager/window_manager.dart'
+    show windowManager, TitleBarStyle;
+import 'package:flutter/rendering.dart' show ScrollDirection, RenderEditable;
+import 'dart:async';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'dart:io' show Platform;
+import 'cloud_corpus.dart';
+import 'offline_packs.dart';
+import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
+import 'native_reader.dart' if (dart.library.js_interop) 'browser_reader.dart';
+export 'native_reader.dart' if (dart.library.js_interop) 'browser_reader.dart'
+    show ReaderHome;
+import '../services/language_names.dart';
+import '../services/prefs.dart';
+import '../utils/pali_script.dart';
+import '../utils/pali_script_converter.dart';
+import '../utils/font_utils.dart';
+import 'appearance.dart';
+import 'corpus.dart';
+import 'session.dart';
+import '../services/tts/tts_plan.dart';
+import 'speech_map.dart';
+import 'windows.dart';
+import 'tpr_design_tokens.dart';
+
+part 'navigation.dart';
+part 'lacquer.dart';
+part 'tab_search.dart';
+part 'tab_shortcuts.dart';
+part 'discovery.dart';
+part 'palette.dart';
+part 'reading.dart';
+part 'tools.dart';
+part 'reader_menus.dart';
+part 'footnotes.dart';
+part 'desktop_entry.dart';
+part 'dictionary_margin.dart';
+
+bool get _isMacOS =>
+    kIsWeb ? defaultTargetPlatform == TargetPlatform.macOS : Platform.isMacOS;
+bool get _isWindows => kIsWeb
+    ? defaultTargetPlatform == TargetPlatform.windows
+    : Platform.isWindows;
+bool get _isLinux =>
+    kIsWeb ? defaultTargetPlatform == TargetPlatform.linux : Platform.isLinux;
+
+/// Retain a link delivered during startup until the corpus is attached.
+final pendingReaderLink =
+    ValueNotifier<({String book, int page, String excerpt})?>(null);
+
+List<String> readerLanguages(Corpus corpus) =>
+    corpus is CloudCorpus ? corpus.languages : installedReaderLanguages;
+
+class Workspace extends StatefulWidget {
+  final Corpus corpus;
+  const Workspace({required this.corpus, super.key});
+  @override
+  State<Workspace> createState() => _WorkspaceState();
+}
+
+class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
+  Corpus get corpus => widget.corpus;
+  late final s = Session(Prefs.instance, window: ReaderWindows.secondary);
+  Location get loc => s.current;
+  final tabSearchKey = GlobalKey();
+  final scaffold = GlobalKey<ScaffoldState>();
+  final addressAnchor = GlobalKey();
+  final menuAnchors = {
+    for (final key in ['Reading layout', 'Appearance', 'Bookmark', 'More'])
+      key: GlobalKey()
+  };
+  double readingWidth = 0;
+  double get baseMargin => wide && loc.layout != Layout.split ? 38 : 25;
+  bool paletteOpen = false, tabSearchOpen = false;
+  bool get blankTab => loc.searching && loc.title == 'New tab';
+  final branches = <Branch>{};
+  final nikayaRows = <Branch, List<Branch>>{};
+  final loadingNikayas = <Branch, Future<List<Branch>>>{};
+  Branch? section, linkedFrom;
+  // The opening heading may already be displayed above the scroll view.
+  // Decide once per load so tracking a new section never resizes row one.
+  Passage? promotedHeading;
+  bool library = true, immersive = false;
+  late Paper p;
+  double width = 0;
+  bool get phone => width < 600;
+  bool get wide => width >= 1100;
+  bool entryOpen = false;
+  double get dictionaryWidth => entryOpen ? 411 : 334;
+  bool get fitsLibrary =>
+      lookup == null || width >= math.max(1180, dictionaryWidth + 800);
+  double get libraryWidth => lookup == null
+      ? 384
+      : (width - dictionaryWidth - 480).clamp(320.0, 384.0).toDouble();
+  bool get pinned =>
+      wide && library && fitsLibrary && loc.layout != Layout.split;
+  final indexScroll = ItemScrollController();
+  final sectionAnchor = GlobalKey();
+  bool libraryFiltering = false;
+  int treeReset = 0;
+  int libraryPosition = 0;
+  // Reveal a few preceding rows without leaving a blank gap above the roots.
+  int get libraryStart => math.max(
+      0,
+      libraryPosition -
+          ((MediaQuery.sizeOf(context).height - 200) / 130)
+              .floor()
+              .clamp(0, 8));
+  final treeInput = TextEditingController();
+  Timer? treeFilter;
+  Set<Branch>? filtered;
+  final filterExpanded = <Branch>{};
+  int filterRequest = 0;
+  int? savedTreeIndex;
+  final treePositions = ItemPositionsListener.create();
+  bool condensed = false;
+  int revision = 0;
+  Location? displayed;
+  List<Passage> lines = [], partners = [];
+  final extending = <bool>{};
+  final exhausted = <(bool, bool), String>{};
+  final prependAnchor = <bool, int>{};
+  final paired = <String, List<Passage>>{};
+  String? error, word;
+  String? occurrence;
+  int occurrenceStart = -1;
+  bool looking = false;
+  List<Entry>? lookup;
+  late ItemScrollController scroll, secondary;
+  late ScrollOffsetController primaryPixels, secondaryPixels;
+  final firstRow = GlobalKey(), firstCompanionRow = GlobalKey();
+
+  // Store a fraction of the first visible sentence so a type size or viewport
+  // change between visits does not reuse an obsolete pixel distance.
+  void restoreProgress(int ticket, bool other) {
+    final fraction = other ? loc.companionProgress : loc.progress;
+    if (fraction <= 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          ticket != revision ||
+          !(other ? secondary : scroll).isAttached) {
+        return;
+      }
+      final height =
+          (other ? firstCompanionRow : firstRow).currentContext?.size?.height;
+      if (height != null && height > 0) {
+        (other ? secondaryPixels : primaryPixels).animateScroll(
+            offset: fraction * height,
+            duration: const Duration(microseconds: 1));
+      }
+    });
+  }
+
+  late ItemPositionsListener positions, otherPositions;
+  Script get script => listOfScripts
+      .firstWhere((i) => i.localeCode == Prefs.currentScriptLanguage,
+          orElse: () =>
+              listOfScripts.firstWhere((i) => i.script == Script.roman))
+      .script;
+  final speech = FlutterTts();
+  bool playing = false, player = false, follow = true;
+  bool pausedForLookup = false;
+  int spokenPart = 0;
+  String? activeVoice;
+  String get paliVoice =>
+      Prefs.instance.getString(ttsPaliVoicePref) ?? (_isWindows ? 'hi' : 'kn');
+  int speaking = 0, offset = 0, end = 0, speechId = 0;
+  Gloss? marginGloss;
+  int hoverRequest = 0;
+  final glossCache = <String, Future<Gloss?>>{};
+  OverlayEntry? preview;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    FocusManager.instance.addEarlyKeyEventHandler(handleTabKey);
+    setTabMenu(true);
+    s.addListener(update);
+    pendingReaderLink.addListener(receiveLink);
+    if (pendingReaderLink.value != null) receiveLink();
+    // Carry forward the active reading choice from older sessions.
+    if (s.readingLayout == null &&
+        !loc.searching &&
+        !loc.standalone &&
+        (loc.layout != Layout.single || loc.language.isNotEmpty)) {
+      s.setReadingLayout(ReadingLayout(loc.layout,
+          language: loc.language,
+          second: loc.companionLanguage,
+          fraction: loc.fraction,
+          category: loc.related.isEmpty
+              ? ''
+              : corpus.records[loc.related]?['category'] as String? ?? ''));
+    }
+    reload(reveal: true);
+    ReaderWindows.restore();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && ReaderWindows.enabled) {
+      Prefs.instance.reload().then((_) {
+        if (mounted) {
+          s.refreshSaved();
+          if (!loc.searching &&
+              appliedLayout != s.prefs.getString(Session.layoutKey)) {
+            reload();
+          }
+          refresh();
+        }
+      });
+    } else if (state != AppLifecycleState.resumed) {
+      s.flush();
+      if (playing) pause();
+    }
+  }
+
+  @override
+  void dispose() {
+    revision++;
+    treeFilter?.cancel();
+    treeInput.dispose();
+    hoverRequest++;
+    preview?.remove();
+    if (player) {
+      speechId++;
+      stopEngine();
+    }
+    WidgetsBinding.instance.removeObserver(this);
+    pendingReaderLink.removeListener(receiveLink);
+    setTabMenu(false);
+    FocusManager.instance.removeEarlyKeyEventHandler(handleTabKey);
+    s.removeListener(update);
+    s.dispose();
+    super.dispose();
+  }
+
+  Future<void> receiveLink() async {
+    final request = pendingReaderLink.value;
+    if (request == null) return;
+    pendingReaderLink.value = null;
+    final place = await corpus.fromPage(request.book, request.page);
+    if (!mounted) return;
+    if (place == null || !corpus.books.containsKey(place.book)) {
+      message('This book is unavailable.');
+      return;
+    }
+    var at = place;
+    if (request.excerpt.trim().isNotEmpty) {
+      final lines = await corpus.read(place, count: 40);
+      at = lines
+              .where((line) =>
+                  fold(line.pali).contains(fold(request.excerpt.trim())))
+              .firstOrNull
+              ?.place ??
+          place;
+    }
+    if (mounted) open(at, newTab: true);
+  }
+
+  void refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void update() {
+    if (displayed != loc) {
+      reload();
+    } else {
+      refresh();
+    }
+  }
+
+  void message(String text) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    }
+  }
+
+  void open(Place place,
+      {bool newTab = false, String? language, bool standalone = false}) {
+    scaffold.currentState?.closeDrawer();
+    s.open(
+        Location(place, corpus.books[place.book]?.label ?? place.book)
+          ..standalone = standalone || s.needsStandalone(language)
+          ..language = language ?? '',
+        newTab: newTab);
+  }
+
+  void clearWord() {
+    word = null;
+    entryOpen = false;
+    lookup = null;
+    hidePreview();
+    refresh();
+  }
+
+  void hidePreview() {
+    hoverRequest++;
+    preview?.remove();
+    preview = null;
+  }
+
+  void back() {
+    if (!dismissReaderLayer()) s.back();
+  }
+
+  bool dismissReaderLayer() {
+    if (entryOpen && wide) {
+      entryOpen = false;
+      refresh();
+    } else if (word != null) {
+      clearWord();
+    } else if (immersive) {
+      immersive = false;
+      refresh();
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  void escape() {
+    if (scaffold.currentState?.isDrawerOpen == true) {
+      scaffold.currentState!.closeDrawer();
+    } else if (preview != null) {
+      hidePreview();
+    } else {
+      dismissReaderLayer();
+    }
+  }
+
+  String? appliedLayout;
+  Future<void> reload({bool reveal = false}) async {
+    appliedLayout = s.prefs.getString(Session.layoutKey);
+    s.readingLayout?.apply(loc, corpus, readerLanguages(corpus));
+    final ticket = ++revision;
+    if (player) stop();
+    hidePreview();
+    entryOpen = false;
+    lookup = null;
+    word = null;
+    error = null;
+    immersive = false;
+    condensed = false;
+    displayed = loc;
+    section = null;
+    linkedFrom = null;
+    promotedHeading = null;
+    lines = [];
+    partners = [];
+    paired.clear();
+    extending.clear();
+    exhausted.clear();
+    prependAnchor.clear();
+    primaryPixels = ScrollOffsetController();
+    secondaryPixels = ScrollOffsetController();
+    scroll = ItemScrollController();
+    secondary = ItemScrollController();
+    positions = ItemPositionsListener.create();
+    otherPositions = ItemPositionsListener.create();
+    positions.itemPositions.addListener(() => track(ticket, false));
+    otherPositions.itemPositions.addListener(() => track(ticket, true));
+    refresh();
+    if (blankTab) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            ticket == revision &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          showPalette();
+        }
+      });
+    }
+    if (loc.searching) return;
+    try {
+      final here = loc.place;
+      final branch = await corpus.at(here);
+      if (!mounted || ticket != revision) return;
+      final source = loc.librarySource;
+      if (source != null && corpus.related(source.book).contains(here.book)) {
+        final tree = await corpus.tree(source.book);
+        if (!mounted || ticket != revision) return;
+        linkedFrom = tree
+            .where((b) => b.isDocument && b.place?.key == source.key)
+            .firstOrNull;
+      }
+      section = branch;
+      loc.title = branch.path
+          .lastWhere((b) => b.isDocument, orElse: () => branch)
+          .title;
+      // A title click must not expand the selected item itself. Open only
+      // missing ancestors and preserve all existing branch choices.
+      final path = (linkedFrom ?? branch).path;
+      // A newly resolved tab may have populated a previously unseen branch.
+      final document = (linkedFrom ?? branch).libraryEntry;
+      if (document.ref.isNotEmpty && path.length > 2) {
+        final nikaya = path[2];
+        final cached = nikayaRows[nikaya];
+        if (cached != null && !cached.contains(document)) {
+          nikayaRows.remove(nikaya);
+        }
+      }
+      branches.addAll(path.take(path.length - 1));
+      if (linkedFrom != null || reveal) branches.add(linkedFrom ?? branch);
+      if (s.history.isNotEmpty && s.history.first.place.key == here.key) {
+        s.history.first.title = loc.title;
+      }
+      final rows = await corpus.read(here,
+          language:
+              loc.language.isNotEmpty ? loc.language : loc.companionLanguage,
+          variants: s.variants);
+      if (ticket != revision) return;
+      if (rows.isEmpty) {
+        error = 'No text at this location.';
+      } else {
+        if (loc.layout != Layout.single) await loadPair(rows, ticket);
+        if (ticket != revision) return;
+        if (loc.layout == Layout.split && partners.isEmpty) {
+          loc.layout = Layout.single;
+          loc.related = '';
+          loc.companionLanguage = '';
+          loc.companion = null;
+          loc.companionProgress = 0;
+        }
+        lines = rows;
+        if (rows.first.heading && rows.first.pali == branch.label) {
+          promotedHeading = rows.first;
+        }
+        restoreProgress(ticket, false);
+        if (loc.layout == Layout.split) restoreProgress(ticket, true);
+      }
+      refresh();
+      if (pinned && filtered == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              ticket != revision ||
+              !pinned ||
+              filtered != null ||
+              !indexScroll.isAttached) {
+            return;
+          }
+          final visible = treePositions.itemPositions.value.any((item) =>
+              item.index == libraryPosition &&
+              item.itemLeadingEdge < 1 &&
+              item.itemTrailingEdge > 0);
+          if (!visible) {
+            indexScroll.jumpTo(index: libraryStart);
+          }
+        });
+      }
+    } catch (e) {
+      if (ticket == revision) {
+        error = 'Could not load this passage.';
+        debugPrint('$e');
+        refresh();
+      }
+    }
+  }
+
+  void track(int ticket, bool other) {
+    if (ticket != revision || !mounted) return;
+    final items = other ? partners : lines;
+    final visible = (other ? otherPositions : positions)
+        .itemPositions
+        .value
+        .where((i) =>
+            i.index > 0 && i.index <= items.length && i.itemTrailingEdge > 0);
+    if (visible.isEmpty) return;
+    if (wide && !other && loc.language.isEmpty) {
+      warmGlosses(visible
+          .where((i) => i.itemLeadingEdge < 1)
+          .map((i) => items[i.index - 1].pali));
+    }
+    final first = visible.reduce((a, b) => a.index < b.index ? a : b);
+    // A collapsed heading occupies no pixels. Keep it as the address at
+    // the top until the reader actually scrolls into the following row.
+    final atOpening = !other &&
+        promotedHeading == items.first &&
+        first.index == 2 &&
+        first.itemLeadingEdge >= -1e-6;
+    final place = items[atOpening ? 0 : first.index - 1].place;
+    final span = first.itemTrailingEdge - first.itemLeadingEdge;
+    final fraction =
+        span > 0 ? (-first.itemLeadingEdge / span).clamp(0.0, 1.0) : 0.0;
+    final previous = other ? loc.companionProgress : loc.progress;
+    if (other) {
+      loc.companionProgress = fraction;
+    } else {
+      loc.progress = fraction;
+    }
+    if ((other ? loc.companion : loc.place)?.key == place.key) {
+      if ((fraction - previous).abs() > .0001) s.changed(notify: false);
+      return;
+    }
+    if (other) {
+      loc.companion = place;
+    } else {
+      loc.place = place;
+      corpus.at(place).then((b) {
+        if (mounted &&
+            revision == ticket &&
+            loc.place.key == place.key &&
+            section != b) {
+          section = b;
+          loc.title = b.path
+              .lastWhere((node) => node.isDocument, orElse: () => b)
+              .title;
+          refresh();
+        }
+      });
+    }
+    s.changed(notify: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    width = MediaQuery.sizeOf(context).width;
+    p = Paper(MediaQuery.highContrastOf(context)
+        ? TprMode.highContrast
+        : s.mode ??
+            (MediaQuery.platformBrightnessOf(context) == Brightness.dark
+                ? TprMode.night
+                : TprMode.paper));
+
+    return Theme(
+        data: p.theme,
+        child: Builder(
+            builder: (ctx) => CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.escape): escape,
+                    },
+                    child: Focus(
+                        autofocus: true,
+                        child: PopScope(
+                            canPop: !s.canBack && word == null && !immersive,
+                            onPopInvokedWithResult: (didPop, _) {
+                              if (!didPop) back();
+                            },
+                            child: Scaffold(
+                                key: scaffold,
+                                drawer: wide &&
+                                        loc.layout != Layout.split &&
+                                        fitsLibrary
+                                    ? null
+                                    : Drawer(
+                                        backgroundColor: p('surface/library'),
+                                        child: SafeArea(child: libraryView())),
+                                body: SafeArea(
+                                    child: Column(children: [
+                                  if (!phone && !immersive) header(),
+                                  Expanded(
+                                      child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                        if (pinned && !immersive)
+                                          SizedBox(
+                                              width: libraryWidth,
+                                              child: libraryView()),
+                                        Expanded(
+                                            key: const ValueKey("Reading area"),
+                                            child: blankTab
+                                                ? Center(
+                                                    child: TextButton.icon(
+                                                        onPressed: showPalette,
+                                                        icon: const Glyph(
+                                                            'Search'),
+                                                        label: Text(
+                                                            'Find a text, reference or passage',
+                                                            style: p.style(
+                                                                'ui/address',
+                                                                p.muted))))
+                                                : loc.searching
+                                                    ? Discovery(
+                                                        key: ObjectKey(loc),
+                                                        corpus: corpus,
+                                                        session: s,
+                                                        onOpen: open)
+                                                    : reader()),
+                                        if (wide && lookup != null)
+                                          SizedBox(
+                                              width: dictionaryWidth,
+                                              child: definition(ctx, true))
+                                      ])),
+                                  if (!wide && lookup != null)
+                                    definition(ctx, false),
+                                  if (player && !immersive) miniPlayer(),
+                                  if (phone && !immersive && !condensed)
+                                    footer(),
+                                ]))))))));
+  }
+}

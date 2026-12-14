@@ -1,7 +1,58 @@
+import desktop_multi_window
 import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
+  private var readerStripHeight: CGFloat?
+
+  private var fullScreenButtons: [NSButton] = []
+  private var nativeBarHeight: CGFloat?
+
+  // In full screen the system title bar slides away with the menu bar.
+  // Keep AppKit controls in the reader strip for the duration of that Space.
+  private func showFullScreenButtons(height: CGFloat) {
+    guard let view = contentView else { return }
+    if fullScreenButtons.isEmpty {
+      for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        guard let button = NSWindow.standardWindowButton(kind, for: [.titled, .closable,
+          .miniaturizable, .resizable]) else { continue }
+        button.target = self
+        button.action = kind == .closeButton ? #selector(performClose(_:)) : #selector(toggleFullScreen(_:))
+        button.isEnabled = kind != .miniaturizeButton
+        view.addSubview(button)
+        fullScreenButtons.append(button)
+      }
+    }
+    let center = view.isFlipped ? view.bounds.minY + height / 2 : view.bounds.maxY - height / 2
+    for (index, button) in fullScreenButtons.enumerated() {
+      let origin = NSPoint(x: 9 + CGFloat(index) * 23, y: (center - button.frame.height / 2).rounded())
+      if origin != button.frame.origin { button.setFrameOrigin(origin) }
+    }
+  }
+
+  @objc private func alignReaderButtons() {
+    if let height = readerStripHeight, styleMask.contains(.fullScreen) {
+      showFullScreenButtons(height: height)
+      return
+    }
+    if !fullScreenButtons.isEmpty {
+      fullScreenButtons.forEach { $0.removeFromSuperview() }
+      fullScreenButtons.removeAll()
+    }
+    // Keep the top edge fixed so the native window border stays in place.
+    guard readerStripHeight != nil || nativeBarHeight != nil,
+          let close = standardWindowButton(.closeButton),
+          let container = close.superview?.superview,
+          let parent = container.superview else { return }
+    let original = nativeBarHeight ?? container.frame.height
+    nativeBarHeight = readerStripHeight == nil ? nil : original
+    var bar = container.frame
+    let target = readerStripHeight.map { original + (($0 - original) / 2).rounded() } ?? original
+    if !parent.isFlipped { bar.origin.y += bar.height - target }
+    bar.size.height = target
+    if container.frame != bar { container.frame = bar }
+  }
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
@@ -9,9 +60,28 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in
+      RegisterGeneratedPlugins(registry: controller)
+      ReaderTabMenu.shared.register(controller)
+      FolderAccess.register(with: controller.engine.binaryMessenger)
+    }
+    ReaderTabMenu.shared.register(flutterViewController)
     FolderAccess.register(with: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
+    let controls = FlutterMethodChannel(name: "tpr/reader_window",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    controls.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "setStripHeight" else { return result(FlutterMethodNotImplemented) }
+      self?.readerStripHeight = (call.arguments as? NSNumber).map { CGFloat($0.doubleValue) }
+      self?.alignReaderButtons()
+      result(nil)
+    }
+    for event in [NSWindow.didResizeNotification, NSWindow.didUpdateNotification,
+                  NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(alignReaderButtons),
+                                             name: event, object: self)
+    }
   }
 }
 
@@ -82,5 +152,78 @@ enum FolderAccess {
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+}
+
+// Expose reader shortcuts to AppKit when the native menu gets the key
+// equivalent before Flutter. Each window dispatches to its own engine.
+private final class ReaderTabMenu: NSObject, NSMenuItemValidation {
+  static let shared = ReaderTabMenu()
+  private let channels = NSMapTable<NSWindow, FlutterMethodChannel>.weakToStrongObjects()
+  private var installed = false
+
+  func register(_ controller: FlutterViewController) {
+    let channel = FlutterMethodChannel(name: "tpr/tab_menu",
+      binaryMessenger: controller.engine.binaryMessenger)
+    channel.setMethodCallHandler { [weak controller] call, result in
+      guard call.method == "enabled", let window = controller?.view.window else {
+        return result(FlutterMethodNotImplemented)
+      }
+      if call.arguments as? Bool == true {
+        self.channels.setObject(channel, forKey: window)
+        self.install()
+      } else {
+        self.channels.removeObject(forKey: window)
+      }
+      result(nil)
+    }
+  }
+
+  private var active: FlutterMethodChannel? {
+    guard let window = NSApp.keyWindow else { return nil }
+    return channels.object(forKey: window)
+  }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool { active != nil }
+
+  @objc private func dispatch(_ sender: NSMenuItem) {
+    guard let action = sender.representedObject as? String else { return }
+    active?.invokeMethod(action, arguments: nil)
+  }
+
+  private func install() {
+    guard !installed, let main = NSApp.mainMenu else { return }
+    installed = true
+    let menu = NSMenu(title: "Tab")
+    func add(_ title: String, _ action: String, _ key: String,
+             _ flags: NSEvent.ModifierFlags = [.command]) {
+      let equivalent = flags.contains(.shift) ? key.uppercased() : key
+      let item = menu.addItem(withTitle: title, action: #selector(dispatch(_:)), keyEquivalent: equivalent)
+      item.keyEquivalentModifierMask = flags
+      item.representedObject = action
+      item.target = self
+    }
+    add("New Tab", "new", "t")
+    add("Reopen Closed Tab", "restore", "t", [.command, .shift])
+    add("Close Tab", "close", "w")
+    menu.addItem(.separator())
+    add("Search Tabs", "search", "a", [.command, .shift])
+    add("Focus Address", "address", "l")
+    add("Next Tab", "next", String(UnicodeScalar(NSRightArrowFunctionKey)!), [.command, .option])
+    add("Previous Tab", "previous", String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.command, .option])
+    let numbered = menu.addItem(withTitle: "Go to Tab", action: nil, keyEquivalent: "")
+    let numbers = NSMenu(title: "Go to Tab")
+    numbered.submenu = numbers
+    for number in 1...9 {
+      let item = numbers.addItem(withTitle: number == 9 ? "Last Tab" : "Tab \(number)",
+                                 action: #selector(dispatch(_:)), keyEquivalent: String(number))
+      item.target = self
+      item.representedObject = String(number)
+    }
+    menu.addItem(.separator())
+    add("New Window", "newWindow", "n")
+    add("Close Window", "closeWindow", "w", [.command, .shift])
+    main.insertItem(withTitle: "Tab", action: nil, keyEquivalent: "",
+                    at: max(1, main.items.count - 2)).submenu = menu
   }
 }

@@ -1,7 +1,9 @@
 @TestOn('windows || linux || mac-os')
+@Timeout(Duration(minutes: 8))
 library;
 
-import 'dart:io';
+import 'reader/release_data.dart';
+import 'package:tipitaka_pali/services/database/sentence_fts_builder.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -17,41 +19,20 @@ import 'package:tipitaka_pali/services/database/unit_text.dart';
 /// had before, which no summary number showed. So this checks the rebuilt
 /// text against the index itself rather than against a fixture.
 void main() {
-  const dbDir =
-      r'C:\Users\Vasil\AppData\Roaming\com.paauk\tipitaka_pali_reader';
-
   late Database db;
-  var haveIndex = false;
-
+  final release = ReleaseData();
   setUpAll(() async {
-    sqfliteFfiInit();
-    if (!File('$dbDir\\tipitaka_pali.db').existsSync()) return;
-    db = await databaseFactoryFfi.openDatabase(
-      '$dbDir\\tipitaka_pali.db',
-      options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
-    );
-    await db.execute("ATTACH DATABASE '$dbDir\\epitaka.db' AS epi");
-    await db.execute("ATTACH DATABASE '$dbDir\\tpr_extension.db' AS ext");
-    final rows = await db.rawQuery("SELECT count(*) AS n FROM sqlite_master "
-        "WHERE type='table' AND name='search_unit'");
-    haveIndex = (rows.first['n'] as int) > 0;
+    db = await release.open();
+    await SentenceFtsBuilder.build(db);
   });
-
-  tearDownAll(() async {
-    if (haveIndex) await db.close();
-  });
+  tearDownAll(release.close);
 
   test('a unit rebuilds to text the index can be searched for', () async {
-    if (!haveIndex) {
-      markTestSkipped('no contentless index built on this machine');
-      return;
-    }
-
     // Spread across the canon rather than the first few, which are all the
     // same opening formula.
-    final units = await db.rawQuery(
-        'SELECT id, epi_book, start_para, end_para FROM search_unit '
-        'WHERE id % 97 = 0 LIMIT 120');
+    final units = await db
+        .rawQuery('SELECT id, epi_book, start_para, end_para FROM search_unit '
+            'WHERE id % 97 = 0 LIMIT 120');
     expect(units, isNotEmpty);
 
     var checked = 0;
@@ -94,10 +75,6 @@ void main() {
   });
 
   test('the index keeps no copy of the text', () async {
-    if (!haveIndex) {
-      markTestSkipped('no contentless index built on this machine');
-      return;
-    }
     // A contentless FTS5 table answers null for the column it does not keep.
     // That null is the point of the change: it is what 584 MB looks like.
     final rows = await db.rawQuery('SELECT content FROM fts_unit LIMIT 1');
@@ -105,10 +82,6 @@ void main() {
   });
 
   test('every unit knows which sentences it came from', () async {
-    if (!haveIndex) {
-      markTestSkipped('no contentless index built on this machine');
-      return;
-    }
     final bad = await db.rawQuery(
         'SELECT count(*) AS n FROM search_unit '
         'WHERE epi_book IS NULL OR epi_book = ? '
