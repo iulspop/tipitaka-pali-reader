@@ -387,10 +387,11 @@ extension _Navigation on _WorkspaceState {
           Tool('More', 'More', more)
         ])
       ]);
-  void sections() {
+  void sections({Branch? target, BuildContext? anchor}) {
     if (section == null) return;
     final ctx = scaffold.currentContext!;
-    final box = sectionAnchor.currentContext?.findRenderObject() as RenderBox?;
+    final box = (anchor ?? sectionAnchor.currentContext)?.findRenderObject()
+        as RenderBox?;
     final origin = box?.localToGlobal(Offset(0, box.size.height + 8)) ??
         const Offset(16, 80);
     Widget outline(BuildContext c) => Material(
@@ -400,7 +401,7 @@ extension _Navigation on _WorkspaceState {
             borderRadius: BorderRadius.circular(14),
             side: BorderSide(color: p.rule)),
         clipBehavior: Clip.antiAlias,
-        child: documentContents(c));
+        child: documentContents(c, target: target));
     if (phone) {
       showModalBottomSheet<void>(
           context: ctx,

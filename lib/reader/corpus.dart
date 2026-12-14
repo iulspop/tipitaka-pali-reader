@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:html/parser.dart' as html;
 import 'package:sqflite/sqflite.dart';
 import 'native_reader.dart' if (dart.library.js_interop) 'browser_reader.dart'
@@ -67,10 +68,77 @@ class Branch {
       (place?.book == 'Vin-i' && place?.para == 4) ||
       (place?.book == 'Th' && place?.para == 4);
 
+  // The commentary volumes use numbered discourse headings without SC IDs.
+  static final commentaryTitle =
+      RegExp(r'^\d+\.\s*.*suttavaṇṇanā$', caseSensitive: false);
+  bool get isLibraryDocument =>
+      isDocument || (place != null && commentaryTitle.hasMatch(label));
+  Branch get libraryEntry =>
+      path.firstWhere((n) => n.isLibraryDocument, orElse: () => this);
+
   List<Branch> get path => [...?parent?.path, this];
   String get title => ref.isEmpty ? label : '$ref  $label';
   Branch group(String name) => children.firstWhere((n) => n.label == name,
       orElse: () => Branch(name, parent: this));
+}
+
+/// Ordered catalog headings define the limits, including grouped citations.
+/// Sections inside a discourse remain part of it.
+class DocumentRange {
+  final int start;
+  final int? end;
+  final Branch? previous, next;
+  const DocumentRange(this.start, this.end, this.previous, this.next);
+
+  bool contains(Place row) =>
+      row.para >= start && (end == null || row.para < end!);
+
+  static Future<DocumentRange> resolve(Corpus corpus, Place at) async {
+    final tree = await corpus.tree(at.book);
+    final volume = tree.first;
+    final here =
+        tree.lastWhere((b) => b.place!.para <= at.para, orElse: () => volume);
+    final doc = here.libraryEntry;
+    final start = doc.isLibraryDocument ? doc.place!.para : here.place!.para;
+    final earlier =
+        tree.where((b) => b.isLibraryDocument && b.place!.para < start);
+    final later =
+        tree.where((b) => b.isLibraryDocument && b.place!.para > start);
+    var previous = earlier.lastOrNull;
+    var next = later.firstOrNull;
+    final boundary = doc.isLibraryDocument
+        ? tree
+            .where((b) =>
+                b.place!.para > start &&
+                (b.isLibraryDocument || b.level <= doc.level))
+            .firstOrNull
+        : next;
+    final collection = volume.parent;
+    if (collection != null && collection.label.endsWith('Nikāya')) {
+      final volumes = collection.children;
+      final index = volumes.indexOf(volume);
+      Future<Branch?> neighbor(int delta) async {
+        if (index < 0 || index + delta < 0) return null;
+        final book = volumes.elementAtOrNull(index + delta)?.place?.book;
+        if (book == null) return null;
+        final entries =
+            (await corpus.tree(book)).where((b) => b.isLibraryDocument);
+        return delta < 0 ? entries.lastOrNull : entries.firstOrNull;
+      }
+
+      previous ??= await neighbor(-1);
+      next ??= await neighbor(1);
+    }
+    // Unnumbered works have no smaller addressable units. Keep their
+    // sections together. An opening before a numbered text stays readable.
+    final lower = doc.isLibraryDocument
+        ? start
+        : previous?.place?.book == at.book
+            ? start
+            : 0;
+    return DocumentRange(
+        math.min(lower, at.para), boundary?.place?.para, previous, next);
+  }
 }
 
 /// A display-only projection. Keep the original Branch instances and parents

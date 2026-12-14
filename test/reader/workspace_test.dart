@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
 import 'package:tipitaka_pali/reader/session.dart';
 import 'package:tipitaka_pali/reader/voice.dart';
+import 'package:tipitaka_pali/reader/tpr_design_tokens.dart';
 import 'package:tipitaka_pali/reader/workspace.dart';
 import 'package:tipitaka_pali/services/prefs.dart';
 import 'package:tipitaka_pali/services/database/database_helper.dart';
@@ -64,7 +66,11 @@ class ListeningFixture extends Fixture {
     final rows = [
       if (opening) const Passage(Place('M-i', 1), 'Namo tassa'),
       if (opening) const Passage(Place('M-i', 2), 'Majjhimanikāyo'),
-      ...await super.read(p),
+      for (final row in await super.read(p))
+        if (language == 'en')
+          Passage(row.place, row.pali, translation: 'Thus have I heard.')
+        else
+          row,
       const Passage(Place('M-i', 314), 'Vaggo'),
       const Passage(Place('M-i', 315), 'Evaṃ me sutaṃ')
     ];
@@ -161,6 +167,90 @@ class TabFixture extends Fixture {
     return Branch(dn ? 'Mahāsatipaṭṭhāna' : 'Kāyagatāsatisutta',
         ref: dn ? 'DN 22' : 'MN 119', level: 4, place: p, parent: chapter);
   }
+}
+
+class FlowFixture extends Fixture {
+  late final docs = [
+    for (int i = 21; i <= 23; i++)
+      Branch(['Pasannacittasuttaṃ', 'Mettasuttaṃ', 'Ubhayatthasuttaṃ'][i - 21],
+          ref: 'ITI $i',
+          level: 4,
+          place: Place('M-i', 290 + i),
+          parent: chapter)
+  ];
+  @override
+  Future<List<Branch>> tree(String id) async => [volume, ...docs];
+  @override
+  Future<Branch> at(Place p) async => docs[p.para - 311];
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      [
+        for (final doc in docs)
+          for (int line = 1; line <= 2; line++)
+            if ((doc.place!.para < p.para ||
+                    (doc.place!.para == p.para && p.line > line)) ==
+                before)
+              Passage(Place(p.book, doc.place!.para, line),
+                  line == 1 ? 'Body of ${doc.ref}' : 'Last line of ${doc.ref}')
+      ];
+}
+
+class OpeningFixture extends FlowFixture {
+  OpeningFixture() {
+    docs[1] = Branch('Dhammacakkappavattanasuttaṃ',
+        ref: 'SN 56.11',
+        level: 4,
+        place: const Place('M-i', 312),
+        parent: chapter);
+  }
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      [
+        const Passage(Place('M-i', 312), '1. Dhammacakkappavattanasuttaṃ',
+            heading: true,
+            translation:
+                'The Discourse on Setting in Motion the Wheel of the Dhamma'),
+        const Passage(Place('M-i', 312, 2),
+            '1081. Ekaṃ samayaṃ bhagavā bārāṇasiyaṃ viharati isipatane migadāye.',
+            translation:
+                'On one occasion the Blessed One was dwelling at Benares in the Deer Park at Isipatana.'),
+        const Passage(Place('M-i', 313), '3. Ubhayatthasuttaṃ',
+            heading: true, translation: 'Both benefits')
+      ]
+          .where((row) =>
+              (row.place.para < p.para ||
+                  (row.place.para == p.para && row.place.line < p.line)) ==
+              before)
+          .toList();
+}
+
+class DrawFixture extends Fixture {
+  late final extraWork = Branch('Saddanīti',
+      place: const Place('extra', 1), parent: root.group('Añña'));
+  @override
+  Map<String, Branch> get books => {...super.books, 'extra': extraWork};
+  @override
+  Future<List<Branch>> tree(String id) async =>
+      id == 'extra' ? [extraWork] : await super.tree(id);
+  @override
+  Future<Branch> at(Place p) async => p.book == 'extra' ? extraWork : discourse;
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      p.book == 'extra'
+          ? [Passage(p, 'Saddanīti preview')]
+          : await super.read(p);
 }
 
 class PagedFixture extends Fixture {
@@ -319,6 +409,40 @@ class Fixture implements Corpus {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+Future<void> capture(WidgetTester t, GlobalKey boundary, String name) async {
+  if (!const bool.fromEnvironment('TPR_CAPTURE')) return;
+  await t.runAsync(() async {
+    final image = await (boundary.currentContext!.findRenderObject()
+            as RenderRepaintBoundary)
+        .toImage();
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    await File('/tmp/tpr-$name.png').writeAsBytes(data!.buffer.asUint8List());
+    image.dispose();
+  });
+}
+
+(List<String>, List<Completer<int>>) mockPlayback(WidgetTester t) {
+  const channel = MethodChannel('flutter_tts');
+  final messenger = t.binding.defaultBinaryMessenger;
+  final spoken = <String>[];
+  final completions = <Completer<int>>[];
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    if (call.method == 'speak') {
+      spoken.add(call.arguments as String);
+      completions.add(Completer<int>());
+      return completions.last.future;
+    }
+    if (call.method == 'stop' &&
+        completions.isNotEmpty &&
+        !completions.last.isCompleted) {
+      completions.last.complete(0);
+    }
+    return 1;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  return (spoken, completions);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -355,14 +479,54 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     await t.pumpWidget(MaterialApp(
-        home:
-            Workspace(corpus: ListeningFixture(), voiceFactory: () => voice)));
+        home: Workspace(
+            corpus: ListeningFixture(),
+            voiceFactory: (pack) => pack == VoicePack.pali ? voice : null)));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Listen'));
     await t.pumpAndSettle();
     expect(voice.attempts, hasLength(2));
     expect(voice.attempts.first, startsWith('Kathañca'));
     expect(calls, hasLength(1));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Bilingual listening routes each language to its installed model',
+      (t) async {
+    final session = Session(Prefs.instance);
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    session.current
+      ..layout = Layout.interleaved
+      ..companionLanguage = 'en';
+    await session.flush();
+    session.dispose();
+    Prefs.ttsLanguages = ['pali', 'en'];
+    await Prefs.instance.setString('reader.voice.en', 'qwen');
+    final voices = {
+      for (final pack in VoicePack.values) pack: TestVoice()..installed = true
+    };
+    const channel = MethodChannel('flutter_tts');
+    final messenger = t.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'speak') calls.add(call.arguments as String);
+      return 1;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(
+            corpus: ListeningFixture(), voiceFactory: (pack) => voices[pack])));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(voices[VoicePack.pali]!.attempts, hasLength(2));
+    expect(voices[VoicePack.qwen]!.attempts,
+        ['Thus have I heard.', 'Thus have I heard.']);
+    // Both fakes decline the second sentence.
+    expect(calls, hasLength(2));
+    expect(calls.last, 'Thus have I heard.');
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -398,28 +562,25 @@ void main() {
     t.view.physicalSize = const Size(1440, 900);
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
-    const channel = MethodChannel('flutter_tts');
-    final messenger = t.binding.defaultBinaryMessenger;
-    final spoken = <String>[];
-    final completions = <Completer<int>>[];
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'speak') {
-        spoken.add(call.arguments as String);
-        completions.add(Completer<int>());
-        return completions.last.future;
-      }
-      if (call.method == 'stop' &&
-          completions.isNotEmpty &&
-          !completions.last.isCompleted) {
-        completions.last.complete(0);
-      }
-      return 1;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final (spoken, completions) = mockPlayback(t);
+    final session = Session(Prefs.instance)..mode = TprMode.night;
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    session.current
+      ..layout = Layout.interleaved
+      ..companionLanguage = 'en';
+    await session.flush();
+    session.dispose();
+    Prefs.ttsLanguages = ['pali'];
     final boundary = GlobalKey();
+    final packs = {for (final pack in VoicePack.values) pack: TestVoice()};
     await t.pumpWidget(RepaintBoundary(
         key: boundary,
-        child: MaterialApp(home: Workspace(corpus: ListeningFixture()))));
+        child: MaterialApp(
+            home: Workspace(
+                corpus: ListeningFixture(),
+                voiceFactory: (pack) => packs[pack]))));
     await t.pumpAndSettle();
     Future<void> tap(Finder f) async {
       await t.tap(f);
@@ -430,25 +591,99 @@ void main() {
     expect(spoken, hasLength(1));
     expect(t.getSize(find.byKey(const ValueKey('Floating player'))),
         const Size(582, 56));
-    if (const bool.fromEnvironment('TPR_CAPTURE')) {
-      await t.runAsync(() async {
-        final image = await (boundary.currentContext!.findRenderObject()
-                as RenderRepaintBoundary)
-            .toImage();
-        final data = await image.toByteData(format: ui.ImageByteFormat.png);
-        await File('/tmp/tpr-player.png')
-            .writeAsBytes(data!.buffer.asUint8List());
-        image.dispose();
-      });
-    }
+
+    await capture(t, boundary, 'player');
+    final paliSpeed = find.byKey(const ValueKey('Pāḷi speed'));
+    final englishSpeed = find.byKey(const ValueKey('English speed'));
+    await tap(find.text('1.0×'));
+    await tap(englishSpeed);
+    expect(Prefs.ttsSpeed, 1.25);
+    expect(spoken, hasLength(1));
+    await tap(find.text('Reset both to 1×'));
+    await tap(find.text('Done'));
     await tap(find.byTooltip('Pause'));
     await tap(find.byKey(const ValueKey('Seek waveform')));
     expect(find.byTooltip('Play'), findsOneWidget);
     await tap(find.text('1.0×'));
     expect(find.text('Repeat this sutta'), findsNothing);
-    await tap(find.text('1.25×'));
+    await capture(t, boundary, 'speed');
+    await tap(paliSpeed);
     expect(Prefs.ttsPaliSpeed, 1.25);
+    expect(Prefs.ttsSpeed, 1);
+    await t.drag(englishSpeed, const Offset(80, 0));
+    await t.pumpAndSettle();
+    final englishRate = Prefs.ttsSpeed;
+    expect(englishRate, greaterThan(1.25));
+    expect(Prefs.ttsPaliSpeed, 1.25);
+    await tap(find.text('Done'));
+    await t.pump(const Duration(milliseconds: 500));
+    final restored = Session(Prefs.instance);
+    expect(restored.speed, 1.25);
+    restored.dispose();
+    await tap(find.text('1.25×'));
+    expect(t.widget<Slider>(englishSpeed).value, englishRate);
+    await tap(find.text('Reset both to 1×'));
+    expect(Prefs.ttsPaliSpeed, 1);
+    expect(Prefs.ttsSpeed, 1);
+    await tap(find.text('Done'));
     await tap(find.byTooltip('Voice and playback'));
+    final back = find.byKey(const ValueKey('Voice back'));
+    await capture(t, boundary, 'playback');
+    expect(find.text('System fallback'), findsNothing);
+    expect(find.text('Download'), findsNothing);
+    await tap(find.text('Read aloud'));
+    await tap(find.text('Pāḷi and English'));
+    expect(Prefs.ttsLanguages, ['pali', 'en']);
+    await tap(back);
+    await tap(find.text('Voice and speed'));
+    await tap(find.text('1.0×').last);
+    expect(paliSpeed, findsOneWidget);
+    expect(englishSpeed, findsOneWidget);
+    await tap(back);
+    await tap(find.text('Compare English voices'));
+    expect(find.text('3.08 GB'), findsOneWidget);
+    await tap(find.text('Download').first);
+    await tap(find.text('Download').at(1));
+    await tap(find.text('Use'));
+    expect(Prefs.instance.getString('reader.voice.en'), 'pocket');
+    await tap(back);
+    expect(packs[VoicePack.pocket]!.installed, isTrue);
+    expect(packs[VoicePack.pali]!.installed, isFalse);
+    await tap(find.text('Kannada'));
+    expect(find.text('61 MB'), findsOneWidget);
+    await tap(find.text('Download').last);
+    await tap(find.byTooltip('Preview Pratham'));
+    expect(find.text('Voice preview'), findsOneWidget);
+    await tap(back);
+    await tap(find.text('System fallback'));
+    await tap(find.text('Hindi'));
+    expect(Prefs.ttsPaliVoice, 'hi');
+    await tap(find.text('Kannada'));
+    await tap(back);
+    await tap(back);
+    await capture(t, boundary, 'voices');
+    await tap(back);
+    await capture(t, boundary, 'playback-installed');
+    await tap(find.text('Voice and speed'));
+    await tap(find.text('Pāḷi').first);
+    expect(Prefs.ttsLanguages, ['pali']);
+    await tap(find.text('Pratham'));
+    await tap(find.text('Download'));
+    await tap(find.text('Use'));
+    expect(Prefs.instance.getString('reader.voice.pali'), 'ashoka');
+    expect(Prefs.instance.getString('reader.voice.en'), 'pocket');
+    await tap(find.byTooltip('Preview Ashoka'));
+    expect(find.text('Voice preview'), findsOneWidget);
+    await tap(back);
+    await tap(find.byTooltip('Manage Ashoka'));
+    await tap(find.text('Remove Ashoka'));
+    await tap(find.byTooltip('Manage Pratham'));
+    await tap(find.text('Remove Pratham'));
+    expect(packs[VoicePack.pali]!.installed, isFalse);
+    expect(packs[VoicePack.pocket]!.installed, isTrue);
+    await tap(back);
+    await tap(back);
+    await tap(find.text('After this sutta'));
     await tap(find.text('Repeat this sutta'));
     await tap(find.text('Done'));
     expect(spoken, hasLength(1));
@@ -459,6 +694,7 @@ void main() {
     expect(spoken, hasLength(3));
     expect(spoken.last, spoken.first);
     await tap(find.byTooltip('Voice and playback'));
+    await tap(find.text('After this sutta'));
     await tap(find.text('Continue to next sutta'));
     await tap(find.text('Done'));
     await tap(find.byTooltip('Next sentence'));
@@ -473,8 +709,314 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final continuous in [false, true]) {
+    testWidgets(
+        'Interleaved opening promotes a numbered heading and its translation once continuous=$continuous',
+        (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1504, 920);
+      final installed = DatabaseHelper.installedLanguages;
+      DatabaseHelper.installedLanguages = ['en'];
+      addTearDown(() => DatabaseHelper.installedLanguages = installed);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final session = Session(Prefs.instance)..mode = TprMode.night;
+      session.continuousFlow = continuous;
+      session.current
+        ..layout = Layout.interleaved
+        ..companionLanguage = 'en';
+      await session.flush();
+      session.dispose();
+      final boundary = GlobalKey();
+      await t.pumpWidget(RepaintBoundary(
+          key: boundary,
+          child: MaterialApp(home: Workspace(corpus: OpeningFixture()))));
+      await t.pumpAndSettle();
+      final title = find.byKey(const ValueKey('Document title'));
+      expect(title, findsNWidgets(continuous ? 2 : 1));
+      if (continuous) {
+        expect(find.text('Both benefits'), findsOneWidget);
+        expect(find.textContaining('3. Ubhayatthasuttaṃ', findRichText: true),
+            findsNothing);
+        expect(t.widget<Text>(title.last).style!.fontSize, 52);
+      }
+      final style = t.widget<Text>(title.first).style!;
+      expect(style.fontSize, 52);
+      expect(style.color, const Color(0xffebc484));
+      expect(
+          find.textContaining('1. Dhammacakkappavattanasuttaṃ',
+              findRichText: true),
+          findsNothing);
+      expect(find.textContaining('Setting in Motion', findRichText: true),
+          findsOneWidget);
+      await capture(t, boundary, continuous ? 'continuous' : 'illuminated');
+      final citations = find.text('ITI 23').evaluate().length;
+      await t.tap(title.last);
+      await t.pumpAndSettle();
+      if (continuous) expect(find.text('ITI 23'), findsNWidgets(citations + 1));
+      expect(find.text('No sections in this text.'), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  for (final narrow in [true, false]) {
+    testWidgets('Document links fit the reading column narrow=$narrow',
+        (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize =
+          narrow ? const Size(390, 844) : const Size(1340, 900);
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.view.resetPhysicalSize);
+      final session = Session(Prefs.instance)
+        ..mode = narrow ? TprMode.paper : TprMode.night
+        ..marginOffset = narrow ? 7 : -26;
+      await session.flush();
+      session.dispose();
+      final corpus = FlowFixture();
+      if (narrow) {
+        corpus.docs[0] = Branch(
+            'An exceptionally long discourse title with several words in it',
+            ref: 'ITI 21',
+            level: 4,
+            place: const Place('M-i', 311),
+            parent: corpus.chapter);
+      }
+      final boundary = GlobalKey();
+      await t.pumpWidget(RepaintBoundary(
+          key: boundary, child: MaterialApp(home: Workspace(corpus: corpus))));
+      await t.pumpAndSettle();
+
+      await capture(t, boundary, 'links-$narrow');
+      final opening =
+          t.getRect(find.byKey(const ValueKey('Previous document')));
+      final closing = t.getRect(find.byKey(const ValueKey('Next document')));
+      final area = t.getRect(find.byKey(const ValueKey('Reading area')));
+      final title = find.byKey(const ValueKey('Document title'));
+      expect(t.getCenter(title).dx, closeTo(area.center.dx, 1));
+      expect(opening.left - area.left, closeTo(area.right - closing.right, 1));
+      expect(opening.left - area.left, narrow ? 18 : 40);
+      final body = t.getRect(find.byType(SelectableText).first);
+      final rules = find.byKey(const ValueKey('Bodhi divider'));
+      expect(rules, findsNWidgets(2));
+      for (final rule in [rules.first, rules.last]) {
+        expect(t.getTopLeft(rule).dx, closeTo(body.left, 1));
+        expect(t.getTopRight(rule).dx, closeTo(body.right, 1));
+      }
+      for (final direction in ['Previous', 'Next']) {
+        final link = find.byKey(ValueKey('$direction document'));
+        expect(t.getRect(link).left, greaterThanOrEqualTo(0));
+        expect(t.getRect(link).right,
+            lessThanOrEqualTo(t.view.physicalSize.width));
+      }
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final size in const [Size(390, 844), Size(1340, 900)]) {
+    for (final continuous in [false, true]) {
+      for (final ending in [
+        'Stop',
+        'Repeat this sutta',
+        'Continue to next sutta'
+      ]) {
+        testWidgets(
+            'Voice ending $ending with continuous scrolling $continuous at $size',
+            (t) async {
+          t.view.devicePixelRatio = 1;
+          t.view.physicalSize = size;
+          addTearDown(t.view.resetDevicePixelRatio);
+          addTearDown(t.view.resetPhysicalSize);
+          await Prefs.instance.setBool(Session.flowKey, continuous);
+          Prefs.ttsLanguages = ['pali'];
+          final (spoken, completions) = mockPlayback(t);
+          await t.pumpWidget(
+              MaterialApp(home: Workspace(corpus: ListeningFixture())));
+          await t.pumpAndSettle();
+          Future<void> tap(Finder f) async {
+            await t.tap(f);
+            await t.pumpAndSettle();
+          }
+
+          await tap(find.byTooltip('Listen'));
+          if (ending != 'Stop') {
+            await tap(find.byTooltip('Voice and playback'));
+            await tap(find.text('After this sutta'));
+            await tap(find.text(ending));
+            await tap(find.text('Done'));
+            await tap(find.byTooltip('Play'));
+          }
+          final initial = spoken.length;
+          for (var i = 0; i < 2; i++) {
+            completions.last.complete(1);
+            await t.pumpAndSettle();
+          }
+          expect(spoken.length, initial + (ending == 'Stop' ? 1 : 2));
+          if (ending == 'Stop') {
+            expect(find.byTooltip('Voice and playback'), findsNothing);
+          } else {
+            expect(spoken.last == spoken.first, ending == 'Repeat this sutta');
+            await tap(
+                size.width < 600 ? find.byTooltip('Stop') : find.text('Stop'));
+          }
+          expect(Prefs.instance.getBool(Session.flowKey), continuous);
+          await t.pumpWidget(const SizedBox.shrink());
+        });
+      }
+    }
+  }
+  testWidgets(
+      'One at a time bounds scrolling and supports both buttons and shortcuts',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 900);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: FlowFixture())));
+    await t.pumpAndSettle();
+    Finder body(int number) =>
+        find.textContaining('Body of ITI $number', findRichText: true);
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> move(LogicalKeyboardKey key) async {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(key);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await t.pumpAndSettle();
+    }
+
+    final prev = find.byKey(const ValueKey('Previous document'));
+    final next = find.byKey(const ValueKey('Next document'));
+    for (final (link, number) in [(prev, 21), (next, 23)]) {
+      final title = find.descendant(
+          of: link,
+          matching: find
+              .text(number == 21 ? 'Pasannacittasuttaṃ' : 'Ubhayatthasuttaṃ'));
+      final citation =
+          find.descendant(of: link, matching: find.text('ITI $number'));
+      expect(t.getCenter(title).dy, closeTo(t.getCenter(citation).dy, 1));
+      expect(t.getTopLeft(title).dx, greaterThan(t.getTopRight(citation).dx));
+    }
+    expect(body(22), findsWidgets);
+    expect(body(23), findsNothing);
+    await tap(prev);
+    expect(body(21), findsWidgets);
+    expect(prev, findsNothing);
+    await tap(next);
+    expect(body(22), findsWidgets);
+    await move(LogicalKeyboardKey.arrowDown);
+    expect(body(23), findsWidgets);
+    expect(next, findsNothing);
+    await move(LogicalKeyboardKey.arrowUp);
+    expect(body(22), findsWidgets);
+    await tap(find.byTooltip('Reading layout'));
+    await tap(find.text('Continuous'));
+    await tap(find.text('Return to reading'));
+    expect(Prefs.instance.getBool(Session.flowKey), isTrue);
+    expect(body(23), findsWidgets);
+    expect(prev, findsNothing);
+    expect(next, findsNothing);
+    await tap(find.byTooltip('Reading layout'));
+    await tap(find.text('One at a time'));
+    await tap(find.text('Return to reading'));
+    expect(body(23), findsNothing);
+    expect(next, findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Reader stops at both edges during a drag on macOS', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 440);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    await t.pumpWidget(MaterialApp(
+      home: Workspace(corpus: FlowFixture()),
+    ));
+    await t.pumpAndSettle();
+    final opening = find.byKey(const ValueKey('Previous document'));
+    final position = Scrollable.of(t.element(opening)).position;
+    expect(position.maxScrollExtent, greaterThan(position.minScrollExtent));
+    for (final top in [true, false]) {
+      final edge = top ? position.minScrollExtent : position.maxScrollExtent;
+      position.jumpTo(edge);
+      await t.pumpAndSettle();
+      final drag = await t.startGesture(const Offset(440, 260));
+      final delta = Offset(0, top ? 60 : -60);
+      await drag.moveBy(delta);
+      await drag.moveBy(delta);
+      await t.pump();
+      expect(position.pixels, closeTo(edge, .01));
+      await drag.up();
+      await t.pumpAndSettle();
+      expect(position.pixels, closeTo(edge, .01));
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+      'Opening the last line still allows scrolling back within the same text',
+      (t) async {
+    final session = Session(Prefs.instance);
+    session.current.place = const Place('M-i', 312, 2);
+    await session.flush();
+    session.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: FlowFixture())));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Last line of ITI 22', findRichText: true),
+        findsWidgets);
+    await t.dragFrom(const Offset(400, 330), const Offset(0, 250));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Body of ITI 22', findRichText: true),
+        findsWidgets);
+    expect(find.textContaining('Last line of ITI 21', findRichText: true),
+        findsNothing);
+    expect(find.textContaining('Body of ITI 23', findRichText: true),
+        findsNothing);
+    expect(find.byKey(const ValueKey('Previous document')).hitTestable(),
+        findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Dictionary hover follows the word during a wheel scroll',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 680);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: PagedFixture())));
+    await t.pumpAndSettle();
+    final line = find.byType(SelectableText).at(2);
+    final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    final start = t.getTopLeft(line);
+    final pointer = start + const Offset(26, 16);
+    await mouse.moveTo(pointer);
+    await t.pumpAndSettle();
+    final gloss = find.text('Sandhi');
+    final underline = find.descendant(
+        of: find.ancestor(
+            of: gloss, matching: find.byType(CompositedTransformFollower)),
+        matching: find.byType(ColoredBox));
+    final mark = t.getTopLeft(underline);
+    final before = t.getTopLeft(gloss);
+    await t.sendEventToBinding(
+        PointerScrollEvent(position: pointer, scrollDelta: const Offset(0, 8)));
+    await t.pump();
+    final delta = t.getTopLeft(line) - start;
+    expect(delta.dy, closeTo(-8, 0.1));
+    expect(t.getTopLeft(gloss), before + delta);
+    expect(t.getTopLeft(underline), mark + delta);
+    await mouse.moveTo(Offset.zero);
+    await t.pumpAndSettle();
+    expect(gloss, findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Scroll across reader batches without navigation buttons',
       (t) async {
+    await Prefs.instance.setBool(Session.flowKey, true);
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1200, 580);
     addTearDown(t.view.resetPhysicalSize);
@@ -818,6 +1360,52 @@ void main() {
     session.dispose();
   });
 
+  testWidgets('New tab draws from all collections before opening a text',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(home: Workspace(corpus: DrawFixture()))));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('New tab'));
+    await capture(t, boundary, 'new-tab');
+    t.view.physicalSize = const Size(390, 844);
+    await t.pumpAndSettle();
+    await capture(t, boundary, 'new-tab-mobile');
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Selected suttas'), findsOneWidget);
+    await tap(find.text('Random text'));
+    expect(find.text('Open text').hitTestable(), findsOneWidget);
+    t.view.physicalSize = const Size(1340, 900);
+    await t.pumpAndSettle();
+    await capture(t, boundary, 'new-tab-preview');
+    final extra = find.text('Saddanīti preview');
+    final firstExtra = extra.evaluate().isNotEmpty;
+    await tap(find.text('Draw again'));
+    expect(extra, firstExtra ? findsNothing : findsOneWidget);
+    if (firstExtra) await tap(find.text('Draw again'));
+    expect(extra, findsOneWidget);
+    expect(find.text('New tab'), findsOneWidget);
+    await tap(find.text('Open text'));
+    expect(find.text('Draw again'), findsNothing);
+    expect(find.textContaining('Saddanīti preview', findRichText: true),
+        findsWidgets);
+    await tap(find.byTooltip('Back'));
+    expect(extra, findsOneWidget);
+    await tap(find.text('Foundations of mindfulness'));
+    expect(find.byType(SelectableText), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Tab commands work with address and tab search focused',
       (t) async {
     t.view.devicePixelRatio = 1;
@@ -851,6 +1439,9 @@ void main() {
     await press(LogicalKeyboardKey.keyL);
     await press(LogicalKeyboardKey.keyT);
     expect(find.text('New tab'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('Random text'), findsOneWidget);
+    await press(LogicalKeyboardKey.keyL);
     expect(t.widget<TextField>(find.byType(TextField).last).focusNode!.hasFocus,
         isTrue);
     await press(LogicalKeyboardKey.keyT);
@@ -1454,7 +2045,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Kāyagatāsatisutta'));
     await t.pumpAndSettle();
-    expect(find.text('MN 119'), findsNWidgets(2));
+    expect(find.text('MN 119'), findsNWidgets(3));
     await t.pumpWidget(const SizedBox.shrink());
   });
   testWidgets(
@@ -1514,10 +2105,10 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Cūḷasīhanādasutta'));
     await t.pumpAndSettle();
-    expect(find.text('MN 11'), findsNWidgets(2));
+    expect(find.text('MN 11'), findsNWidgets(3));
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
-    expect(find.text('MN 11'), findsNWidgets(2));
+    expect(find.text('MN 11'), findsNWidgets(3));
     await t.tap(find.byTooltip('Back').first);
     await t.pumpAndSettle();
     expect(find.text('MN 10'), findsNWidgets(2));
@@ -1684,6 +2275,51 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Resize library by dragging, remember width and reset',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 900);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    final edge = find.byKey(const ValueKey('Resize library'));
+    double width() =>
+        t.getTopLeft(find.byKey(const ValueKey('Reading area'))).dx;
+    Future<void> show() async {
+      await t
+          .pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
+      await t.pumpAndSettle();
+    }
+
+    Future<void> drag(double amount) async {
+      await t.drag(edge, Offset(amount, 0));
+      await t.pumpAndSettle();
+    }
+
+    await show();
+    expect(width(), 384);
+    await drag(120);
+    expect(width(), 504);
+    await t.pumpWidget(const SizedBox.shrink());
+    await show();
+    expect(width(), 504);
+    await drag(-400);
+    expect(width(), 280);
+    await drag(680);
+    expect(width(), 860);
+    t.view.physicalSize = const Size(1100, 900);
+    await t.pumpAndSettle();
+    expect(width(), 620);
+    t.view.physicalSize = const Size(1340, 900);
+    await t.pumpAndSettle();
+    expect(width(), 860);
+    await t.tap(edge);
+    await t.pump(const Duration(milliseconds: 80));
+    await t.tap(edge);
+    await t.pumpAndSettle();
+    expect(width(), 384);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
       'Library keeps sibling rows when selecting and revealing a document',
       (t) async {
@@ -1710,7 +2346,7 @@ void main() {
     final before = t.getTopLeft(find.text('Sammādiṭṭhisutta'));
     await t.tap(find.text('Cūḷasīhanādasutta'));
     await t.pumpAndSettle();
-    expect(find.text('MN 11'), findsNWidgets(2));
+    expect(find.text('MN 11'), findsNWidgets(3));
     checkSiblings();
     expect(t.getTopLeft(find.text('Sammādiṭṭhisutta')), before);
     await t.tap(find.bySemanticsLabel('Collapse 1. Mūlapariyāyavaggo'));
@@ -1899,6 +2535,8 @@ void main() {
         await t.tap(find.text('Satipaṭṭhānasutta').first);
       } else {
         await t.tap(find.byTooltip('New tab'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('Search or enter address'));
       }
       await t.pumpAndSettle();
       await t.enterText(find.byType(TextField).last, 'MN 10');

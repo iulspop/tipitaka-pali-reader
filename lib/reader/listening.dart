@@ -77,18 +77,31 @@ extension _Listening on _WorkspaceState {
         ? -1
         : lines.indexWhere((r) => r.place.key == row.place.key);
     if (i < 0) {
+      if (!continuous) {
+        final range = await DocumentRange.resolve(corpus, row.place);
+        if (!mounted || id != speechId) return;
+        documentRange = range;
+        exhausted[(false, false)] = target.rows.last.place.key;
+      }
       if (loc.layout != Layout.single) await loadPair(target.rows, revision);
       if (!mounted || speechId != id) return;
       if (changingDocument) {
         final chapter = await corpus.at(row.place);
         if (!mounted || speechId != id) return;
+        if (continuous &&
+            loc.layout != Layout.split &&
+            row.place.book != loc.place.book) {
+          final titles = await titlesForBook(row.place.book);
+          if (!mounted || speechId != id) return;
+          flowTitles = titles;
+        }
         loc.place = row.place;
         loc.title = chapter.libraryEntry.title;
         section = chapter;
-        promotedHeading = null;
         s.changed(notify: false);
       }
       lines = target.rows;
+      identifyOpening(section);
       prependAnchor[false] = index + 1;
       i = index;
     }
@@ -122,222 +135,118 @@ extension _Listening on _WorkspaceState {
     }
   }
 
-  Future<void> _popup(
-      GlobalKey anchor, double width, WidgetBuilder body) async {
-    final box = anchor.currentContext?.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final point = box.localToGlobal(Offset(box.size.width / 2, 0));
-    await showGeneralDialog<void>(
-        context: scaffold.currentContext!,
-        barrierDismissible: true,
-        barrierLabel: 'Dismiss',
-        barrierColor: Colors.transparent,
-        transitionDuration: const Duration(milliseconds: 100),
-        pageBuilder: (c, _, __) {
-          final size = MediaQuery.sizeOf(c);
-          final w = math.min(width, size.width - 24);
-          final bottom = math.max(12.0, size.height - point.dy + 16);
-          return Stack(children: [
-            Positioned(
-                left: (point.dx - w / 2).clamp(12.0, size.width - w - 12),
-                bottom: bottom,
-                width: w,
-                child: Theme(
-                    data: p.theme,
-                    child: Material(
-                        color: p.note,
-                        elevation: 6,
-                        shadowColor: const Color(0x44352a20),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                            side: BorderSide(color: p.rule)),
-                        child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                                maxHeight:
-                                    math.max(0, size.height - bottom - 12)),
-                            child: SingleChildScrollView(
-                                child: Builder(builder: body))))))
-          ]);
-        });
-  }
-
   bool get _paliRate => (activeVoice ?? spokenLanguages.first) == TtsPlan.pali;
   double get _rate => _paliRate ? s.speed : Prefs.ttsSpeed;
   String _label(double v) =>
       '${v.toStringAsFixed(2).replaceFirst(RegExp(r"0$"), "")}×';
-  void _speedMenu() {
-    final pali = _paliRate;
-    _popup(
-        speedAnchor,
-        308,
-        (c) => Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-            child: Row(children: [
-              for (final rate in [.75, 1.0, 1.25, 1.5])
+  Widget _speedControls() {
+    var pali = s.speed.clamp(.5, 2.0);
+    var translation = Prefs.ttsSpeed.clamp(.5, 2.0);
+    final language =
+        _speechLanguage.isEmpty ? 'English' : languageName(_speechLanguage);
+    void apply({double? primary, double? secondary}) {
+      final before = _rate;
+      if (primary != null) Prefs.ttsPaliSpeed = s.speed = primary;
+      if (secondary != null) Prefs.ttsSpeed = secondary;
+      s.changed();
+      if (playing && before != _rate) play();
+    }
+
+    return StatefulBuilder(builder: (context, change) {
+      Widget control(String name, double value, ValueChanged<double> preview,
+          ValueChanged<double> commit) {
+        return Padding(
+            padding: const EdgeInsets.only(top: 10, bottom: 4),
+            child: Column(children: [
+              Row(children: [
                 Expanded(
-                    child: TextButton(
-                        style: TextButton.styleFrom(
-                            padding: EdgeInsets.zero,
-                            backgroundColor:
-                                rate == (pali ? s.speed : Prefs.ttsSpeed)
-                                    ? p.selected
-                                    : null),
-                        onPressed: () {
-                          Navigator.pop(c);
-                          if (pali) {
-                            Prefs.ttsPaliSpeed = s.speed = rate;
-                          } else {
-                            Prefs.ttsSpeed = rate;
-                          }
-                          s.changed();
-                          if (playing) play();
-                        },
-                        child: Text(_label(rate),
-                            style: p.style('ui/body', p.ink))))
-            ])));
-  }
-
-  Widget voiceDownload() {
-    final voice = localVoice!;
-    return ListenableBuilder(
-        listenable: voice,
-        builder: (context, _) {
-          final progress = voice.progress;
-          return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('Local Pāḷi voice', style: p.style('ui/label', p.muted)),
-                const SizedBox(height: 6),
-                Row(children: [
-                  Expanded(
-                      child: Text('Pratham',
-                          style: p.style('ui/address', p.action))),
-                  if (voice.installed)
-                    Glyph('Check', color: p.action, size: 17),
-                ]),
-                const SizedBox(height: 4),
-                Text(
-                    voice.installed
-                        ? 'Preferred for Pāḷi. Unrecognized sentences use the system voice.'
-                        : 'Dhamma.Gift pronunciation dictionary. Runs offline after download.',
-                    style: p.style('ui/label', p.muted)),
-                if (voice.error != null)
-                  Text(voice.error!, style: p.style('ui/label', p.action)),
-                if (progress != null) ...[
-                  const SizedBox(height: 10),
-                  LinearProgressIndicator(
-                      value: progress == 1 ? null : progress,
-                      color: p.action,
-                      backgroundColor: p.rule),
-                  Text(
-                      progress == 1
-                          ? 'Verifying and installing…'
-                          : 'Downloading · ${(progress * 100).floor()}%',
-                      style: p.style('ui/label', p.muted)),
-                  const SizedBox(height: 8),
-                ] else if (voice.installed)
-                  Row(children: [
-                    TextButton(
-                        onPressed: voice.preview,
-                        child: Text(
-                            voice.previewing ? 'Stop preview' : 'Preview')),
-                    const Spacer(),
-                    TextButton(
-                        onPressed: voice.previewing ? null : voice.remove,
-                        child: const Text('Remove'))
-                  ])
-                else
-                  Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                          onPressed: voice.download,
-                          icon: const Glyph('Download', size: 16),
-                          label: const Text('Download · 61 MB'))),
-                Divider(color: p.rule, height: 20),
-              ]);
-        });
-  }
-
-  void _playbackMenu() {
-    if (playing) pause();
-    _popup(
-        playbackAnchor,
-        344,
-        (c) => StatefulBuilder(builder: (context, change) {
-              Widget choice(String label, bool selected, VoidCallback pick) =>
-                  InkWell(
-                      onTap: () => change(pick),
-                      child: SizedBox(
-                          height: 38,
-                          child: Row(children: [
-                            Expanded(
-                                child: Text(label,
-                                    style: p.style('ui/address',
-                                        selected ? p.action : p.ink))),
-                            if (selected)
-                              Glyph('Check', color: p.action, size: 17)
-                          ])));
-              return Padding(
-                  padding: const EdgeInsets.fromLTRB(22, 12, 18, 18),
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(children: [
-                          Expanded(
-                              child: Text('Voice and playback',
+                    child: Text(name,
+                        style: p.style('pair/pali').copyWith(fontSize: 21))),
+                Text(_label(value),
+                    style: p.style('ui/label', p.action).copyWith(fontSize: 16))
+              ]),
+              SizedBox(
+                  height: 44,
+                  child: Semantics(
+                      label: '$name speed',
+                      child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                              activeTrackColor: p.action,
+                              inactiveTrackColor: p.rule,
+                              thumbColor: p.action,
+                              trackHeight: 4,
+                              trackShape: const RoundedRectSliderTrackShape(),
+                              thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 9,
+                                  elevation: 0,
+                                  pressedElevation: 0),
+                              overlayShape: SliderComponentShape.noOverlay,
+                              tickMarkShape: SliderTickMarkShape.noTickMark,
+                              showValueIndicator: ShowValueIndicator.never),
+                          child: Slider(
+                              key: ValueKey('$name speed'),
+                              padding: EdgeInsets.zero,
+                              min: .5,
+                              max: 2,
+                              divisions: 30,
+                              value: value,
+                              semanticFormatterCallback: _label,
+                              onChanged: (v) =>
+                                  change(() => preview((v * 20).round() / 20)),
+                              onChangeEnd: (v) =>
+                                  commit((v * 20).round() / 20))))),
+              LayoutBuilder(
+                  builder: (_, bounds) =>
+                      Stack(clipBehavior: Clip.none, children: [
+                        Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              for (final label in ['0.5×', '2×'])
+                                Text(label,
+                                    style: p
+                                        .style('ui/label', p.muted)
+                                        .copyWith(fontSize: 12))
+                            ]),
+                        for (final i in [1, 2])
+                          Positioned(
+                              left: bounds.maxWidth * i / 3 - 24,
+                              width: 48,
+                              child: Text(i == 1 ? '1×' : '1.5×',
+                                  textAlign: TextAlign.center,
                                   style: p
-                                      .style('ui/tab', p.action)
-                                      .copyWith(fontSize: 20))),
-                          TextButton(
-                              onPressed: () => Navigator.pop(c),
-                              child: const Text('Done'))
-                        ]),
-                        const SizedBox(height: 8),
-                        if (localVoice != null) voiceDownload(),
-                        Text(
-                            localVoice == null
-                                ? 'Pāḷi pronunciation'
-                                : 'System fallback',
-                            style: p.style('ui/label', p.muted)),
-                        for (final v in TtsPlan.paliVoices.entries)
-                          choice(v.value.name, paliVoice == v.key,
-                              () => Prefs.ttsPaliVoice = v.key),
-                        if (_speechLanguage.isNotEmpty) ...[
-                          Divider(color: p.rule, height: 24),
-                          Text('Read aloud',
-                              style: p.style('ui/label', p.muted)),
-                          for (final lang in [TtsPlan.pali, _speechLanguage])
-                            choice(
-                                lang == TtsPlan.pali
-                                    ? 'Pāḷi'
-                                    : languageName(lang),
-                                spokenLanguages.contains(lang), () {
-                              final enabled = spokenLanguages.toSet();
-                              if (!enabled.add(lang) && enabled.length > 1) {
-                                enabled.remove(lang);
-                              }
-                              Prefs.ttsLanguages = enabled.toList();
-                              spokenPart = offset = end = 0;
-                              activeVoice = spokenLanguages.first;
-                              refresh();
-                            })
-                        ],
-                        Divider(color: p.rule, height: 24),
-                        Text('After this sutta',
-                            style: p.style('ui/label', p.muted)),
-                        for (final mode in _Ending.values)
-                          choice(
-                              [
-                                'Stop',
-                                'Repeat this sutta',
-                                'Continue to next sutta'
-                              ][mode.index],
-                              ending == mode, () {
-                            ending = mode;
-                            refresh();
-                          })
-                      ]));
-            }));
+                                      .style('ui/label',
+                                          i == 1 ? p.action : p.muted)
+                                      .copyWith(fontSize: 12))),
+                        Positioned(
+                            left: bounds.maxWidth / 3 - .5,
+                            top: -10,
+                            child:
+                                Container(width: 1, height: 6, color: p.action))
+                      ]))
+            ]));
+      }
+
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        Divider(height: 1, color: p.rule),
+        control('Pāḷi', pali, (v) => pali = v, (v) => apply(primary: v)),
+        control(language, translation, (v) => translation = v,
+            (v) => apply(secondary: v)),
+        const SizedBox(height: 8),
+        Divider(height: 1, color: p.rule),
+        SizedBox(
+            height: 52,
+            child: Center(
+                child: TextButton(
+                    onPressed: () {
+                      change(() {
+                        pali = translation = 1.0;
+                      });
+                      apply(primary: 1, secondary: 1);
+                    },
+                    child: Text('Reset both to 1×',
+                        style: p.style('ui/label', p.action)))))
+      ]);
+    });
   }
 
   Widget _desktopPlayer() {
@@ -364,6 +273,7 @@ extension _Listening on _WorkspaceState {
         shadowColor: const Color(0x55352a20),
         borderRadius: BorderRadius.circular(28),
         child: SizedBox(
+            key: playerAnchor,
             width: 582,
             height: 56,
             child: Row(children: [
@@ -439,8 +349,7 @@ extension _Listening on _WorkspaceState {
                       }))),
               const SizedBox(width: 10),
               TextButton(
-                  key: speedAnchor,
-                  onPressed: _speedMenu,
+                  onPressed: () => _voiceMenu(_VoicePage.speed),
                   style: TextButton.styleFrom(
                       minimumSize: const Size(54, 44),
                       padding: EdgeInsets.zero),
@@ -450,8 +359,9 @@ extension _Listening on _WorkspaceState {
                           .copyWith(fontSize: 15))),
               SizedBox.square(
                   dimension: 44,
-                  child: Tool('More', 'Voice and playback', _playbackMenu,
-                      key: playbackAnchor, color: p.gold)),
+                  child: Tool('More', 'Voice and playback',
+                      () => _voiceMenu(_VoicePage.playback),
+                      color: p.gold)),
               TextButton(
                   onPressed: stop,
                   style: TextButton.styleFrom(
@@ -467,10 +377,12 @@ class _Wave extends CustomPainter {
   final _Track? track;
   final double fraction;
   final Color gold, ink;
-  _Wave(this.track, this.fraction, this.gold, this.ink);
+  final String? sample;
+  _Wave(this.track, this.fraction, this.gold, this.ink, {this.sample});
   @override
   void paint(Canvas canvas, Size size) {
     final rows = track?.rows;
+    final words = sample?.split(" ");
     final count = math.max(1, (size.width / 5).floor());
     final paint = Paint()
       ..strokeCap = StrokeCap.round
@@ -484,7 +396,9 @@ class _Wave extends CustomPainter {
           : rows[i * rows.length ~/ count].pali;
       // Text-to-speech has no recorded amplitudes. Show sentence length
       // at each seek position, compressing unusually long passages.
-      final weight = 10 * text.length / (text.length + 65);
+      final weight = words == null
+          ? 10 * text.length / (text.length + 65)
+          : words[i * words.length ~/ count].length.clamp(1, 12);
       final h = 2 + weight * .85;
       paint.color = x <= head ? gold : gold.withValues(alpha: .38);
       canvas.drawLine(Offset(x, y - h), Offset(x, y + h), paint);
@@ -499,6 +413,7 @@ class _Wave extends CustomPainter {
 
   @override
   bool shouldRepaint(_Wave old) =>
+      old.sample != sample ||
       old.track != track ||
       old.fraction != fraction ||
       old.gold != gold ||

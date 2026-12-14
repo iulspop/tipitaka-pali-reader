@@ -202,7 +202,7 @@ extension _ReaderMenus on _WorkspaceState {
             menuRow(c, 'Appearance', appearance,
                 value: _themeName(s.mode), dismiss: true),
             menuRow(c, 'Read aloud', play, dismiss: true),
-            if (localVoice != null)
+            if (localVoices.isNotEmpty)
               menuRow(c, 'Voice and speed', voiceSettings, dismiss: true),
             menuRow(c, 'Bookmark', () => save('Bookmark'), dismiss: true),
             menuRow(c, 'Saved', () => personal(true), dismiss: true),
@@ -389,6 +389,7 @@ extension _LayoutMenu on _WorkspaceState {
             ? Layout.interleaved
             : loc.layout;
     bool choosing = false;
+    var continuous = s.continuousFlow;
     String name(String lang) => lang.isEmpty ? 'Pāḷi' : languageName(lang);
     readerMenu(
         'Reading layout',
@@ -398,8 +399,7 @@ extension _LayoutMenu on _WorkspaceState {
               final splitOnly = target.isNotEmpty && primary.isNotEmpty;
               Widget label(String text) =>
                   Text(text, style: paper.style('ui/label', paper.muted));
-              Widget segment(Layout type) {
-                final active = (splitOnly ? Layout.split : mode) == type;
+              Widget segment(String title, bool active, VoidCallback select) {
                 return Expanded(
                     child: Semantics(
                         selected: active,
@@ -409,7 +409,7 @@ extension _LayoutMenu on _WorkspaceState {
                             borderRadius: BorderRadius.circular(24),
                             child: InkWell(
                                 borderRadius: BorderRadius.circular(24),
-                                onTap: () => change(() => mode = type),
+                                onTap: () => change(select),
                                 child: Container(
                                     constraints:
                                         const BoxConstraints(minHeight: 44),
@@ -420,7 +420,7 @@ extension _LayoutMenu on _WorkspaceState {
                                             MainAxisAlignment.center,
                                         children: [
                                           Flexible(
-                                              child: Text(_layoutName(type),
+                                              child: Text(title,
                                                   textAlign: TextAlign.center,
                                                   style: paper.style(
                                                       'ui/body',
@@ -482,14 +482,27 @@ extension _LayoutMenu on _WorkspaceState {
                 if (paired) ...[
                   label('LAYOUT'),
                   Row(children: [
-                    if (!splitOnly) segment(Layout.interleaved),
-                    segment(Layout.split)
+                    for (final type in [
+                      if (!splitOnly) Layout.interleaved,
+                      Layout.split
+                    ])
+                      segment(
+                          _layoutName(type),
+                          (splitOnly ? Layout.split : mode) == type,
+                          () => mode = type)
                   ]),
                 ],
+                label('READING FLOW'),
+                Row(children: [
+                  segment(
+                      'One at a time', !continuous, () => continuous = false),
+                  segment('Continuous', continuous, () => continuous = true)
+                ]),
                 if (langs.isEmpty && corpus is! CloudCorpus)
                   menuRow(c, 'Download a translation', downloads,
                       icon: 'Download', dismiss: true),
                 menuAction(c, 'Return to reading', () {
+                  s.continuousFlow = continuous;
                   s.setReadingLayout(ReadingLayout(
                       paired
                           ? (splitOnly ? Layout.split : mode)

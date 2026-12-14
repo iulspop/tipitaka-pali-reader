@@ -1,4 +1,5 @@
 import 'release_data.dart';
+import 'package:tipitaka_pali/reader/workspace.dart' show selectedSuttas;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tipitaka_pali/reader/session.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,11 @@ void main() {
     try {
       final c = Corpus(db);
       await c.load();
+      for (final (book, ref, title, _) in selectedSuttas) {
+        final text = (await c.tree(book)).firstWhere((b) => b.ref == ref);
+        expect(text.label, title, reason: ref);
+        expect(await c.read(text.place!, count: 1), isNotEmpty);
+      }
       final previews =
           await c.quickGlosses({'vedanāsu', 'kathañca', 'bhikkhave'});
       expect(previews['kathañca']?.meaning, 'and how?');

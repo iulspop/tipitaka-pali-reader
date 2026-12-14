@@ -1,10 +1,13 @@
 import 'package:flutter/foundation.dart';
 
+export 'voice_pack.dart';
+
 /// Speech backends return false when the device voice should handle the text.
-/// Positions are UTF-16 offsets in the original Roman Pāḷi.
+/// Positions are UTF-16 offsets in the original text.
 abstract class ReaderVoice extends ChangeNotifier {
   bool installed = false;
   bool previewing = false;
+  double previewPosition = 0;
   double? progress;
   String? error;
   Future<void> download();

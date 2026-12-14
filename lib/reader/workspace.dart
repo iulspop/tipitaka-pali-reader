@@ -40,9 +40,11 @@ part 'tab_search.dart';
 part 'tab_shortcuts.dart';
 part 'discovery.dart';
 part 'palette.dart';
+part 'new_tab.dart';
 part 'reading.dart';
 part 'tools.dart';
 part 'listening.dart';
+part 'voice_menu.dart';
 part 'reader_menus.dart';
 part 'footnotes.dart';
 part 'desktop_entry.dart';
@@ -65,7 +67,7 @@ List<String> readerLanguages(Corpus corpus) =>
 
 class Workspace extends StatefulWidget {
   final Corpus corpus;
-  final ReaderVoice? Function() voiceFactory;
+  final ReaderVoice? Function(VoicePack) voiceFactory;
   const Workspace(
       {required this.corpus, this.voiceFactory = createLocalVoice, super.key});
   @override
@@ -86,14 +88,51 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   double readingWidth = 0;
   double get baseMargin => wide && loc.layout != Layout.split ? 38 : 25;
   bool paletteOpen = false, tabSearchOpen = false;
+  final tabPreviews = Expando<_TextPreview>();
   bool get blankTab => loc.searching && loc.title == 'New tab';
   final branches = <Branch>{};
   final nikayaRows = <Branch, List<Branch>>{};
   final loadingNikayas = <Branch, Future<List<Branch>>>{};
   Branch? section, linkedFrom;
+  DocumentRange? documentRange, companionRange;
+  bool continuous = false;
   // The opening heading may already be displayed above the scroll view.
   // Decide once per load so tracking a new section never resizes row one.
   Passage? promotedHeading;
+  Branch? openingDocument;
+  Map<String, Branch> flowTitles = const {};
+  Future<Map<String, Branch>> titlesForBook(String book) async {
+    final tree = await corpus.tree(book);
+    return {
+      for (final node in tree)
+        if (node.place != null && (node.level == 0 || node.isLibraryDocument))
+          node.place!.key: node
+    };
+  }
+
+  void identifyOpening(Branch? branch) {
+    if (flowTitles.isNotEmpty) {
+      // Continuous titles belong to their passage, even after prepending.
+      openingDocument = null;
+      promotedHeading = null;
+      return;
+    }
+    final first = lines.first;
+    final doc = branch?.libraryEntry;
+    openingDocument = doc != null &&
+            doc.place?.key == first.place.key &&
+            (doc.isLibraryDocument || doc.level == 0)
+        ? doc
+        : null;
+    promotedHeading = first.heading &&
+            (first.pali == branch?.label ||
+                openingDocument != null &&
+                    libraryLabel(first.pali) ==
+                        libraryLabel(openingDocument!.label))
+        ? first
+        : null;
+  }
+
   bool library = true, immersive = false;
   late Paper p;
   double width = 0;
@@ -103,9 +142,20 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   double get dictionaryWidth => entryOpen ? 411 : 334;
   bool get fitsLibrary =>
       lookup == null || width >= math.max(1180, dictionaryWidth + 800);
-  double get libraryWidth => lookup == null
-      ? 384
-      : (width - dictionaryWidth - 480).clamp(320.0, 384.0).toDouble();
+  static const _libraryWidthKey = 'reader.library.width';
+  static const _defaultLibraryWidth = 384.0;
+  late double preferredLibraryWidth =
+      s.prefs.getDouble(_libraryWidthKey) ?? _defaultLibraryWidth;
+  double? libraryDragOffset;
+  bool overLibraryEdge = false;
+
+  // Temporarily shrink the pane for a narrow window or an open dictionary.
+  double constrainedLibraryWidth(double value) {
+    final available = width - (lookup == null ? 0 : dictionaryWidth);
+    return value.clamp(280.0, math.max(280.0, available - 480.0));
+  }
+
+  double get libraryWidth => constrainedLibraryWidth(preferredLibraryWidth);
   bool get pinned =>
       wide && library && fitsLibrary && loc.layout != Layout.split;
   final indexScroll = ItemScrollController();
@@ -172,8 +222,17 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               listOfScripts.firstWhere((i) => i.script == Script.roman))
       .script;
   final speech = FlutterTts();
-  late final ReaderVoice? localVoice;
-  final speedAnchor = GlobalKey(), playbackAnchor = GlobalKey();
+  late final Map<VoicePack, ReaderVoice> localVoices;
+  String? lastNarrator;
+  VoicePack? installedPack(String language) {
+    final saved = Prefs.instance.getString('reader.voice.$language');
+    final installed = localVoices.keys
+        .where((v) => v.language == language && localVoices[v]!.installed);
+    return installed.where((v) => v.name == saved).firstOrNull ??
+        installed.firstOrNull;
+  }
+
+  final playerAnchor = GlobalKey();
   _Track? track;
   double? seekPreview;
   _Ending ending = _Ending.stop;
@@ -191,7 +250,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    localVoice = widget.voiceFactory();
+    localVoices = {
+      for (final pack in VoicePack.values)
+        if (widget.voiceFactory(pack) case final voice?) pack: voice
+    };
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addEarlyKeyEventHandler(handleTabKey);
     setTabMenu(true);
@@ -222,7 +284,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         if (mounted) {
           s.refreshSaved();
           if (!loc.searching &&
-              appliedLayout != s.prefs.getString(Session.layoutKey)) {
+              (continuous != s.continuousFlow ||
+                  appliedLayout != s.prefs.getString(Session.layoutKey))) {
             reload();
           }
           refresh();
@@ -245,7 +308,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       speechId++;
       stopEngine();
     }
-    localVoice?.dispose();
+    for (final voice in localVoices.values) {
+      voice.dispose();
+    }
     WidgetsBinding.instance.removeObserver(this);
     pendingReaderLink.removeListener(receiveLink);
     setTabMenu(false);
@@ -351,6 +416,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   String? appliedLayout;
   Future<void> reload({bool reveal = false}) async {
+    continuous = s.continuousFlow;
+    documentRange = companionRange = null;
     appliedLayout = s.prefs.getString(Session.layoutKey);
     s.readingLayout?.apply(loc, corpus, readerLanguages(corpus));
     final ticket = ++revision;
@@ -366,6 +433,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     section = null;
     linkedFrom = null;
     promotedHeading = null;
+    openingDocument = null;
+    flowTitles = const {};
     lines = [];
     partners = [];
     paired.clear();
@@ -381,15 +450,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     positions.itemPositions.addListener(() => trackReading(ticket, false));
     otherPositions.itemPositions.addListener(() => trackReading(ticket, true));
     refresh();
-    if (blankTab) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            ticket == revision &&
-            ModalRoute.of(context)?.isCurrent == true) {
-          showPalette();
-        }
-      });
-    }
     if (loc.searching) return;
     try {
       final here = loc.place;
@@ -402,6 +462,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         linkedFrom = tree
             .where((b) => b.isDocument && b.place?.key == source.key)
             .firstOrNull;
+      }
+      if (!continuous) {
+        final range = await DocumentRange.resolve(corpus, here);
+        if (!mounted || ticket != revision) return;
+        documentRange = range;
+      } else if (loc.layout != Layout.split) {
+        final titles = await titlesForBook(here.book);
+        if (!mounted || ticket != revision) return;
+        flowTitles = titles;
       }
       section = branch;
       loc.title = branch.path
@@ -424,7 +493,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       if (s.history.isNotEmpty && s.history.first.place.key == here.key) {
         s.history.first.title = loc.title;
       }
-      final rows = await corpus.read(here,
+      final rows = await readPane(here, false,
+          reset: true,
           language:
               loc.language.isNotEmpty ? loc.language : loc.companionLanguage,
           variants: s.variants);
@@ -442,9 +512,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           loc.companionProgress = 0;
         }
         lines = rows;
-        if (rows.first.heading && rows.first.pali == branch.label) {
-          promotedHeading = rows.first;
-        }
+        identifyOpening(branch);
         restoreProgress(ticket, false);
         if (loc.layout == Layout.split) restoreProgress(ticket, true);
       }
@@ -568,53 +636,46 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                     child: Column(children: [
                                   if (!phone && !immersive) header(),
                                   Expanded(
-                                      child: Row(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          children: [
-                                        if (pinned && !immersive)
-                                          SizedBox(
-                                              width: libraryWidth,
-                                              child: libraryView()),
-                                        Expanded(
-                                            key: const ValueKey("Reading area"),
-                                            child: blankTab
-                                                ? Center(
-                                                    child: TextButton.icon(
-                                                        onPressed: showPalette,
-                                                        icon: const Glyph(
-                                                            'Search'),
-                                                        label: Text(
-                                                            'Find a text, reference or passage',
-                                                            style: p.style(
-                                                                'ui/address',
-                                                                p.muted))))
-                                                : loc.searching
-                                                    ? Discovery(
-                                                        key: ObjectKey(loc),
-                                                        corpus: corpus,
-                                                        session: s,
-                                                        onOpen: open)
-                                                    : Stack(
-                                                        fit: StackFit.expand,
-                                                        children: [
-                                                            reader(),
-                                                            if (player &&
-                                                                !phone &&
-                                                                !immersive)
-                                                              Positioned(
-                                                                  bottom: 24,
-                                                                  left: 8,
-                                                                  right: 8,
-                                                                  child: Center(
-                                                                      child:
-                                                                          _desktopPlayer()))
-                                                          ])),
-                                        if (wide && lookup != null)
-                                          SizedBox(
-                                              width: dictionaryWidth,
-                                              child: definition(ctx, true))
-                                      ])),
+                                      child: workspacePanes([
+                                    if (pinned && !immersive)
+                                      SizedBox(
+                                          width: libraryWidth,
+                                          child: libraryView()),
+                                    Expanded(
+                                        key: const ValueKey("Reading area"),
+                                        child: blankTab
+                                            ? _NewTab(
+                                                key: ObjectKey(loc),
+                                                corpus: corpus,
+                                                location: loc,
+                                                previews: tabPreviews,
+                                                onOpen: open)
+                                            : loc.searching
+                                                ? Discovery(
+                                                    key: ObjectKey(loc),
+                                                    corpus: corpus,
+                                                    session: s,
+                                                    onOpen: open)
+                                                : Stack(
+                                                    fit: StackFit.expand,
+                                                    children: [
+                                                        reader(),
+                                                        if (player &&
+                                                            !phone &&
+                                                            !immersive)
+                                                          Positioned(
+                                                              bottom: 24,
+                                                              left: 8,
+                                                              right: 8,
+                                                              child: Center(
+                                                                  child:
+                                                                      _desktopPlayer()))
+                                                      ])),
+                                    if (wide && lookup != null)
+                                      SizedBox(
+                                          width: dictionaryWidth,
+                                          child: definition(ctx, true))
+                                  ])),
                                   if (!wide && lookup != null)
                                     definition(ctx, false),
                                   if (phone && player && !immersive)

@@ -97,6 +97,25 @@ extension _TabKeys on _WorkspaceState {
       return KeyEventResult.ignored;
     }
 
+    if (alt &&
+        !command &&
+        !ctrl &&
+        !shift &&
+        !inPopup &&
+        !loc.searching &&
+        (key == LogicalKeyboardKey.arrowUp ||
+            key == LogicalKeyboardKey.arrowDown)) {
+      final focus = FocusManager.instance.primaryFocus?.context;
+      if (focus?.findAncestorWidgetOfExactType<EditableText>() != null) {
+        return KeyEventResult.ignored;
+      }
+      final target = key == LogicalKeyboardKey.arrowUp
+          ? documentRange?.previous
+          : documentRange?.next;
+      if (target == null) return KeyEventResult.ignored;
+      goDocument(target);
+      return KeyEventResult.handled;
+    }
     VoidCallback? action;
     if (ctrl && !alt && key == LogicalKeyboardKey.tab) {
       action = () => cycleTab(shift ? -1 : 1);

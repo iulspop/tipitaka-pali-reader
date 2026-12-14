@@ -49,7 +49,8 @@ extension _ReaderTools on _WorkspaceState {
     }
   }
 
-  Future<void> previewWord(String raw, String display, Rect bounds) async {
+  Future<void> previewWord(String raw, String display, Rect bounds,
+      LayerLink link, Offset origin) async {
     hidePreview();
     if (!wide || ModalRoute.of(context)?.isCurrent != true) return;
     final request = hoverRequest;
@@ -73,66 +74,79 @@ extension _ReaderTools on _WorkspaceState {
       final above = bounds.top > MediaQuery.textScalerOf(c).scale(126) + 10;
       final left =
           (bounds.center.dx - 132).clamp(8.0, math.max(8.0, size.width - 272));
+      // Keep the initial screen-edge placement, then follow the paragraph
+      // even when it scrolls while a dictionary lookup is pending.
       return IgnorePointer(
-          child: DefaultTextStyle(
-              style: p.style('ui/body'),
-              child: Stack(children: [
-                Positioned(
-                    left: bounds.left,
-                    top: bounds.bottom - 4,
-                    width: bounds.width,
-                    height: 2,
-                    child: ColoredBox(color: p('mark/current'))),
-                Positioned(
-                    left: left.toDouble(),
-                    width: 264,
-                    bottom: above ? size.height - bounds.top + 4 : null,
-                    top: above ? null : bounds.bottom + 4,
-                    child: DecoratedBox(
-                        decoration: BoxDecoration(
-                            color: p.page,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: p.rule),
-                            boxShadow: const [
-                              BoxShadow(
-                                  color: Color(0x2442290D),
-                                  offset: Offset(0, 4),
-                                  blurRadius: 14)
-                            ]),
-                        child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 11),
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(display,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: p
-                                          .style('dictionary/headword-compact',
-                                              p.action)
-                                          .copyWith(
-                                              fontSize: 17, height: 25 / 17)),
-                                  const SizedBox(height: 4),
-                                  Text(result.meaning,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: p
-                                          .style('dictionary/gloss', p.action)
-                                          .copyWith(
-                                              fontSize: 17, height: 22 / 17)),
-                                  if (result.form.isNotEmpty) ...[
-                                    const SizedBox(height: 7),
-                                    Text(result.form,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: p
-                                            .style('ui/body', p.muted)
-                                            .copyWith(
-                                                fontSize: 12, height: 15 / 12))
-                                  ]
-                                ]))))
-              ])));
+          child: CompositedTransformFollower(
+              link: link,
+              showWhenUnlinked: false,
+              offset: -origin,
+              child: DefaultTextStyle(
+                  style: p.style('ui/body'),
+                  child: Stack(children: [
+                    Positioned(
+                        left: bounds.left,
+                        top: bounds.bottom - 4,
+                        width: bounds.width,
+                        height: 2,
+                        child: ColoredBox(color: p('mark/current'))),
+                    Positioned(
+                        left: left.toDouble(),
+                        width: 264,
+                        bottom: above ? size.height - bounds.top + 4 : null,
+                        top: above ? null : bounds.bottom + 4,
+                        child: DecoratedBox(
+                            decoration: BoxDecoration(
+                                color: p.page,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: p.rule),
+                                boxShadow: const [
+                                  BoxShadow(
+                                      color: Color(0x2442290D),
+                                      offset: Offset(0, 4),
+                                      blurRadius: 14)
+                                ]),
+                            child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 10, 16, 11),
+                                child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(display,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: p
+                                              .style(
+                                                  'dictionary/headword-compact',
+                                                  p.action)
+                                              .copyWith(
+                                                  fontSize: 17,
+                                                  height: 25 / 17)),
+                                      const SizedBox(height: 4),
+                                      Text(result.meaning,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: p
+                                              .style(
+                                                  'dictionary/gloss', p.action)
+                                              .copyWith(
+                                                  fontSize: 17,
+                                                  height: 22 / 17)),
+                                      if (result.form.isNotEmpty) ...[
+                                        const SizedBox(height: 7),
+                                        Text(result.form,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: p
+                                                .style('ui/body', p.muted)
+                                                .copyWith(
+                                                    fontSize: 12,
+                                                    height: 15 / 12))
+                                      ]
+                                    ]))))
+                  ]))));
     });
     Overlay.of(context).insert(preview!);
   }
@@ -399,77 +413,7 @@ extension _ReaderTools on _WorkspaceState {
                 ])));
   }
 
-  void voiceSettings() {
-    if (playing) pause();
-    panel(
-        'Voice and speed',
-        (c) => StatefulBuilder(builder: (ctx, change) {
-              final translation = loc.language.isNotEmpty
-                  ? loc.language
-                  : loc.related.isEmpty
-                      ? loc.companionLanguage
-                      : '';
-              return Column(children: [
-                if (localVoice != null) voiceDownload(),
-                Text(localVoice == null ? 'Pāḷi voice' : 'System fallback',
-                    style: p.style('ui/label', p.action)),
-                Wrap(children: [
-                  for (final entry in TtsPlan.paliVoices.entries)
-                    ChoiceChip(
-                        label: Text(entry.value.name),
-                        selected: paliVoice == entry.key,
-                        onSelected: (_) => change(() {
-                              Prefs.ttsPaliVoice = entry.key;
-                            }))
-                ]),
-                Text('Pāḷi · ${s.speed.toStringAsFixed(1)}×'),
-                Slider(
-                    value: s.speed,
-                    min: .5,
-                    max: 2,
-                    divisions: 15,
-                    onChanged: (v) => change(() {
-                          s.speed = v;
-                          Prefs.ttsPaliSpeed = v;
-                          s.changed();
-                        })),
-                if (translation.isNotEmpty) ...[
-                  Text(
-                      '${languageName(translation)} · ${Prefs.ttsSpeed.toStringAsFixed(1)}×'),
-                  Slider(
-                      value: Prefs.ttsSpeed.clamp(.5, 2),
-                      min: .5,
-                      max: 2,
-                      divisions: 15,
-                      onChanged: (v) => change(() {
-                            Prefs.ttsSpeed = v;
-                          })),
-                  for (final lang in [TtsPlan.pali, translation])
-                    CheckboxListTile(
-                        title: Text(
-                            lang == TtsPlan.pali ? 'Pāḷi' : languageName(lang)),
-                        value: spokenLanguages.contains(lang),
-                        onChanged: (value) {
-                          final enabled = spokenLanguages.toSet();
-                          if (value == true) {
-                            enabled.add(lang);
-                          } else {
-                            enabled.remove(lang);
-                          }
-                          if (enabled.isNotEmpty) {
-                            change(() {
-                              Prefs.ttsLanguages = enabled.toList();
-                              spokenPart = offset = end = 0;
-                            });
-                          }
-                        })
-                ],
-                FilledButton(
-                    onPressed: () => Navigator.pop(c),
-                    child: const Text('Done'))
-              ]);
-            }));
-  }
+  void voiceSettings() => _voiceMenu(_VoicePage.voices, anchored: false);
 
   List<String> get spokenLanguages {
     final translation = loc.language.isNotEmpty
@@ -486,7 +430,7 @@ extension _ReaderTools on _WorkspaceState {
   }
 
   Future<void> stopEngine() async {
-    await localVoice?.stop();
+    await Future.wait(localVoices.values.map((voice) => voice.stop()));
     try {
       await speech.stop();
     } on MissingPluginException {
@@ -510,6 +454,7 @@ extension _ReaderTools on _WorkspaceState {
     seekPreview = null;
     offset = end = speaking = spokenPart = 0;
     activeVoice = null;
+    lastNarrator = null;
     refresh();
   }
 
@@ -534,9 +479,10 @@ extension _ReaderTools on _WorkspaceState {
     try {
       await stopEngine();
       if (!mounted || speechId != id) return;
-      if (!phone &&
-          (track == null ||
-              !track!.index.containsKey(lines[speaking].place.key))) {
+      // Playback boundaries come from the discourse, even when the
+      // scrolling pane includes neighbouring texts.
+      if (track == null ||
+          !track!.index.containsKey(lines[speaking].place.key)) {
         final nextTrack = await _loadTrack(lines[speaking].place, id);
         if (!mounted || speechId != id) return;
         if (!nextTrack.index.containsKey(lines[speaking].place.key)) {
@@ -577,24 +523,27 @@ extension _ReaderTools on _WorkspaceState {
                   i.itemTrailingEdge <= (phone ? 1 : .80))) {
             scroll.jumpTo(index: speaking + 1, alignment: .25);
           }
-          final local = pali &&
-              localVoice?.installed == true &&
-              await localVoice!.speak(text.substring(start), s.speed,
-                  (from, to) {
+          final selected = installedPack(lang);
+          final backend = localVoices[selected];
+          final rate = pali ? s.speed : Prefs.ttsSpeed;
+          final local = backend != null &&
+              backend.installed &&
+              await backend.speak(text.substring(start), rate, (from, to) {
                 if (!mounted || id != speechId) return;
+                lastNarrator = selected?.model;
                 offset = start + from;
                 end = start + to;
                 refresh();
               });
           if (!mounted || id != speechId) return;
           if (!local) {
+            lastNarrator = "System voice";
             if (previous != lang) {
               if (previous == null) await speech.awaitSpeakCompletion(true);
               final voice = TtsPlan.voiceFor(lang);
               final available = await speech.setLanguage(voice);
               if (available == 0) throw StateError('Missing voice');
-              await speech
-                  .setSpeechRate(.45 * (pali ? s.speed : Prefs.ttsSpeed));
+              await speech.setSpeechRate(.45 * rate);
               previous = lang;
             }
             if (!mounted || speechId != id) return;
@@ -642,8 +591,8 @@ extension _ReaderTools on _WorkspaceState {
           speaking++;
           if (speaking == lines.length && follow) {
             final edge = lines.last.place;
-            final rows = await corpus.read(
-                Place(edge.book, edge.para, edge.line + 1),
+            final rows = await readPane(
+                Place(edge.book, edge.para, edge.line + 1), false,
                 language: loc.language.isNotEmpty
                     ? loc.language
                     : loc.companionLanguage,
@@ -656,6 +605,7 @@ extension _ReaderTools on _WorkspaceState {
               }
               if (!mounted || id != speechId) return;
               lines = rows;
+              identifyOpening(section);
               speaking = 0;
               refresh();
               await WidgetsBinding.instance.endOfFrame;
@@ -694,9 +644,13 @@ extension _ReaderTools on _WorkspaceState {
                 playing ? pause : play,
                 color: p.inverse),
             Tool('Next', 'Next sentence', () => skip(1), color: p.inverse),
-            TextButton(
-                onPressed: voiceSettings,
-                child: Text('${s.speed}×', style: p.style('ui/body', p.gold))),
+            Tooltip(
+                message: 'Voice and playback',
+                child: TextButton(
+                    onPressed: () =>
+                        _voiceMenu(_VoicePage.playback, anchored: false),
+                    child: Text(_label(_rate),
+                        style: p.style('ui/body', p.gold)))),
             Tool('Stop', 'Stop', stop, color: p.inverse)
           ]),
           LinearProgressIndicator(

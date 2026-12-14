@@ -1,3 +1,3 @@
 import 'voice.dart';
 
-ReaderVoice? createLocalVoice() => null;
+ReaderVoice? createLocalVoice(VoicePack pack) => null;

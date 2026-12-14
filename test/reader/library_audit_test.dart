@@ -75,6 +75,13 @@ void main() {
     final c = Corpus(await release.open());
     addTearDown(release.close);
     await c.load();
+    final range = await DocumentRange.resolve(c, const Place('It', 175));
+    expect(range.previous?.ref, 'ITI 21');
+    expect(range.next?.ref, 'ITI 23');
+    final rows = await c.read(const Place('It', 161));
+    final iti22 = rows.where((row) => range.contains(row.place));
+    expect(iti22.first.place.para, 171);
+    expect(iti22.last.place.para, 180);
     final seen = <String>{};
     final sizes = <String, int>{};
     for (final volume in c.books.values) {

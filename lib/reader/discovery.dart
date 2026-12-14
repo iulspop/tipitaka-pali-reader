@@ -1,11 +1,6 @@
 part of 'workspace.dart';
 
 extension _LibraryBranch on Branch {
-  // The commentary volumes use numbered discourse headings without SC IDs.
-  static final commentaryTitle =
-      RegExp(r'^\d+\.\s*.*suttavaṇṇanā$', caseSensitive: false);
-  bool get isLibraryDocument =>
-      isDocument || (place != null && commentaryTitle.hasMatch(label));
   bool get simplifiesChildren =>
       parent?.parent?.parent == null &&
       !isDocument &&
@@ -13,9 +8,6 @@ extension _LibraryBranch on Branch {
           (place != null &&
               const {'Vinaya Piṭaka', 'Abhidhamma Piṭaka'}
                   .contains(parent?.label)));
-
-  Branch get libraryEntry =>
-      path.firstWhere((n) => n.isLibraryDocument, orElse: () => this);
 }
 
 enum _LibraryAction { simplify, commentaries, reveal, collapse }
@@ -121,8 +113,8 @@ extension _Library on _WorkspaceState {
         background: target == _TabTarget.background);
   }
 
-  Widget documentContents(BuildContext popup) {
-    final current = section;
+  Widget documentContents(BuildContext popup, {Branch? target}) {
+    final current = target ?? section;
     if (current == null) {
       return Center(
           child: Text('Open a text to see its contents.',
@@ -274,6 +266,74 @@ extension _Library on _WorkspaceState {
         Expanded(child: title)
       ]);
     });
+  }
+
+  Widget workspacePanes(List<Widget> panes) {
+    void save(double value) {
+      preferredLibraryWidth = value;
+      libraryDragOffset = null;
+      s.prefs.setDouble(_WorkspaceState._libraryWidthKey, value);
+      refresh();
+    }
+
+    final wider = constrainedLibraryWidth(libraryWidth + 24);
+    final narrower = constrainedLibraryWidth(libraryWidth - 24);
+    return Stack(fit: StackFit.expand, children: [
+      Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: panes),
+      if (pinned && !immersive)
+        Positioned(
+          left: libraryWidth - 6,
+          width: 12,
+          top: 0,
+          bottom: 0,
+          child: Semantics(
+            label: 'Resize library',
+            value: '${libraryWidth.round()} pixels',
+            increasedValue: '${wider.round()} pixels',
+            decreasedValue: '${narrower.round()} pixels',
+            onIncrease: () => save(wider),
+            onDecrease: () => save(narrower),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.resizeColumn,
+              onEnter: (_) {
+                overLibraryEdge = true;
+                refresh();
+              },
+              onExit: (_) {
+                overLibraryEdge = false;
+                refresh();
+              },
+              child: GestureDetector(
+                key: const ValueKey('Resize library'),
+                behavior: HitTestBehavior.opaque,
+                dragStartBehavior: DragStartBehavior.down,
+                onHorizontalDragStart: (event) {
+                  libraryDragOffset = event.globalPosition.dx - libraryWidth;
+                  refresh();
+                },
+                onHorizontalDragUpdate: (event) {
+                  preferredLibraryWidth = constrainedLibraryWidth(
+                      event.globalPosition.dx - libraryDragOffset!);
+                  refresh();
+                },
+                onHorizontalDragEnd: (_) => save(preferredLibraryWidth),
+                onHorizontalDragCancel: () {
+                  libraryDragOffset = null;
+                  refresh();
+                },
+                onDoubleTap: () => save(_WorkspaceState._defaultLibraryWidth),
+                child: Center(
+                    child: Container(
+                  width: 2,
+                  color: overLibraryEdge || libraryDragOffset != null
+                      ? p.action
+                      : Colors.transparent,
+                )),
+              ),
+            ),
+          ),
+        ),
+    ]);
   }
 
   Widget libraryView() {

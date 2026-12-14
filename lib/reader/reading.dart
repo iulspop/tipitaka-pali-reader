@@ -1,16 +1,84 @@
 part of 'workspace.dart';
 
 extension _Reading on _WorkspaceState {
+  Future<List<Passage>> readPane(Place place, bool other,
+      {bool before = false,
+      required String language,
+      required bool variants,
+      bool reset = false}) async {
+    final ticket = revision;
+    if (reset) prependAnchor.remove(other);
+    if (other && reset && !continuous) {
+      final range = loc.related.isEmpty
+          ? documentRange
+          : await DocumentRange.resolve(corpus, place);
+      if (ticket != revision) return [];
+      companionRange = range;
+    }
+    final range = other ? companionRange : documentRange;
+    const batchSize = 100;
+    final rows = await corpus.read(place,
+        language: language,
+        variants: variants,
+        before: before,
+        count: batchSize);
+    if (range == null || ticket != revision) return rows;
+    final filtered = rows.where((r) {
+      final at = r.place;
+      return range.contains(at) &&
+          (!before ||
+              at.para < place.para ||
+              (at.para == place.para && at.line < place.line));
+    }).toList();
+    if (filtered.isNotEmpty &&
+        (filtered.length != rows.length ||
+            (rows.length < batchSize && range.end == null && !before))) {
+      exhausted[(other, before)] =
+          (before ? filtered.first : filtered.last).place.key;
+    }
+    // A bookmark near the end can leave less than a viewport to scroll.
+    // Load the preceding batch too, keeping the bookmark as the anchor.
+    if (reset &&
+        lines.isEmpty &&
+        !before &&
+        filtered.isNotEmpty &&
+        exhausted[(other, false)] == filtered.last.place.key &&
+        (place.para > range.start || place.line > 1)) {
+      final earlier = await readPane(place, other,
+          before: true, language: language, variants: variants);
+      if (ticket != revision) return [];
+      if (earlier.isNotEmpty) {
+        prependAnchor[other] = earlier.length + 1;
+        return [...earlier, ...filtered];
+      }
+    }
+    return filtered;
+  }
+
   Future<void> loadPair(List<Passage> rows, int ticket) async {
     final here = loc;
     final target = here.related;
+    if (here.layout == Layout.split && target.isEmpty) {
+      companionRange = documentRange;
+      if (here.companion != null &&
+          documentRange != null &&
+          !documentRange!.contains(here.companion!)) {
+        here.companion = null;
+        here.companionProgress = 0;
+      }
+    }
     if (target.isEmpty) {
       if (here.companion != null && here.layout == Layout.split) {
-        final result = await corpus.read(here.companion!,
-            language: here.companionLanguage, variants: s.variants);
+        final result = await readPane(here.companion!, true,
+            reset: true,
+            language: here.companionLanguage,
+            variants: s.variants);
         if (ticket == revision) partners = result;
       } else {
         partners = rows;
+        if (here.layout == Layout.split && prependAnchor[false] != null) {
+          prependAnchor[true] = prependAnchor[false]!;
+        }
       }
       return;
     }
@@ -34,8 +102,8 @@ extension _Reading on _WorkspaceState {
           (await corpus.links(here.place, target)).firstOrNull?.place ??
           await corpus.linkedHeading(here.place, target);
       if (ticket != revision || start == null) return;
-      final result = await corpus.read(start,
-          language: here.companionLanguage, variants: s.variants);
+      final result = await readPane(start, true,
+          reset: true, language: here.companionLanguage, variants: s.variants);
       if (ticket == revision) {
         partners = result;
         here.companion = start;
@@ -48,8 +116,8 @@ extension _Reading on _WorkspaceState {
     if (loc.related.isEmpty) {
       var index = partners.indexWhere((p) => p.place.key == line.place.key);
       if (index < 0) {
-        final result = await corpus.read(line.place,
-            language: loc.companionLanguage, variants: s.variants);
+        final result = await readPane(line.place, true,
+            reset: true, language: loc.companionLanguage, variants: s.variants);
         if (ticket != revision) return;
         partners = result;
         index = 0;
@@ -61,7 +129,8 @@ extension _Reading on _WorkspaceState {
     final matches = await corpus.links(line.place, loc.related);
     if (!mounted || ticket != revision) return;
     Future<void> jump(Place place) async {
-      final rows = await corpus.read(place, language: loc.companionLanguage);
+      final rows = await readPane(place, true,
+          reset: true, variants: s.variants, language: loc.companionLanguage);
       if (ticket != revision) return;
       loc.companion = place;
       partners = rows;
@@ -91,6 +160,31 @@ extension _Reading on _WorkspaceState {
             ]));
   }
 
+  bool get hasOpeningLink {
+    final range = documentRange;
+    if (range == null || range.previous == null || lines.isEmpty) return false;
+    final first = lines.first.place;
+    return (first.para == range.start && first.line <= 1) ||
+        exhausted[(false, true)] == first.key;
+  }
+
+  Widget desktopHeading() => LayoutBuilder(
+      builder: (_, box) => Padding(
+          padding: EdgeInsets.only(
+              left: readingInset(box.maxWidth) + 8,
+              top: 48,
+              bottom: 26,
+              right: 28),
+          child: Align(
+              alignment: Alignment.centerLeft,
+              child: InkWell(
+                  onTap: sections,
+                  child: Text(section!.label,
+                      key: sectionAnchor,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: p.style('reader/section-desktop', p.action))))));
+
   Widget reader() {
     if (error != null) {
       return Center(
@@ -98,26 +192,13 @@ extension _Reading on _WorkspaceState {
     }
     if (lines.isEmpty) return const Center(child: CircularProgressIndicator());
     final split = loc.layout == Layout.split;
+    final showHeading = !immersive &&
+        flowTitles.isEmpty &&
+        section != null &&
+        (openingDocument == null || split);
     return Column(children: [
-      if (wide && !immersive && !split && section != null)
-        LayoutBuilder(
-            builder: (_, box) => Padding(
-                padding: EdgeInsets.only(
-                    left: readingInset(box.maxWidth) + 8,
-                    top: 48,
-                    bottom: 26,
-                    right: 28),
-                child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: InkWell(
-                        onTap: sections,
-                        child: Text(section!.label,
-                            key: sectionAnchor,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style:
-                                p.style('reader/section-desktop', p.action))))))
-      else if (!immersive && section != null)
+      if (wide && !split && showHeading) desktopHeading(),
+      if ((!wide || split) && showHeading)
         TextButton(
             onPressed: sections,
             child: Text(section!.label,
@@ -125,7 +206,13 @@ extension _Reading on _WorkspaceState {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: p.style('reader/section-mobile', p.action))),
-      if (!wide && !immersive && !condensed && !split && !s.hint)
+      if (!wide &&
+          !immersive &&
+          !condensed &&
+          !split &&
+          !s.hint &&
+          flowTitles.isEmpty &&
+          openingDocument == null)
         const BodhiRule(),
       if (s.hint && !immersive && !wide)
         Material(
@@ -232,6 +319,10 @@ extension _Reading on _WorkspaceState {
     if (items.isEmpty || extending.contains(other)) return;
     final ticket = revision;
     final edge = before ? items.first.place : items.last.place;
+    final range = other ? companionRange : documentRange;
+    if (before && range != null && edge.para == range.start && edge.line <= 1) {
+      return;
+    }
     if (exhausted[(other, before)] == edge.key) return;
     extending.add(other);
     bool current() =>
@@ -239,8 +330,8 @@ extension _Reading on _WorkspaceState {
         revision == ticket &&
         identical(items, other ? partners : lines);
     try {
-      final more = await corpus.read(
-          before ? edge : Place(edge.book, edge.para, edge.line + 1),
+      final more = await readPane(
+          before ? edge : Place(edge.book, edge.para, edge.line + 1), other,
           before: before,
           language: other || loc.language.isEmpty
               ? loc.companionLanguage
@@ -249,6 +340,7 @@ extension _Reading on _WorkspaceState {
       if (!current()) return;
       if (more.isEmpty) {
         exhausted[(other, before)] = edge.key;
+        if (range != null) refresh();
         return;
       }
       if (!other &&
@@ -268,6 +360,7 @@ extension _Reading on _WorkspaceState {
         partners = updated;
       } else {
         lines = updated;
+        if (before) identifyOpening(section);
       }
       refresh();
     } catch (_) {
@@ -277,12 +370,170 @@ extension _Reading on _WorkspaceState {
     }
   }
 
+  void goDocument(Branch target) {
+    open(target.place!, language: loc.language, standalone: loc.standalone);
+  }
+
+  Color get ornamentGold => p.mode == TprMode.night
+      ? const Color(0xffdab16f)
+      : const Color(0xffb17d38);
+
+  Widget ornament(String path, double w, double h) => SvgPicture.string(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h"><path $path/></svg>',
+      width: w,
+      height: h,
+      excludeFromSemantics: true,
+      colorFilter: ColorFilter.mode(ornamentGold, BlendMode.srcIn));
+
+  Widget leafDivider(double inset) {
+    final rule = Expanded(
+        child: Divider(
+            height: 1,
+            thickness: 1,
+            color: Color(p.mode == TprMode.night ? 0xff544536 : 0xffddcfb6)));
+    return Padding(
+        padding: EdgeInsets.only(left: inset + 8, right: inset),
+        child: Row(key: const ValueKey('Bodhi divider'), children: [
+          rule,
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: ornament(
+                  'd="M8 19C7 11 0 10 0 4.6C0 .6 4 -.8 7.6 2.2L8 0L8.4 2.2C12 -.8 16 .6 16 4.6C16 10 9 11 8 19Z"',
+                  16,
+                  19)),
+          rule
+        ]));
+  }
+
+  Widget documentButton(Branch target, bool next, double edge) {
+    final direction = next ? 'Next' : 'Previous';
+    final shortcut =
+        _isMacOS ? '⌥${next ? '↓' : '↑'}' : 'Alt+${next ? '↓' : '↑'}';
+    final path =
+        next ? 'M1 8H26M19 1.5L26 8L19 14.5' : 'M27 8H2M9 1.5L2 8L9 14.5';
+    final arrow = ornament(
+        'd="$path" fill="none" stroke="black" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"',
+        28,
+        16);
+    final label = p
+        .style('reader/section-mobile', p.muted)
+        .copyWith(fontSize: 16, height: 1.4);
+    return Padding(
+        padding: EdgeInsets.symmetric(horizontal: edge, vertical: 9),
+        child: Align(
+            alignment: next ? Alignment.centerRight : Alignment.centerLeft,
+            child: Semantics(
+                button: true,
+                label: '$direction document',
+                hint: shortcut,
+                child: InkWell(
+                    key: ValueKey('$direction document'),
+                    onTap: () => goDocument(target),
+                    hoverColor: Colors.transparent,
+                    focusColor: p.selected,
+                    child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 46),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          if (!next) ...[arrow, const SizedBox(width: 12)],
+                          if (target.ref.isNotEmpty) ...[
+                            Text(displayCitation(target.ref), style: label),
+                            const SizedBox(width: 10)
+                          ],
+                          Flexible(
+                              child: Text(libraryLabel(target.label),
+                                  style: label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis)),
+                          if (next) ...[const SizedBox(width: 12), arrow]
+                        ]))))));
+  }
+
+  Widget illuminatedTitle(
+      Branch doc, double available, double inset, Passage? row) {
+    final compact = available < 620;
+    final translated = row?.translation.trim() ?? '';
+    final englishOnly = loc.language.isNotEmpty && translated.isNotEmpty;
+    final title = englishOnly ? translated : libraryLabel(doc.label);
+    final subtitle = loc.layout != Layout.interleaved
+        ? ''
+        : loc.related.isNotEmpty
+            ? paired[row?.place.key]?.map((r) => r.pali).join(' ') ?? ''
+            : loc.companionLanguage.isEmpty
+                ? (englishOnly ? libraryLabel(doc.label) : '')
+                : translated;
+    final roman = englishOnly || script == Script.roman;
+    final titleColor = switch (p.mode) {
+      TprMode.night => const Color(0xffebc484),
+      TprMode.highContrast => p.action,
+      _ => const Color(0xff99551e)
+    };
+    final size = (available * .056).clamp(34.0, 52.0);
+    final edge = compact ? 18.0 : 40.0;
+    return Column(children: [
+      if (doc.ref.isNotEmpty)
+        Text(displayCitation(doc.ref),
+            style: p
+                .style('ui/label', p.action)
+                .copyWith(fontSize: 13, letterSpacing: 2.1, height: 1.4)),
+      const SizedBox(height: 6),
+      Padding(
+          padding: EdgeInsets.symmetric(horizontal: edge),
+          child: Builder(
+              builder: (anchor) => InkWell(
+                  onTap: () => sections(target: doc, anchor: anchor),
+                  hoverColor: Colors.transparent,
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                              maxWidth: (available - edge * 2) *
+                                  size /
+                                  (compact ? 25 : 36)),
+                          child: Text(
+                              roman
+                                  ? title
+                                  : PaliScript.getScriptOf(
+                                      script: script, romanText: title),
+                              key: const ValueKey('Document title'),
+                              textAlign: TextAlign.center,
+                              style: p
+                                  .style('reader/section-desktop', titleColor)
+                                  .copyWith(
+                                      fontFamily: roman
+                                          ? null
+                                          : FontUtils.getfontName(
+                                              script: script),
+                                      fontSize: size,
+                                      height: 1.4))))))),
+      if (subtitle.isNotEmpty && subtitle != title)
+        Padding(
+            padding: EdgeInsets.symmetric(horizontal: edge),
+            child: Text(subtitle,
+                textAlign: TextAlign.center,
+                style: p
+                    .style('reader/desktop', p('text/translation'))
+                    .copyWith(fontSize: compact ? 18 : 23, height: 1.4))),
+      SizedBox(height: compact ? 22 : 26),
+      leafDivider(inset),
+      SizedBox(height: compact ? 30 : 42)
+    ]);
+  }
+
   Widget pane(bool other, double available) {
     if (!other) readingWidth = available;
     final items = other ? partners : lines;
     if (items.isEmpty) return const Center(child: Text('No linked text here.'));
     final inset = readingInset(available);
-    return NotificationListener<ScrollNotification>(
+    final interleaved = !other && loc.layout == Layout.interleaved;
+    final paragraphGap = wide && !interleaved ? 24.0 : 19.0;
+    final range = other ? null : documentRange;
+    final opening =
+        other || loc.layout == Layout.split ? null : openingDocument;
+    final edge = available < 620 ? 18.0 : 40.0;
+    final previous = !other && hasOpeningLink ? range?.previous : null;
+    final next =
+        exhausted[(false, false)] == items.last.place.key ? range?.next : null;
+    final content = NotificationListener<ScrollNotification>(
         onNotification: (e) {
           if (e.depth != 0 || e.metrics.axis != Axis.vertical) return false;
           final delta = e is ScrollUpdateNotification
@@ -322,22 +573,59 @@ extension _Reading on _WorkspaceState {
             },
             behavior: HitTestBehavior.translucent,
             child: ScrollablePositionedList.builder(
+                // Keep edge gestures available for loading earlier/later rows
+                // even when the current batch fits within the viewport.
+                physics: const ClampingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics()),
                 key: ValueKey('$revision-$other-${items.first.place.key}'),
                 scrollOffsetController: other ? secondaryPixels : primaryPixels,
                 itemScrollController: other ? secondary : scroll,
                 itemPositionsListener: other ? otherPositions : positions,
-                padding: EdgeInsets.fromLTRB(
-                    inset, 0, inset, player && !phone ? 108 : 12),
-                initialScrollIndex: prependAnchor[other] ?? 1,
-                itemCount: items.length + 1,
+                padding: EdgeInsets.only(
+                    bottom: (player && !phone ? 96.0 : 0.0) +
+                        (next == null ? 12.0 : 0.0)),
+                initialScrollIndex: prependAnchor[other] ??
+                    (previous == null && opening == null ? 1 : 0),
+                itemCount: items.length + (next == null ? 1 : 2),
                 itemBuilder: (context, i) {
-                  if (i == 0) return const SizedBox(height: 12);
+                  if (i == 0) {
+                    return Column(children: [
+                      if (previous != null)
+                        documentButton(previous, false, edge)
+                      else
+                        SizedBox(height: opening == null ? 12 : 48),
+                      if (opening != null)
+                        illuminatedTitle(
+                            opening, available, inset, promotedHeading)
+                    ]);
+                  }
+                  if (i > items.length) {
+                    return Column(children: [
+                      const SizedBox(height: 26),
+                      leafDivider(inset),
+                      documentButton(next!, true, edge)
+                    ]);
+                  }
                   final line = items[i - 1];
                   if (!other && i == 1 && line == promotedHeading) {
                     return const SizedBox.shrink();
                   }
-                  final interleaved =
-                      !other && loc.layout == Layout.interleaved;
+                  final anchorKey = i == (prependAnchor[other] ?? 1)
+                      ? (other ? firstCompanionRow : firstRow)
+                      : null;
+                  final doc = other ? null : flowTitles[line.place.key];
+                  Widget? header;
+                  if (doc != null) {
+                    final promote = line.heading &&
+                        libraryLabel(line.pali) == libraryLabel(doc.label);
+                    header = Padding(
+                        padding: const EdgeInsets.only(top: 48),
+                        child: illuminatedTitle(
+                            doc, available, inset, promote ? line : null));
+                    if (promote) {
+                      return KeyedSubtree(key: anchorKey, child: header);
+                    }
+                  }
                   final language = other ? loc.companionLanguage : loc.language;
                   final translated =
                       language.isNotEmpty && line.translation.isNotEmpty;
@@ -363,12 +651,10 @@ extension _Reading on _WorkspaceState {
                       (other
                           ? translated && activeVoice == language
                           : !translated || activeVoice == language);
-                  return Container(
-                      key: i == 1
-                          ? (other ? firstCompanionRow : firstRow)
-                          : null,
+                  final body = Container(
+                      key: header == null ? anchorKey : null,
                       margin: EdgeInsets.only(
-                          bottom: wide && !interleaved ? 24 : 19),
+                          left: inset, right: inset, bottom: paragraphGap),
                       padding: const EdgeInsets.only(left: 6),
                       decoration: BoxDecoration(
                           border: Border(
@@ -483,7 +769,13 @@ extension _Reading on _WorkspaceState {
                                                   p.style('dictionary/note'))),
                                       child: const Text('¹ Note')))
                           ]));
+                  return header == null
+                      ? body
+                      : Column(key: anchorKey, children: [header, body]);
                 })));
+    return ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
+        child: content);
   }
 }
 
@@ -496,7 +788,7 @@ class _Line extends StatefulWidget {
   final Iterable<Mark> marks;
   final (int, int)? speaking;
   final void Function(String, int)? onWord;
-  final void Function(String, String, Rect)? onHover;
+  final void Function(String, String, Rect, LayerLink, Offset)? onHover;
   final VoidCallback onLeave;
   final void Function(String, int) onSelection;
   const _Line(
@@ -517,6 +809,7 @@ class _Line extends StatefulWidget {
 
 class _LineState extends State<_Line> {
   final taps = <TapGestureRecognizer>[];
+  final hoverLink = LayerLink();
   // The render object knows the exact glyph bounds after shaping, script
   // conversion, line wrapping and text scaling.
   void enter(String raw, String display, int start, Offset pointer) {
@@ -541,7 +834,10 @@ class _LineState extends State<_Line> {
         .firstWhere((b) => b.toRect().contains(local),
             orElse: () => boxes.first)
         .toRect();
-    widget.onHover!(raw, display, box.shift(render.localToGlobal(Offset.zero)));
+    final origin =
+        (context.findRenderObject()! as RenderBox).localToGlobal(Offset.zero);
+    widget.onHover!(raw, display, box.shift(render.localToGlobal(Offset.zero)),
+        hoverLink, origin);
   }
 
   @override
@@ -658,11 +954,14 @@ class _LineState extends State<_Line> {
                   })
           ]);
     });
-    return _LineMarker(
+    final line = _LineMarker(
         inset: MediaQuery.sizeOf(context).width < 600 ? 7 : 17,
         selection: spokenRange,
         color: p.action,
         child: selectable);
+    return widget.onHover == null
+        ? line
+        : CompositedTransformTarget(link: hoverLink, child: line);
   }
 }
 
