@@ -31,6 +31,22 @@ class _Track {
     }
   }
 
+  Iterable<({String text, String language})> upcoming(
+      String place, List<String> languages, int part, _Ending ending) sync* {
+    final current = index[place];
+    if (current == null) return;
+    for (var i = current; i < rows.length; i++) {
+      if (i > current && ending == _Ending.section && loopStart(i) != null) {
+        break;
+      }
+      for (var j = i == current ? part + 1 : 0; j < languages.length; j++) {
+        final pali = languages[j] == TtsPlan.pali;
+        final text = rows[i].speechText(pali);
+        if (text.trim().isNotEmpty) yield (text: text, language: languages[j]);
+      }
+    }
+  }
+
   int? loopStart(int nextIndex) {
     if (nextIndex != rows.length && !starts.contains(nextIndex)) return null;
     return starts.where((start) => start < nextIndex).lastOrNull;
@@ -149,6 +165,41 @@ extension _Listening on _WorkspaceState {
     }
   }
 
+  KeyEventResult handlePlaybackKey(FocusNode node, KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    if (!player ||
+        event is! KeyDownEvent ||
+        keys.isAltPressed ||
+        keys.isControlPressed ||
+        keys.isMetaPressed ||
+        keys.isShiftPressed ||
+        paletteOpen ||
+        tabSearchOpen ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+    final focus = FocusManager.instance.primaryFocus?.context;
+    if (focus?.findAncestorWidgetOfExactType<EditableText>() != null ||
+        focus?.findAncestorWidgetOfExactType<Slider>() != null) {
+      return KeyEventResult.ignored;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.space:
+        if (playing) {
+          pause();
+        } else {
+          play();
+        }
+      case LogicalKeyboardKey.arrowLeft:
+        if (_position > 0) _seek(_position - 1);
+      case LogicalKeyboardKey.arrowRight:
+        if (_position + 1 < (track?.rows.length ?? 0)) _seek(_position + 1);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
   Future<void> _seek(int index, {double alignment = .25}) async {
     final target = track;
     if (target == null || target.rows.isEmpty) return;
@@ -169,8 +220,8 @@ extension _Listening on _WorkspaceState {
   String _label(double v) =>
       '${v.toStringAsFixed(2).replaceFirst(RegExp(r"0$"), "")}×';
   Widget _speedControls() {
-    var pali = s.speed.clamp(.5, 2.0);
-    var translation = Prefs.ttsSpeed.clamp(.5, 2.0);
+    var pali = s.speed.clamp(.5, 3.0);
+    var translation = Prefs.ttsSpeed.clamp(.5, 3.0);
     final language =
         _speechLanguage.isEmpty ? 'English' : languageName(_speechLanguage);
     void apply({double? primary, double? secondary}) {
@@ -216,8 +267,8 @@ extension _Listening on _WorkspaceState {
                               key: ValueKey('$name speed'),
                               padding: EdgeInsets.zero,
                               min: .5,
-                              max: 2,
-                              divisions: 30,
+                              max: 3,
+                              divisions: 50,
                               value: value,
                               semanticFormatterCallback: _label,
                               onChanged: (v) =>
@@ -230,24 +281,24 @@ extension _Listening on _WorkspaceState {
                         Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              for (final label in ['0.5×', '2×'])
+                              for (final label in ['0.5×', '3×'])
                                 Text(label,
                                     style: p
                                         .style('ui/label', p.muted)
                                         .copyWith(fontSize: 12))
                             ]),
-                        for (final i in [1, 2])
+                        for (final i in [1, 2, 3, 4])
                           Positioned(
-                              left: bounds.maxWidth * i / 3 - 24,
+                              left: bounds.maxWidth * i / 5 - 24,
                               width: 48,
-                              child: Text(i == 1 ? '1×' : '1.5×',
+                              child: Text(['1×', '1.5×', '2×', '2.5×'][i - 1],
                                   textAlign: TextAlign.center,
                                   style: p
                                       .style('ui/label',
                                           i == 1 ? p.action : p.muted)
                                       .copyWith(fontSize: 12))),
                         Positioned(
-                            left: bounds.maxWidth / 3 - .5,
+                            left: bounds.maxWidth / 5 - .5,
                             top: -10,
                             child:
                                 Container(width: 1, height: 6, color: p.action))

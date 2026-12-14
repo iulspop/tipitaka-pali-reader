@@ -416,6 +416,11 @@ extension _ReaderTools on _WorkspaceState {
   void voiceSettings() => _voiceMenu(_VoicePage.voices, anchored: false);
 
   List<String> get spokenLanguages {
+    if (playbackLanguage case final language?) return [language];
+    return preferredLanguages;
+  }
+
+  List<String> get preferredLanguages {
     final translation = loc.language.isNotEmpty
         ? loc.language
         : loc.related.isEmpty
@@ -429,7 +434,37 @@ extension _ReaderTools on _WorkspaceState {
         : [loc.language.isNotEmpty ? loc.language : TtsPlan.pali];
   }
 
+  Future<void> _warmVoices(
+      int id, Iterable<({String text, String language})> upcoming) async {
+    for (final sample in upcoming.take(2)) {
+      if (!mounted || id != speechId) return;
+      final lang = sample.language;
+      final pali = lang == TtsPlan.pali;
+      if (useEleven && (pali || lang == 'en')) continue;
+      final backend = localVoices[installedPack(lang)];
+      try {
+        if (backend != null &&
+            await backend.prepare(
+                sample.text, pali ? s.speed : Prefs.ttsSpeed)) {
+          continue;
+        }
+        if (!mounted || id != speechId) return;
+        final system = systemSpeech;
+        if (system != null) {
+          final map = SpeechMap(sample.text, pali: pali);
+          if (map.text.trim().isNotEmpty) {
+            await system.prepare(map.text, TtsPlan.voiceFor(lang));
+          }
+        }
+      } catch (_) {
+        // Retry in the foreground, where the direct speech fallback is available.
+      }
+    }
+  }
+
   Future<void> stopEngine() async {
+    systemSpeech?.stop();
+    eleven.stop();
     await Future.wait(localVoices.values.map((voice) => voice.stop()));
     try {
       await speech.stop();
@@ -453,9 +488,25 @@ extension _ReaderTools on _WorkspaceState {
     track = null;
     seekPreview = null;
     offset = end = speaking = spokenPart = 0;
+    playbackLanguage = null;
     activeVoice = null;
     lastNarrator = null;
     refresh();
+  }
+
+  void readFromWord(Passage row, String language, int start) {
+    final index = lines.indexWhere((r) => r.place.key == row.place.key);
+    if (index < 0) return;
+    // An explicit choice can override a muted language for this playback
+    // without changing the saved reading preferences.
+    final part = preferredLanguages.indexOf(language);
+    playbackLanguage = part < 0 ? language : null;
+    spokenPart = part < 0 ? 0 : part;
+    activeVoice = language;
+    speaking = index;
+    offset = end = start;
+    player = true;
+    play();
   }
 
   Future<void> play() async {
@@ -531,24 +582,66 @@ extension _ReaderTools on _WorkspaceState {
           final selected = installedPack(lang);
           final backend = localVoices[selected];
           final rate = pali ? s.speed : Prefs.ttsSpeed;
-          final local = backend != null &&
-              backend.installed &&
-              await backend.speak(text.substring(start), rate, (from, to) {
-                if (!mounted || id != speechId) return;
-                lastNarrator = selected?.model;
-                offset = start + from;
-                end = start + to;
-                refresh();
-              });
+          void highlight(int from, int to) {
+            if (!mounted || id != speechId) return;
+            offset = start + from;
+            end = start + to;
+            refresh();
+          }
+
+          final upcoming = track
+                  ?.upcoming(row.place.key, languages, spokenPart, ending)
+                  .take(2)
+                  .toList() ??
+              [];
+          bool local = false;
+          if (useEleven && (pali || lang == 'en')) {
+            final voice = narrator;
+            lastNarrator = 'ElevenLabs · ${voice.label}';
+            await eleven.speak(voice, text.substring(start),
+                upcoming: upcoming
+                    .where((item) =>
+                        item.language == TtsPlan.pali || item.language == 'en')
+                    .map((item) =>
+                        (text: item.text, pali: item.language == TtsPlan.pali)),
+                pali: pali,
+                chanting: reciting,
+                rate: rate,
+                highlight: highlight);
+            local = true;
+          } else if (backend != null && backend.installed) {
+            final current =
+                backend.speak(text.substring(start), rate, (from, to) {
+              if (!mounted || id != speechId) return;
+              lastNarrator = selected?.model;
+              highlight(from, to);
+            });
+            unawaited(Future<void>.microtask(() => _warmVoices(id, upcoming)));
+            local = await current;
+          }
           if (!mounted || id != speechId) return;
           if (!local) {
             lastNarrator = "System voice";
+            final system = systemSpeech;
+            if (system != null) {
+              final current = system.speak(
+                  map.text, TtsPlan.voiceFor(lang), rate, (begin, finish) {
+                final range = map.sourceRange(begin, finish);
+                if (range != null) highlight(range.$1, range.$2);
+              });
+              if (backend == null) unawaited(_warmVoices(id, upcoming));
+              local = await current;
+              if (!mounted || id != speechId) return;
+              previous = null;
+            }
+          }
+          if (!local) {
             if (previous != lang) {
               if (previous == null) await speech.awaitSpeakCompletion(true);
               final voice = TtsPlan.voiceFor(lang);
               final available = await speech.setLanguage(voice);
               if (available == 0) throw StateError('Missing voice');
-              await speech.setSpeechRate(.45 * rate);
+              await speech.setSpeechRate(math.min(1.0, .45 * rate));
               previous = lang;
             }
             if (!mounted || speechId != id) return;
@@ -632,6 +725,11 @@ extension _ReaderTools on _WorkspaceState {
         }
       }
       if (mounted && speechId == id) stop();
+    } on ElevenError catch (error) {
+      if (mounted && speechId == id) {
+        pause();
+        message(error.message);
+      }
     } catch (_) {
       if (mounted && speechId == id) {
         stop();

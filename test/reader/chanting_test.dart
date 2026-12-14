@@ -3,7 +3,7 @@ import 'package:tipitaka_pali/reader/corpus.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('All six guides have section links, page targets and stable cursors',
+  test('All nine guides have section links, page targets and stable cursors',
       () async {
     final corpus = Corpus(null);
     await corpus.loadChanting();
@@ -16,6 +16,9 @@ void main() {
       'IIT Chants',
       'SBS Chants',
       'A Chanting Guide (Dhammayut Order)',
+      'Nissarana Vanaya Evening Chanting',
+      'Nā-Uyana Evening Chanting',
+      'Bhāvanā Vandanā (Bhavana Society)',
     ]);
     for (final (i, volume) in volumes.indexed) {
       final id = volume.place!.book;
@@ -27,7 +30,8 @@ void main() {
       final byId = {for (final row in rows) row.place.para: row};
       expect(byId.length, rows.length);
       final chants = rows.where((r) => !r.chantMetadata && !r.englishProse);
-      expect(chants.length, [641, 827, 2926, 2205, 1615, 1567][i]);
+      expect(
+          chants.length, [634, 827, 2926, 2205, 1615, 1567, 140, 388, 530][i]);
       final englishWords = RegExp(
           r'(?:^|[^\p{L}])(the|and|of|three times|now let us|with|to|this|from|your|for|you)(?!\p{L})',
           unicode: true,
@@ -49,6 +53,13 @@ void main() {
         }
         final pali = row.speechText(true);
         expect(pali.trim(), isNotEmpty);
+        if (i >= 6) {
+          expect(
+              pali,
+              isNot(contains(
+                  RegExp(r'Junior:|Elder:|Laity:|Monk /|Svāmīni|\([23]×\)'))));
+          expect(row.speechText(false), isNot(contains('(bow three times)')));
+        }
         expect(pali.length, row.pali.length);
         expect(englishWords.hasMatch(pali), isFalse,
             reason: '$id ${row.place.para} $pali');
@@ -59,7 +70,9 @@ void main() {
         expect(row.heading, isTrue);
         expect(row.pali, branch.label);
       }
-      for (var page = 1; page <= [41, 75, 254, 77, 54, 95][i]; page++) {
+      for (var page = 1;
+          page <= [41, 75, 254, 77, 54, 95, 28, 29, 76][i];
+          page++) {
         final p = await corpus.fromPage(id, page);
         expect(byId.containsKey(p!.para), isTrue);
       }
@@ -73,6 +86,17 @@ void main() {
           .expand((v) => v)
           .toList();
       expect(hits, isNotEmpty, reason: id);
+    }
+    final daily =
+        await corpus.read(volumes.first.place!, count: 1000, language: 'en');
+    final blessings = daily.indexed.where((item) => item.$2.pali == 'Āsīvāda');
+    expect(blessings, hasLength(7));
+    for (final (i, title) in blessings) {
+      expect(title.translation, 'Blessing');
+      expect(title.speechText(true), isEmpty);
+      expect(title.speechText(false), isEmpty);
+      expect(daily[i + 1].speechText(true), startsWith('Etena saccavajjena'));
+      expect(daily[i + 1].speechText(false), startsWith('By this declaration'));
     }
     const guide = 'annya_chant_dhammayut';
     final body =

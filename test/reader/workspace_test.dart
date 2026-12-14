@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/gestures.dart'
+    show PointerScrollEvent, kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +19,13 @@ import 'package:tipitaka_pali/services/database/database_helper.dart';
 
 class TestVoice extends ReaderVoice {
   final attempts = <String>[];
+  final prepared = <String>[];
+  @override
+  Future<bool> prepare(String text, double speed) async {
+    prepared.add(text);
+    return true;
+  }
+
   @override
   Future<void> download() async {
     installed = true;
@@ -490,6 +498,12 @@ void main() {
     await Prefs.init();
   });
   setUp(() async {
+    // No native synthesizer in widget tests. Exercise the direct TTS fallback.
+    const system = MethodChannel('tpr/system_audio');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(system, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(system, null));
     await Prefs.instance.clear();
     // Existing navigation fixtures assert the original Pāḷi labels.
     await Prefs.instance.setBool('reader.library.translated', false);
@@ -500,6 +514,143 @@ void main() {
     await session.flush();
     session.dispose();
   });
+  testWidgets(
+      'ElevenLabs remembers the voice but leaves the key out of preferences',
+      (t) async {
+    t.view.physicalSize = const Size(1340, 960);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(corpus: Fixture(), voiceFactory: (_) => null)));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await t.ensureVisible(f);
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('More'));
+    await tap(find.text('Voice and speed'));
+    await tap(find.text('ElevenLabs'));
+    expect(find.text('Anirban'), findsOneWidget);
+    expect(find.text('Mali'), findsOneWidget);
+    await tap(find.text('Nuwan'));
+    expect(Prefs.instance.getString('reader.eleven.voice'), 'sinhalaMale');
+    await t.enterText(find.byType(TextField).last, 'mock-secret');
+    await tap(find.text('Use ElevenLabs'));
+    expect(find.text('Disconnect'), findsOneWidget);
+    expect(Prefs.instance.getKeys().map(Prefs.instance.get).join(),
+        isNot(contains('mock-secret')));
+    await tap(find.text('Sinhala · Female'));
+    expect(Prefs.instance.getString('reader.eleven.voice'), 'sinhalaFemale');
+    await tap(find.text('Customize Dilani'));
+    expect(find.text('Stock voice · Sarah'), findsOneWidget);
+    await tap(find.text('Create from a recording'));
+    expect(
+        t
+            .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Upload and create'))
+            .onPressed,
+        isNull);
+    await tap(find.text('Cancel'));
+    await tap(find.text('Disconnect'));
+    expect(find.text('Use ElevenLabs'), findsOneWidget);
+    await tap(find.text('Done'));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Right click reads from the clicked word in each language',
+      (t) async {
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    final session = Session(Prefs.instance);
+    session.current
+      ..layout = Layout.interleaved
+      ..companionLanguage = 'en';
+    await session.flush();
+    session.dispose();
+    Prefs.ttsLanguages = ['pali', 'en'];
+    final voices = {
+      for (final pack in VoicePack.values) pack: TestVoice()..installed = true
+    };
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(
+            corpus: ListeningFixture(), voiceFactory: (pack) => voices[pack])));
+    await t.pumpAndSettle();
+    Future<void> read(String word) async {
+      final editable = find
+          .byWidgetPredicate((w) =>
+              w is EditableText && w.controller.text.split(" ").contains(word))
+          .first;
+      final render = t.state<EditableTextState>(editable).renderEditable;
+      final start =
+          t.widget<EditableText>(editable).controller.text.indexOf(word);
+      final box = render
+          .getBoxesForSelection(TextSelection(
+              baseOffset: start, extentOffset: start + word.length))
+          .first;
+      await t.tapAt(render.localToGlobal(box.toRect().center),
+          buttons: kSecondaryMouseButton, kind: ui.PointerDeviceKind.mouse);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Read from here'));
+      await t.pumpAndSettle();
+    }
+
+    mockPlayback(t);
+    await read('pana,');
+    expect(voices.values.expand((v) => v.attempts).first, startsWith('pana,'));
+    for (final v in voices.values) {
+      v.attempts.clear();
+    }
+    await read('have');
+    expect(voices.values.expand((v) => v.attempts).toList(),
+        contains('have I heard.'));
+    await t.pumpWidget(const SizedBox.shrink());
+  },
+      variant: TargetPlatformVariant(
+          {TargetPlatform.macOS, TargetPlatform.windows}));
+
+  testWidgets(
+      'System playback prepares the translation and following Pāḷi before completion',
+      (t) async {
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    final session = Session(Prefs.instance);
+    session.current
+      ..layout = Layout.interleaved
+      ..companionLanguage = 'en';
+    await session.flush();
+    session.dispose();
+    Prefs.ttsLanguages = ['pali', 'en'];
+    final requests = <String>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('tpr/system_audio'), (call) async {
+      if (call.method == 'render') {
+        requests.add(call.arguments['language'] as String);
+      }
+      return null;
+    });
+    final english = TestVoice()..installed = true;
+    final (spoken, completions) = mockPlayback(t);
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(
+            corpus: ListeningFixture(),
+            voiceFactory: (pack) =>
+                pack == VoicePack.english ? english : null)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(spoken, hasLength(1));
+    expect(completions.single.isCompleted, isFalse);
+    expect(english.prepared, ['Thus have I heard.']);
+    expect(english.attempts, isEmpty);
+    expect(requests, ['kn-IN', 'kn-IN']);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, skip: !Platform.isMacOS);
+
   testWidgets(
       'Local Pāḷi is preferred and only unsupported sentences reach system TTS',
       (t) async {
@@ -591,6 +742,70 @@ void main() {
   });
 
   testWidgets(
+      'Space toggles playback and arrows seek without changing pause state',
+      (t) async {
+    final (spoken, _) = mockPlayback(t);
+    Prefs.ttsLanguages = ['pali'];
+    await t.pumpWidget(MaterialApp(
+        home:
+            Workspace(corpus: ListeningFixture(), voiceFactory: (_) => null)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await t.sendKeyEvent(key);
+      await t.pumpAndSettle();
+    }
+
+    final first = spoken.single;
+    await press(LogicalKeyboardKey.space);
+    expect(find.byTooltip('Play'), findsOneWidget);
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(spoken, hasLength(1));
+    await press(LogicalKeyboardKey.space);
+    expect(spoken.last, isNot(first));
+    expect(find.byTooltip('Pause'), findsOneWidget);
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(spoken.last, first);
+    await press(LogicalKeyboardKey.arrowLeft);
+    expect(spoken, hasLength(3));
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(spoken.last, spoken[1]);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Listening continues while unfocused and minimized', (t) async {
+    final (spoken, completions) = mockPlayback(t);
+    Prefs.ttsLanguages = ['pali'];
+    await t.pumpWidget(MaterialApp(
+        home:
+            Workspace(corpus: ListeningFixture(), voiceFactory: (_) => null)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(spoken, hasLength(1));
+    final lifecycle = t.binding.handleAppLifecycleStateChanged;
+    try {
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      await t.pump();
+      expect(completions.first.isCompleted, isFalse);
+      completions.first.complete(1);
+      await t.pump();
+      expect(spoken, hasLength(2));
+    } finally {
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+    }
+    await t.pumpAndSettle();
+    expect(completions.last.isCompleted, isFalse);
+    await t.tap(find.byTooltip('Pause'));
+    await t.pumpAndSettle();
+    expect(completions.last.isCompleted, isTrue);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
       'Desktop listening seeks while paused and separates speed from playback',
       (t) async {
     t.view.devicePixelRatio = 1;
@@ -632,30 +847,40 @@ void main() {
     final englishSpeed = find.byKey(const ValueKey('English speed'));
     await tap(find.text('1.0×'));
     await tap(englishSpeed);
-    expect(Prefs.ttsSpeed, 1.25);
+    expect(Prefs.ttsSpeed, 1.75);
     expect(spoken, hasLength(1));
     await tap(find.text('Reset both to 1×'));
     await tap(find.text('Done'));
     await tap(find.byTooltip('Pause'));
+    await tap(find.text('1.0×'));
+    for (final slider in [englishSpeed, paliSpeed]) {
+      expect(t.widget<Slider>(slider).max, 3);
+      await t.tapAt(t.getRect(slider).centerRight - const Offset(1, 0));
+      await t.pumpAndSettle();
+    }
+    expect(Prefs.ttsPaliSpeed, 3);
+    expect(Prefs.ttsSpeed, 3);
+    await tap(find.text('Reset both to 1×'));
+    await tap(find.text('Done'));
     await tap(find.byKey(const ValueKey('Seek waveform')));
     expect(find.byTooltip('Play'), findsOneWidget);
     await tap(find.text('1.0×'));
     expect(find.text('Repeat this sutta'), findsNothing);
     await capture(t, boundary, 'speed');
     await tap(paliSpeed);
-    expect(Prefs.ttsPaliSpeed, 1.25);
+    expect(Prefs.ttsPaliSpeed, 1.75);
     expect(Prefs.ttsSpeed, 1);
     await t.drag(englishSpeed, const Offset(80, 0));
     await t.pumpAndSettle();
     final englishRate = Prefs.ttsSpeed;
-    expect(englishRate, greaterThan(1.25));
-    expect(Prefs.ttsPaliSpeed, 1.25);
+    expect(englishRate, greaterThan(1.75));
+    expect(Prefs.ttsPaliSpeed, 1.75);
     await tap(find.text('Done'));
     await t.pump(const Duration(milliseconds: 500));
     final restored = Session(Prefs.instance);
-    expect(restored.speed, 1.25);
+    expect(restored.speed, 1.75);
     restored.dispose();
-    await tap(find.text('1.25×'));
+    await tap(find.text('1.75×'));
     expect(t.widget<Slider>(englishSpeed).value, englishRate);
     await tap(find.text('Reset both to 1×'));
     expect(Prefs.ttsPaliSpeed, 1);

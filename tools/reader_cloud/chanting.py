@@ -12,6 +12,7 @@ import re
 import sys
 from zipfile import ZipFile
 
+from chanting_packages import package_guides
 from dhammayut import guide as dhammayut_guide
 
 GUIDES = [
@@ -105,11 +106,13 @@ def align(books):
             elif spec is None:
                 aligned.append(None)
             else:
-                pali, translation = map(resolve, spec)
+                # Bilingual captions are silent notes, not new TOC or loop boundaries.
+                caption = isinstance(spec, dict) and 'caption' in spec
+                pali, translation = map(resolve, spec['caption'] if caption else spec)
                 pali = re.sub(r'\(three times\)', '(3×)', pali, flags=re.I)
                 if not pali.strip() or not translation.strip():
                     raise ValueError((book, i, 'Missing chant text'))
-                aligned.append([0, pali, translation])
+                aligned.append([-1 if caption else 0, pali, translation])
 
         # Keep every original page and saved position addressable after merging.
         for i, (_, _, english) in enumerate(rows, 1):
@@ -162,6 +165,7 @@ def build(folder, epub=None):
               sum(bool(r[2]) for r in guide.rows), 'pairs')
     books = align(books)
     books["annya_chant_dhammayut"] = dhammayut_guide(epub)
+    books.update(package_guides())
     raw = json.dumps(books, ensure_ascii=False, separators=(',', ':')).encode()
     Path('assets/chanting.json.gz').write_bytes(gzip.compress(raw, mtime=0))
 

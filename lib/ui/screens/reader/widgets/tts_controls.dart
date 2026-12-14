@@ -211,7 +211,7 @@ class TtsControls extends StatelessWidget {
       });
     }
 
-    /// A speed slider: 0.5 to 2 times the voice's normal pace.
+    /// A speed slider: 0.5 to 3 times the voice's normal pace.
     Widget speedSlider(
             String label, double value, ValueChanged<double> onChanged) =>
         Row(
@@ -221,8 +221,8 @@ class TtsControls extends StatelessWidget {
               child: Slider(
                 value: value,
                 min: 0.5,
-                max: 2.0,
-                divisions: 6,
+                max: 3.0,
+                divisions: 10,
                 label: '${value.toStringAsFixed(2)}×',
                 onChanged: onChanged,
               ),

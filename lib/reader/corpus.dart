@@ -250,7 +250,7 @@ class Passage {
     return text.replaceAllMapped(_rubrics, (m) => ' ' * (m.end - m.start));
   }
 
-  static final _rubrics = RegExp(r'\(3×\)|\(Women:[^)]*\)|\||\{\d+\}|\[\d+\]');
+  static final _rubrics = RegExp(r'\([23]×\)|\(Women:[^)]*\)|\||\{\d+\}|\[\d+\]');
 }
 
 class Entry {

@@ -45,8 +45,18 @@ a separate heading pack so switching titles does not fetch the volume text.
 
 ## Chanting guides
 
-The reader bundles six guides. Five are original TPR guides from
+The reader bundles nine guides. Five are original TPR guides from
 [bksubhuti/tpr_downloads at a63b5ba](https://github.com/bksubhuti/tpr_downloads/tree/a63b5ba/release_zips).
+
+The three additional guides come from the [TPR database packages](https://github.com/bksubhuti/tpr_downloads/releases/tag/packages).
+Use Python 3.11+ with SQLite deserialization support. To regenerate offline,
+set `TPR_CHANT_PACKAGES` to a directory containing `chant_nissarana.pkg.zip`,
+`chant_nauyana.pkg.zip` and `chant_bhavana.pkg.zip` and supply the EPUB below.
+The importer verifies each database before reading it. It supplies English
+for Nissarana’s opening homage and closing Sādhu, keeps Nā-Uyana’s Sinhala
+lines as silent notes, and restores the two columns on Bhāvanā’s final page,
+completing the truncated sixth wish from the repeated English formula.
+
 Run `python3 tools/reader_cloud/chanting.py` with that repository next to
 this one to regenerate `assets/chanting.json.gz`. The importer reads page
 markup without executing the extension SQL. It keeps the release book IDs
@@ -89,3 +99,33 @@ leader prompts and reuses the preceding English for a repeated invitation.
 The optional fourth row field contains pairs of UTF-16 offsets for syllable
 marks in Roman Pāḷi or emphasis in explanatory notes. The English meditation
 appendix uses an empty Pāḷi field. No recordings are included.
+
+## Optional ElevenLabs playback
+
+Open **More → Voice and speed → ElevenLabs** in the web or native reader.
+Stock demos load directly from ElevenLabs and its audio hosts. No key is
+needed for those demos. Use a personal key with text-to-speech and text-to-dialogue access
+and a credit limit. Never put a key in the application build or Worker.
+
+Enabling ElevenLabs sends the current spoken passage directly to ElevenLabs.
+Playback can send up to two upcoming speech segments ahead of the playhead.
+These requests can use credits even if you stop before hearing the audio.
+Connected previews play Pāḷi followed by English and use credits.
+One voice is shared across both languages for reading and chanting.
+Chanting books and Chanting mode use slower speech with higher stability.
+Pāḷi uses Eleven v4 with character timing and the selected preset's Bengali,
+Sinhala or Thai script and language code to approximate pronunciation.
+
+To use a custom voice, connect and choose Customize under the six voices.
+Paste a voice ID or use a permitted solo recording. The latter requires
+Instant Voice Cloning access and permission to create voices. Only the
+explicit upload action sends the recording. Complete any required verification
+in ElevenLabs. A clone remains in the ElevenLabs account after disconnect.
+The preset override lasts for this session. The generated delivery can
+differ from the original tune and timing.
+
+Only the preset choices persist locally. Disconnect, reload the web page or close the
+reader to clear the session key and in-memory replay cache. Native playback
+uses a temporary MP3 removed after playback. With offline reading enabled,
+TPR skips ElevenLabs. On a synthesis error, playback pauses so the listener
+can retry or disconnect and continue with the local or system voice.

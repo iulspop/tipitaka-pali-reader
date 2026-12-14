@@ -3,6 +3,7 @@ part of 'workspace.dart';
 enum _VoicePage {
   playback('Voice and playback', 364),
   voices('Voice and speed', 396),
+  eleven('ElevenLabs', 404),
   speed('Reading speed', 386),
   languages('Read aloud', 326),
   ending('Playback mode', 326),
@@ -39,6 +40,7 @@ extension _VoiceMenu on _WorkspaceState {
               void push(_VoicePage next) => change(() => stack.add(next));
               void back() {
                 if (page == _VoicePage.preview) stopPreview();
+                if (page == _VoicePage.eleven) eleven.stop();
                 change(stack.removeLast);
               }
 
@@ -120,6 +122,7 @@ extension _VoiceMenu on _WorkspaceState {
               ]);
             }));
     stopPreview();
+    if (stack.last == _VoicePage.eleven) eleven.stop();
   }
 
   Widget _voiceHeader(_VoicePage page, VoidCallback? back, VoidCallback done) {
@@ -183,6 +186,7 @@ extension _VoiceMenu on _WorkspaceState {
     ];
     void select(String label) {
       change(() {
+        playbackLanguage = null;
         Prefs.ttsLanguages = [
           if (label == 'Both' || label == 'Pāḷi') TtsPlan.pali,
           if (label != 'Pāḷi') lang
@@ -403,6 +407,8 @@ extension _VoiceMenu on _WorkspaceState {
     }
 
     switch (page) {
+      case _VoicePage.eleven:
+        return _ElevenMenu(reader: this);
       case _VoicePage.playback:
         return column([
           link(_VoicePage.languages, read),
@@ -418,10 +424,13 @@ extension _VoiceMenu on _WorkspaceState {
           rule(),
           const SizedBox(height: 5),
           link(_VoicePage.voices, '', height: 52),
-          Row(children: [
-            summary('Pāḷi', paliName, _VoicePage.pali),
-            summary('English', englishName, _VoicePage.english)
-          ])
+          if (localVoices.isNotEmpty && !useEleven)
+            Row(children: [
+              summary('Pāḷi', paliName, _VoicePage.pali),
+              summary('English', englishName, _VoicePage.english)
+            ])
+          else
+            link(_VoicePage.eleven, useEleven ? narrator.label : 'Explore')
         ]);
       case _VoicePage.languages:
         return options([
@@ -483,14 +492,28 @@ extension _VoiceMenu on _WorkspaceState {
                                     child: ui(name, color: p.ink)))))
                 ])),
           const SizedBox(height: 9),
-          voiceRow(true),
-          Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 52),
-              child: rule()),
-          voiceRow(false),
+          link(
+              _VoicePage.eleven,
+              offlineSpeech
+                  ? 'Offline'
+                  : useEleven
+                      ? 'In use'
+                      : 'Explore'),
           rule(),
-          link(_VoicePage.english, '',
-              height: 56, title: 'Compare English voices')
+          if (localVoices.isEmpty || useEleven) ...[
+            link(_VoicePage.speed, ''),
+            if (!useEleven) link(_VoicePage.fallback, fallback),
+            const SizedBox(height: 12)
+          ] else ...[
+            voiceRow(true),
+            Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 52),
+                child: rule()),
+            voiceRow(false),
+            rule(),
+            link(_VoicePage.english, '',
+                height: 56, title: 'Compare English voices')
+          ]
         ]);
       case _VoicePage.pali:
         return column([

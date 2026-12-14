@@ -687,7 +687,7 @@ extension _Reading on _WorkspaceState {
                                 !isChantingBook(line.place.book))
                               Text('Translation unavailable · Pāḷi',
                                   style: p.style('ui/label', p.muted)),
-                            if (line.chantNote)
+                            if (line.chantNote && line.translation.isEmpty)
                               Text.rich(
                                   TextSpan(children: [
                                     for (final (piece, bold) in _chantPieces(
@@ -772,10 +772,13 @@ extension _Reading on _WorkspaceState {
                                           }
                                           define(v);
                                         },
+                                  onRead: line.chantMetadata ||
+                                          (other && (loc.related.isNotEmpty || !lines.any((r) => r.place.key == line.place.key)))
+                                      ? null
+                                      : (start) => readFromWord(line, translated ? language : TtsPlan.pali, start),
                                   onHover: translated ? null : previewWord,
                                   onLeave: hidePreview,
-                                  onSelection: (value, start) => selection(line, value, start,
-                                      language: translated ? language : '')),
+                                  onSelection: (value, start) => selection(line, value, start, language: translated ? language : '')),
                             if (interleaved &&
                                 !line.englishProse &&
                                 (!isChantingBook(line.place.book) ||
@@ -808,17 +811,18 @@ extension _Reading on _WorkspaceState {
                                       onWord: loc.companionLanguage.isNotEmpty
                                           ? null
                                           : (v, _) => define(v),
-                                      onHover: loc.companionLanguage.isNotEmpty
+                                      onRead: loc.related.isNotEmpty ||
+                                              line.chantMetadata ||
+                                              (loc.companionLanguage
+                                                      .isNotEmpty &&
+                                                  line.translation.isEmpty)
                                           ? null
-                                          : previewWord,
+                                          : (start) =>
+                                              readFromWord(line, loc.companionLanguage.isEmpty ? TtsPlan.pali : loc.companionLanguage, start),
+                                      onHover: loc.companionLanguage.isNotEmpty ? null : previewWord,
                                       onLeave: hidePreview,
-                                      speaking:
-                                          active && activeVoice == loc.companionLanguage
-                                              ? (offset, end)
-                                              : null,
-                                      style: p.style('pair/translation', p('text/translation')).copyWith(
-                                          fontSize: s.textSize * 16 / 21,
-                                          height: s.lineSpacing))),
+                                      speaking: active && activeVoice == (loc.companionLanguage.isEmpty ? TtsPlan.pali : loc.companionLanguage) ? (offset, end) : null,
+                                      style: p.style('pair/translation', p('text/translation')).copyWith(fontSize: s.textSize * 16 / 21, height: s.lineSpacing))),
                             for (final m
                                 in marks.where((m) => m.note.isNotEmpty))
                               Align(
@@ -870,6 +874,7 @@ class _Line extends StatefulWidget {
   final (int, int)? speaking;
   final void Function(String, int)? onWord;
   final void Function(String, String, Rect, LayerLink, Offset)? onHover;
+  final ValueChanged<int>? onRead;
   final VoidCallback onLeave;
   final void Function(String, int) onSelection;
   const _Line(
@@ -883,6 +888,7 @@ class _Line extends StatefulWidget {
       required this.speaking,
       required this.onWord,
       required this.onHover,
+      required this.onRead,
       required this.onLeave,
       required this.onSelection});
   @override
@@ -892,10 +898,10 @@ class _Line extends StatefulWidget {
 class _LineState extends State<_Line> {
   final taps = <TapGestureRecognizer>[];
   final hoverLink = LayerLink();
+  Offset? secondaryPoint;
   // The render object knows the exact glyph bounds after shaping, script
   // conversion, line wrapping and text scaling.
-  void enter(String raw, String display, int start, Offset pointer) {
-    if (widget.onHover == null || !mounted) return;
+  RenderEditable? get editableRender {
     RenderEditable? editable;
     void visit(RenderObject child) {
       if (child is RenderEditable) {
@@ -906,7 +912,12 @@ class _LineState extends State<_Line> {
     }
 
     visit(context.findRenderObject()!);
-    final render = editable;
+    return editable;
+  }
+
+  void enter(String raw, String display, int start, Offset pointer) {
+    if (widget.onHover == null || !mounted) return;
+    final render = editableRender;
     if (render == null) return;
     final boxes = render.getBoxesForSelection(
         TextSelection(baseOffset: start, extentOffset: start + display.length));
@@ -1020,14 +1031,62 @@ class _LineState extends State<_Line> {
       cursor = match.end;
     }
     punctuation(text.length);
-    final selectable = SelectableText.rich(
-        TextSpan(style: widget.style, children: parts),
-        textAlign: widget.center ? TextAlign.center : TextAlign.start,
-        contextMenuBuilder: (c, state) {
-      final selection = state.textEditingValue.selection;
-      return AdaptiveTextSelectionToolbar.buttonItems(
-          anchors: state.contextMenuAnchors,
-          buttonItems: [
+    final selectable = Listener(
+        onPointerDown: (event) {
+          secondaryPoint =
+              event.buttons == kSecondaryMouseButton ? event.position : null;
+          if (secondaryPoint == null) return;
+          widget.onLeave();
+          // Windows and Linux otherwise show a collapsed caret on right click.
+          final render = editableRender;
+          if (render == null || defaultTargetPlatform == TargetPlatform.macOS) {
+            return;
+          }
+          final position = render.getPositionForPoint(event.position).offset;
+          final selection = render.selection;
+          if (selection != null &&
+              selection.start <= position &&
+              position < selection.end) {
+            return;
+          }
+          render.selectWordsInRange(
+              from: event.position, cause: SelectionChangedCause.tap);
+        },
+        child: SelectableText.rich(
+            TextSpan(style: widget.style, children: parts),
+            selectionColor:
+                Color.alphaBlend(p.action.withValues(alpha: .09), p.selected),
+            textAlign: widget.center ? TextAlign.center : TextAlign.start,
+            contextMenuBuilder: (c, state) {
+          final selection = state.textEditingValue.selection;
+          final point = secondaryPoint;
+          // A right click inside an existing selection can be several words
+          // away from its start. Hit test the actual glyphs, including wraps.
+          final render = state.renderEditable;
+          final local = point == null ? null : render.globalToLocal(point);
+          final position = point == null
+              ? selection.start
+              : render.getPositionForPoint(point).offset;
+          final hit = ranges
+              .where((r) =>
+                  position >= r.$1 &&
+                  position <= r.$2 &&
+                  (local == null
+                      ? !selection.isCollapsed && r.$1 < selection.end
+                      : render
+                          .getBoxesForSelection(TextSelection(
+                              baseOffset: r.$1, extentOffset: r.$2))
+                          .any((box) => box.toRect().contains(local))))
+              .firstOrNull;
+          final items = [
+            if (hit != null && widget.onRead != null)
+              ContextMenuButtonItem(
+                  label: 'Read from here',
+                  onPressed: () {
+                    state.hideToolbar();
+                    state.widget.focusNode.unfocus();
+                    widget.onRead!(hit.$3);
+                  }),
             ...state.contextMenuButtonItems,
             if (!selection.isCollapsed)
               ContextMenuButtonItem(
@@ -1048,8 +1107,13 @@ class _LineState extends State<_Line> {
                         selection.textInside(state.textEditingValue.text),
                         selection.start);
                   })
-          ]);
-    });
+          ];
+          if (point == null) {
+            return AdaptiveTextSelectionToolbar.buttonItems(
+                anchors: state.contextMenuAnchors, buttonItems: items);
+          }
+          return _PassageMenu(point, items, p);
+        }));
     final line = _LineMarker(
         inset: MediaQuery.sizeOf(context).width < 600 ? 7 : 17,
         selection: spokenRange,
@@ -1122,5 +1186,71 @@ class _MarkerBox extends RenderProxyBox {
     }
 
     visitChildren(find);
+  }
+}
+
+class _PassageMenu extends StatelessWidget {
+  const _PassageMenu(this.point, this.items, this.paper);
+  final Offset point;
+  final List<ContextMenuButtonItem> items;
+  final Paper paper;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = paper;
+    return Padding(
+        padding: const EdgeInsets.all(8),
+        child: CustomSingleChildLayout(
+            delegate: DesktopTextSelectionToolbarLayoutDelegate(
+                anchor: point - const Offset(8, 8)),
+            child: Material(
+              color: p.note,
+              surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.black38,
+              elevation: 8,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(13),
+                  side: BorderSide(color: p.rule)),
+              child: SizedBox(
+                  width: 212,
+                  child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(5),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        for (final item in items) ...[
+                          InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              hoverColor: p.selected,
+                              onTap: item.onPressed,
+                              child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 10),
+                                  child: Row(children: [
+                                    if (item.label == 'Read from here') ...[
+                                      Glyph('Play', color: p.action, size: 16),
+                                      const SizedBox(width: 9)
+                                    ],
+                                    Expanded(
+                                        child: Text(
+                                            AdaptiveTextSelectionToolbar
+                                                .getButtonLabel(context, item),
+                                            style: p
+                                                .style(
+                                                    'ui/label',
+                                                    item.label ==
+                                                            'Read from here'
+                                                        ? p.action
+                                                        : p.ink)
+                                                .copyWith(fontSize: 14)))
+                                  ]))),
+                          if (item.label == 'Read from here' &&
+                              items.length > 1)
+                            Divider(
+                                height: 9,
+                                indent: 10,
+                                endIndent: 10,
+                                color: p.rule),
+                        ]
+                      ]))),
+            )));
   }
 }

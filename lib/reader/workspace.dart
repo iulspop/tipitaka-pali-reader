@@ -1,4 +1,5 @@
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:file_picker/file_picker.dart' show FilePicker, FileType;
 import 'package:window_manager/window_manager.dart'
     show windowManager, TitleBarStyle;
 import 'package:flutter/rendering.dart'
@@ -32,6 +33,9 @@ import 'session.dart';
 import '../services/tts/tts_plan.dart';
 import 'speech_map.dart';
 import 'voice.dart';
+import 'eleven.dart';
+import 'eleven_native.dart' if (dart.library.js_interop) 'eleven_web.dart';
+import 'package:url_launcher/url_launcher.dart' show launchUrl;
 import 'native_voice.dart' if (dart.library.js_interop) 'no_voice.dart';
 import 'windows.dart';
 import 'tpr_design_tokens.dart';
@@ -48,6 +52,7 @@ part 'reading.dart';
 part 'tools.dart';
 part 'listening.dart';
 part 'voice_menu.dart';
+part 'eleven_menu.dart';
 part 'reader_menus.dart';
 part 'footnotes.dart';
 part 'desktop_entry.dart';
@@ -246,6 +251,32 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   final speech = FlutterTts();
+  late final systemSpeech = createSystemSpeech(speech);
+  late final eleven = createEleven();
+  bool get offlineSpeech =>
+      corpus is CloudCorpus && (corpus as CloudCorpus).store.offline;
+  bool get reciting => s.chant || isChantingBook(loc.place.book);
+  bool get useEleven => eleven.connected && !offlineSpeech;
+  Narrator get narrator {
+    // Prefer the previous six-preset selection, then match legacy stock IDs by name.
+    for (final key in [
+      Narrator.preference,
+      'reader.eleven.chant.pali',
+      'reader.eleven.read.pali',
+      'reader.eleven.read.en',
+      'reader.eleven.chant.en'
+    ]) {
+      final saved = Prefs.instance.getString(key);
+      if (saved == null) continue;
+      for (final voice in Narrator.values) {
+        if (voice.name == saved || voice.stockName.toLowerCase() == saved) {
+          return voice;
+        }
+      }
+    }
+    return Narrator.bengaliMale;
+  }
+
   late final Map<VoicePack, ReaderVoice> localVoices;
   String? lastNarrator;
   VoicePack? installedPack(String language) {
@@ -264,6 +295,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   bool pausedForLookup = false;
   int spokenPart = 0;
   String? activeVoice;
+  String? playbackLanguage;
+  bool restoreBrowserMenu = false;
   String get paliVoice =>
       Prefs.instance.getString(ttsPaliVoicePref) ?? (_isWindows ? 'hi' : 'kn');
   int speaking = 0, offset = 0, end = 0, speechId = 0;
@@ -274,6 +307,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb && BrowserContextMenu.enabled) {
+      restoreBrowserMenu = true;
+      unawaited(BrowserContextMenu.disableContextMenu());
+    }
     localVoices = {
       for (final pack in VoicePack.values)
         if (widget.voiceFactory(pack) case final voice?) pack: voice
@@ -326,13 +363,19 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       });
     } else if (state != AppLifecycleState.resumed) {
       s.flush();
-      if (playing) pause();
+      // Switching windows or minimizing the reader should leave audio running.
+      if (playing &&
+          (state == AppLifecycleState.paused ||
+              state == AppLifecycleState.detached)) {
+        pause();
+      }
     }
   }
 
   @override
   void dispose() {
     revision++;
+    if (restoreBrowserMenu) unawaited(BrowserContextMenu.enableContextMenu());
     treeFilter?.cancel();
     treeInput.dispose();
     hoverRequest++;
@@ -341,6 +384,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       speechId++;
       stopEngine();
     }
+    systemSpeech?.stop(clear: true);
+    eleven.dispose();
     for (final voice in localVoices.values) {
       voice.dispose();
     }
@@ -662,6 +707,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     },
                     child: Focus(
                         autofocus: true,
+                        onKeyEvent: player ? handlePlaybackKey : null,
                         child: PopScope(
                             canPop: !s.canBack && word == null && !immersive,
                             onPopInvokedWithResult: (didPop, _) {

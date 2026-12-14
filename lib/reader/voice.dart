@@ -14,6 +14,14 @@ abstract class ReaderVoice extends ChangeNotifier {
   Future<void> remove();
   Future<void> preview();
   Future<void> stop();
+  Future<bool> prepare(String text, double speed) async => true;
   Future<bool> speak(
       String text, double speed, void Function(int, int) highlight);
+}
+
+abstract interface class SystemSpeech {
+  Future<bool> prepare(String text, String locale);
+  Future<bool> speak(String text, String locale, double speed,
+      void Function(int, int) highlight);
+  void stop({bool clear = false});
 }
