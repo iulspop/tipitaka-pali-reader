@@ -503,6 +503,8 @@ extension _ReaderTools on _WorkspaceState {
   void stop() {
     pause();
     player = false;
+    track = null;
+    seekPreview = null;
     offset = end = speaking = spokenPart = 0;
     activeVoice = null;
     refresh();
@@ -527,8 +529,23 @@ extension _ReaderTools on _WorkspaceState {
     final id = ++speechId;
     refresh();
     try {
-      await speech.stop();
-      await speech.awaitSpeakCompletion(true);
+      await stopEngine();
+      if (!mounted || speechId != id) return;
+      if (!phone &&
+          (track == null ||
+              !track!.index.containsKey(lines[speaking].place.key))) {
+        final nextTrack = await _loadTrack(lines[speaking].place, id);
+        if (!mounted || speechId != id) return;
+        if (!nextTrack.index.containsKey(lines[speaking].place.key)) {
+          stop();
+          message('Could not locate this sentence in the current text.');
+          return;
+        }
+        track = nextTrack;
+        refresh();
+      }
+
+      bool heard = false;
       TtsPlan.paliVoiceKey = paliVoice;
       String? previous;
       while (mounted && speechId == id && speaking < lines.length) {
@@ -541,7 +558,23 @@ extension _ReaderTools on _WorkspaceState {
         final map = SpeechMap(text,
             start: offset < text.length ? offset : 0, pali: pali);
         if (map.text.trim().isNotEmpty) {
+          activeVoice = lang;
+          final first = map.sourceRange(0, map.text.length);
+          if (first != null) {
+            offset = first.$1;
+            end = first.$2;
+          }
+          refresh();
+          if (follow &&
+              scroll.isAttached &&
+              !positions.itemPositions.value.any((i) =>
+                  i.index == speaking + 1 &&
+                  i.itemLeadingEdge >= 0 &&
+                  i.itemTrailingEdge <= (phone ? 1 : .80))) {
+            scroll.jumpTo(index: speaking + 1, alignment: .25);
+          }
           if (previous != lang) {
+            if (previous == null) await speech.awaitSpeakCompletion(true);
             final voice = TtsPlan.voiceFor(lang);
             final available = await speech.setLanguage(voice);
             if (available == 0) throw StateError('Missing voice');
@@ -549,7 +582,6 @@ extension _ReaderTools on _WorkspaceState {
             previous = lang;
           }
           if (!mounted || speechId != id) return;
-          activeVoice = lang;
           speech.setProgressHandler((_, begin, finish, __) {
             if (!mounted || speechId != id) return;
             final range = map.sourceRange(begin, finish);
@@ -559,22 +591,38 @@ extension _ReaderTools on _WorkspaceState {
               refresh();
             }
           });
-          if (follow &&
-              scroll.isAttached &&
-              !positions.itemPositions.value.any((i) =>
-                  i.index == speaking + 1 &&
-                  i.itemLeadingEdge >= 0 &&
-                  i.itemTrailingEdge <= 1)) {
-            scroll.jumpTo(index: speaking + 1, alignment: .25);
-          }
           final result = await speech.speak(map.text);
-          if (!mounted || speechId != id) return;
+          if (!mounted || id != speechId) return;
           if (result != 1) throw StateError('Speech unavailable');
+          heard = true;
         }
         offset = end = 0;
         if (++spokenPart >= languages.length) {
-          speaking++;
           spokenPart = 0;
+          final current = track;
+          if (current != null && current.index.containsKey(row.place.key)) {
+            final nextIndex = current.index[row.place.key]! + 1;
+            if (nextIndex == current.rows.length) {
+              if (!heard || ending == _Ending.stop) break;
+              var target = current;
+              if (ending == _Ending.next) {
+                final next = current.next?.place;
+                if (next == null) break;
+                target = await _loadTrack(next, id);
+                if (!mounted || id != speechId) return;
+                if (target.rows.isEmpty) break;
+              }
+              heard = false;
+              await _moveTo(target, 0, id);
+              continue;
+            }
+            if (lines.elementAtOrNull(speaking + 1)?.place.key !=
+                current.rows[nextIndex].place.key) {
+              await _moveTo(current, nextIndex, id);
+              continue;
+            }
+          }
+          speaking++;
           if (speaking == lines.length && follow) {
             final edge = lines.last.place;
             final rows = await corpus.read(

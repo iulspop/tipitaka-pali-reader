@@ -326,7 +326,8 @@ extension _Reading on _WorkspaceState {
                 scrollOffsetController: other ? secondaryPixels : primaryPixels,
                 itemScrollController: other ? secondary : scroll,
                 itemPositionsListener: other ? otherPositions : positions,
-                padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
+                padding: EdgeInsets.fromLTRB(
+                    inset, 0, inset, player && !phone ? 108 : 12),
                 initialScrollIndex: prependAnchor[other] ?? 1,
                 itemCount: items.length + 1,
                 itemBuilder: (context, i) {
@@ -373,7 +374,7 @@ extension _Reading on _WorkspaceState {
                           border: Border(
                               left: BorderSide(
                                   width: 2,
-                                  color: active
+                                  color: active && phone
                                       ? p('mark/current')
                                       : Colors.transparent))),
                       child: Column(
@@ -390,7 +391,7 @@ extension _Reading on _WorkspaceState {
                                 text: text,
                                 script: translated ? Script.roman : script,
                                 style: style.copyWith(
-                                    color: active ? p.action : null,
+                                    color: active && playing ? p.action : null,
                                     fontFamily: translated ? 'TPR Serif' : font,
                                     fontSize: style.fontSize! * s.scale,
                                     height: style.height! * s.leading),
@@ -401,7 +402,6 @@ extension _Reading on _WorkspaceState {
                                 marks: marks.where((m) =>
                                     m.language == (translated ? language : "")),
                                 speaking: active &&
-                                        playing &&
                                         (translated
                                             ? activeVoice == language
                                             : activeVoice == TtsPlan.pali)
@@ -465,7 +465,7 @@ extension _Reading on _WorkspaceState {
                                           : previewWord,
                                       onLeave: hidePreview,
                                       speaking:
-                                          active && playing && activeVoice == loc.companionLanguage
+                                          active && activeVoice == loc.companionLanguage
                                               ? (offset, end)
                                               : null,
                                       style: p.style('pair/translation', p('text/translation')).copyWith(
@@ -558,6 +558,7 @@ class _LineState extends State<_Line> {
     final text = widget.text;
     final parts = <TextSpan>[];
     final ranges = <(int, int, int, int)>[];
+    TextSelection? spokenRange;
     int delta = 0;
     int cursor = 0, index = 0;
     // Pāḷi editions separate quotation marks with spaces. Tighten the
@@ -596,6 +597,10 @@ class _LineState extends State<_Line> {
       final spoken = widget.speaking != null &&
           match.start < widget.speaking!.$2 &&
           match.end > widget.speaking!.$1;
+      if (spoken) {
+        spokenRange = TextSelection(
+            baseOffset: ranges.last.$1, extentOffset: ranges.last.$2);
+      }
       final marked = widget.marks.any((m) =>
           m.kind != 'Bookmark' &&
           match.start < m.start + m.excerpt.length &&
@@ -616,13 +621,15 @@ class _LineState extends State<_Line> {
           style: TextStyle(
               color: selected || spoken ? p.action : null,
               decoration: spoken ? TextDecoration.underline : null,
-              decorationColor: p('mark/current'),
+              decorationColor:
+                  p.mode == TprMode.paper ? p.gold : p('mark/current'),
               decorationThickness: 2,
               backgroundColor: marked || selected ? p.selected : null)));
       cursor = match.end;
     }
     punctuation(text.length);
-    return SelectableText.rich(TextSpan(style: widget.style, children: parts),
+    final selectable = SelectableText.rich(
+        TextSpan(style: widget.style, children: parts),
         textAlign: widget.center ? TextAlign.center : TextAlign.start,
         contextMenuBuilder: (c, state) {
       final selection = state.textEditingValue.selection;
@@ -651,5 +658,74 @@ class _LineState extends State<_Line> {
                   })
           ]);
     });
+    return _LineMarker(
+        inset: MediaQuery.sizeOf(context).width < 600 ? 7 : 17,
+        selection: spokenRange,
+        color: p.action,
+        child: selectable);
+  }
+}
+
+// Use the shaped glyph bounds so wrapping, scaling and alternate scripts
+// move the marker to the actual spoken line.
+class _LineMarker extends SingleChildRenderObjectWidget {
+  final double inset;
+  final TextSelection? selection;
+  final Color color;
+  const _LineMarker(
+      {required this.inset,
+      required this.selection,
+      required this.color,
+      required super.child});
+  @override
+  _MarkerBox createRenderObject(BuildContext context) =>
+      _MarkerBox(selection, color, inset);
+  @override
+  void updateRenderObject(BuildContext context, _MarkerBox render) {
+    if (render.inset != inset ||
+        render.selection != selection ||
+        render.color != color) {
+      render.inset = inset;
+      render.selection = selection;
+      render.color = color;
+      render.markNeedsPaint();
+    }
+  }
+}
+
+class _MarkerBox extends RenderProxyBox {
+  TextSelection? selection;
+  Color color;
+  double inset;
+  _MarkerBox(this.selection, this.color, this.inset);
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    final range = selection;
+    if (range == null) return;
+    void find(RenderObject node) {
+      if (node is RenderEditable) {
+        final box = node.getBoxesForSelection(range).firstOrNull;
+        if (box != null) {
+          final center =
+              node.localToGlobal(box.toRect().center, ancestor: this);
+
+          if (inset > 7) {
+            context.canvas.drawLine(
+                offset + Offset(-inset, 4),
+                offset + Offset(-inset, size.height - 4),
+                Paint()
+                  ..color = color.withValues(alpha: .55)
+                  ..strokeWidth = 2);
+          }
+          context.canvas.drawCircle(
+              offset + Offset(-inset, center.dy), 3.5, Paint()..color = color);
+        }
+      } else {
+        node.visitChildren(find);
+      }
+    }
+
+    visitChildren(find);
   }
 }

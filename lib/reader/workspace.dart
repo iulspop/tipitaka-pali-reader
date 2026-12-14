@@ -1,7 +1,8 @@
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:window_manager/window_manager.dart'
     show windowManager, TitleBarStyle;
-import 'package:flutter/rendering.dart' show ScrollDirection, RenderEditable;
+import 'package:flutter/rendering.dart'
+    show ScrollDirection, RenderEditable, RenderProxyBox;
 import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'dart:io' show Platform;
@@ -39,6 +40,7 @@ part 'discovery.dart';
 part 'palette.dart';
 part 'reading.dart';
 part 'tools.dart';
+part 'listening.dart';
 part 'reader_menus.dart';
 part 'footnotes.dart';
 part 'desktop_entry.dart';
@@ -166,6 +168,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               listOfScripts.firstWhere((i) => i.script == Script.roman))
       .script;
   final speech = FlutterTts();
+  final speedAnchor = GlobalKey(), playbackAnchor = GlobalKey();
+  _Track? track;
+  double? seekPreview;
+  _Ending ending = _Ending.stop;
   bool playing = false, player = false, follow = true;
   bool pausedForLookup = false;
   int spokenPart = 0;
@@ -365,8 +371,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     secondary = ItemScrollController();
     positions = ItemPositionsListener.create();
     otherPositions = ItemPositionsListener.create();
-    positions.itemPositions.addListener(() => track(ticket, false));
-    otherPositions.itemPositions.addListener(() => track(ticket, true));
+    positions.itemPositions.addListener(() => trackReading(ticket, false));
+    otherPositions.itemPositions.addListener(() => trackReading(ticket, true));
     refresh();
     if (blankTab) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -463,7 +469,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
-  void track(int ticket, bool other) {
+  void trackReading(int ticket, bool other) {
     if (ticket != revision || !mounted) return;
     final items = other ? partners : lines;
     final visible = (other ? otherPositions : positions)
@@ -582,7 +588,21 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                                         corpus: corpus,
                                                         session: s,
                                                         onOpen: open)
-                                                    : reader()),
+                                                    : Stack(
+                                                        fit: StackFit.expand,
+                                                        children: [
+                                                            reader(),
+                                                            if (player &&
+                                                                !phone &&
+                                                                !immersive)
+                                                              Positioned(
+                                                                  bottom: 24,
+                                                                  left: 8,
+                                                                  right: 8,
+                                                                  child: Center(
+                                                                      child:
+                                                                          _desktopPlayer()))
+                                                          ])),
                                         if (wide && lookup != null)
                                           SizedBox(
                                               width: dictionaryWidth,
@@ -590,7 +610,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                       ])),
                                   if (!wide && lookup != null)
                                     definition(ctx, false),
-                                  if (player && !immersive) miniPlayer(),
+                                  if (phone && player && !immersive)
+                                    miniPlayer(),
                                   if (phone && !immersive && !condensed)
                                     footer(),
                                 ]))))))));

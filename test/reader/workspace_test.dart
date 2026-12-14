@@ -12,6 +12,45 @@ import 'package:tipitaka_pali/reader/workspace.dart';
 import 'package:tipitaka_pali/services/prefs.dart';
 import 'package:tipitaka_pali/services/database/database_helper.dart';
 
+class ListeningFixture extends Fixture {
+  final bool opening;
+  ListeningFixture({this.opening = false});
+  late final next = Branch('Next discourse',
+      ref: 'MN 11', level: 4, place: const Place('M-i', 315), parent: chapter);
+  @override
+  Future<List<Branch>> tree(String id) async => [
+        volume,
+        discourse,
+        section,
+        Branch('Next division',
+            level: 2, place: const Place('M-i', 314), parent: volume),
+        next
+      ];
+  @override
+  Future<Branch> at(Place p) async => p.para >= 315 ? next : section;
+  @override
+  Future<List<Passage>> read(Place p,
+      {String language = '',
+      bool variants = false,
+      int count = 100,
+      bool before = false}) async {
+    final rows = [
+      if (opening) const Passage(Place('M-i', 1), 'Namo tassa'),
+      if (opening) const Passage(Place('M-i', 2), 'Majjhimanikāyo'),
+      ...await super.read(p),
+      const Passage(Place('M-i', 314), 'Vaggo'),
+      const Passage(Place('M-i', 315), 'Evaṃ me sutaṃ')
+    ];
+    return rows
+        .where((r) =>
+            (r.place.para < p.para ||
+                r.place.para == p.para && r.place.line < p.line) ==
+            before)
+        .take(count)
+        .toList();
+  }
+}
+
 class MarginFixture extends Fixture {
   final bool compound;
   MarginFixture(this.compound);
@@ -275,6 +314,113 @@ void main() {
     await Prefs.instance.clear();
     Prefs.currentScriptLanguage = 'ro';
   });
+  testWidgets('Listen from the invocation before the first catalog heading',
+      (t) async {
+    final session = Session(Prefs.instance);
+    session.current.place = const Place('M-i', 1);
+    await session.flush();
+    session.dispose();
+    const channel = MethodChannel('flutter_tts');
+    final messenger = t.binding.defaultBinaryMessenger;
+    final spoken = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'speak') spoken.add(call.arguments as String);
+      return 1;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: ListeningFixture(opening: true))));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    // Two opening lines, then two sentences, stopping before the next division.
+    expect(spoken, hasLength(4));
+    expect(find.byType(SnackBar), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Desktop listening seeks while paused and separates speed from playback',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    const channel = MethodChannel('flutter_tts');
+    final messenger = t.binding.defaultBinaryMessenger;
+    final spoken = <String>[];
+    final completions = <Completer<int>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'speak') {
+        spoken.add(call.arguments as String);
+        completions.add(Completer<int>());
+        return completions.last.future;
+      }
+      if (call.method == 'stop' &&
+          completions.isNotEmpty &&
+          !completions.last.isCompleted) {
+        completions.last.complete(0);
+      }
+      return 1;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(home: Workspace(corpus: ListeningFixture()))));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('Listen'));
+    expect(spoken, hasLength(1));
+    expect(t.getSize(find.byKey(const ValueKey('Floating player'))),
+        const Size(582, 56));
+    if (const bool.fromEnvironment('TPR_CAPTURE')) {
+      await t.runAsync(() async {
+        final image = await (boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary)
+            .toImage();
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('/tmp/tpr-player.png')
+            .writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    await tap(find.byTooltip('Pause'));
+    await tap(find.byKey(const ValueKey('Seek waveform')));
+    expect(find.byTooltip('Play'), findsOneWidget);
+    await tap(find.text('1.0×'));
+    expect(find.text('Repeat this sutta'), findsNothing);
+    await tap(find.text('1.25×'));
+    expect(Prefs.ttsPaliSpeed, 1.25);
+    await tap(find.byTooltip('Voice and playback'));
+    await tap(find.text('Repeat this sutta'));
+    await tap(find.text('Done'));
+    expect(spoken, hasLength(1));
+    await tap(find.byTooltip('Play'));
+    expect(spoken.last, isNot(spoken.first));
+    completions.last.complete(1);
+    await t.pumpAndSettle();
+    expect(spoken, hasLength(3));
+    expect(spoken.last, spoken.first);
+    await tap(find.byTooltip('Voice and playback'));
+    await tap(find.text('Continue to next sutta'));
+    await tap(find.text('Done'));
+    await tap(find.byTooltip('Next sentence'));
+    await tap(find.byTooltip('Play'));
+    expect(spoken.last, spoken[1]);
+    completions.last.complete(1);
+    await t.pumpAndSettle();
+    expect(find.textContaining('Next discourse'), findsWidgets);
+    expect(spoken, hasLength(5));
+    await tap(find.text('Stop'));
+    expect(find.byKey(const ValueKey('Floating player')), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Scroll across reader batches without navigation buttons',
       (t) async {
     t.view.devicePixelRatio = 1;
@@ -439,7 +585,18 @@ void main() {
       }
     }
 
-    for (final title in ['Reading layout', 'Appearance', 'Bookmark', 'More']) {
+    const actions = [
+      'Reading layout',
+      'Appearance',
+      'Listen',
+      'Bookmark',
+      'More'
+    ];
+    final centers = actions.map((a) => t.getCenter(find.byTooltip(a))).toList();
+    for (var i = 1; i < centers.length; i++) {
+      expect(centers[i] - centers[i - 1], const Offset(57, 0));
+    }
+    for (final title in actions.where((a) => a != 'Listen')) {
       await tap(find.byTooltip(title));
       await inspect(title);
       if (title == 'More') {
@@ -1149,7 +1306,7 @@ void main() {
     expect(t.getRect(find.byKey(const ValueKey('Reader toolbar'))),
         const Rect.fromLTWH(0, 46, 1440, 62));
     final field = t.getRect(find.byKey(const ValueKey('Canonical address')));
-    expect(field, const Rect.fromLTWH(180, 57, 981, 40));
+    expect(field, const Rect.fromLTWH(180, 57, 924, 40));
     expect(find.text(Platform.isMacOS ? '⌘ L' : 'Ctrl L'), findsOneWidget);
     final address = find.text('MN 10  Satipaṭṭhānasutta').last;
     await t.tap(address);

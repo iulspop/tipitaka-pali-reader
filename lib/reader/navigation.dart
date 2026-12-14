@@ -123,6 +123,7 @@ extension _Navigation on _WorkspaceState {
     final scaler = MediaQuery.textScalerOf(context);
     final fieldHeight = math.max(40.0, scaler.scale(16) * 1.25 + 12);
     final roomy = wide && width >= 1240;
+    final actionGap = SizedBox(width: roomy ? 13 : 2);
     final disabled = paper ? const Color(0xffd6c9af) : p.muted;
     final canBack = s.canBack || word != null;
     Widget button(String label, VoidCallback? action, Widget icon,
@@ -278,7 +279,7 @@ extension _Navigation on _WorkspaceState {
               SizedBox(width: roomy ? 15 : 5),
               button('Reading layout', layoutMenu, panelIcon(true)),
             ],
-            SizedBox(width: roomy ? 6 : 2),
+            actionGap,
             button(
                 'Appearance',
                 appearance,
@@ -289,15 +290,31 @@ extension _Navigation on _WorkspaceState {
                             fontSize: 19,
                             height: 24 / 19,
                             fontWeight: FontWeight.w500)))),
+            actionGap,
+            button(
+                'Listen',
+                lines.isEmpty
+                    ? null
+                    : playing
+                        ? pause
+                        : play,
+                Container(
+                    width: 38,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                        color: player ? p.selected : null,
+                        borderRadius: BorderRadius.circular(8)),
+                    child: Glyph('Listen', color: player ? p.action : p.ink))),
             if (wide) ...[
-              SizedBox(width: roomy ? 18 : 4),
+              actionGap,
               button(
                   'Bookmark',
                   () => save('Bookmark'),
                   _ToolbarIcon('M5 3h14v18l-7-5-7 5Z',
                       color: p.ink, stroke: 1.6))
             ],
-            SizedBox(width: roomy ? 15 : 2),
+            actionGap,
             button('More', more, Glyph('More', color: p.muted, size: 18)),
             SizedBox(width: roomy ? 49 : 6)
           ]))
