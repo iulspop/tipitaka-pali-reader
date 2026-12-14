@@ -466,6 +466,7 @@ extension _ReaderTools on _WorkspaceState {
     systemSpeech?.stop();
     eleven.stop();
     await Future.wait(localVoices.values.map((voice) => voice.stop()));
+    if (kIsWeb) return;
     try {
       await speech.stop();
     } on MissingPluginException {
@@ -736,6 +737,11 @@ extension _ReaderTools on _WorkspaceState {
         }
       }
       if (mounted && speechId == id) stop();
+    } on SpeechFailure catch (error) {
+      if (mounted && speechId == id) {
+        pause();
+        message(error.message);
+      }
     } on ElevenError catch (error) {
       if (mounted && speechId == id) {
         pause();
@@ -744,7 +750,9 @@ extension _ReaderTools on _WorkspaceState {
     } catch (_) {
       if (mounted && speechId == id) {
         stop();
-        message('Speech unavailable. Check device voices.');
+        message(kIsWeb
+            ? 'Playback stopped. Try reopening this text.'
+            : 'Speech unavailable. Check device voices.');
       }
     }
   }

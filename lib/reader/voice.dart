@@ -19,6 +19,11 @@ abstract class ReaderVoice extends ChangeNotifier {
       String text, double speed, void Function(int, int) highlight);
 }
 
+class SpeechFailure implements Exception {
+  final String message;
+  const SpeechFailure(this.message);
+}
+
 abstract interface class SystemSpeech {
   Future<bool> prepare(String text, String locale);
   Future<bool> speak(String text, String locale, double speed,

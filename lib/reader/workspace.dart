@@ -36,7 +36,7 @@ import 'voice.dart';
 import 'eleven.dart';
 import 'eleven_native.dart' if (dart.library.js_interop) 'eleven_web.dart';
 import 'package:url_launcher/url_launcher.dart' show launchUrl;
-import 'native_voice.dart' if (dart.library.js_interop) 'no_voice.dart';
+import 'native_voice.dart' if (dart.library.js_interop) 'browser_voice.dart';
 import 'windows.dart';
 import 'tpr_design_tokens.dart';
 
