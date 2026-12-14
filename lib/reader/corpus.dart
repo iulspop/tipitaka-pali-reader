@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'package:archive/archive.dart' show GZipDecoder;
+import 'package:flutter/foundation.dart' show compute, Uint8List, debugPrint;
+import 'package:flutter/services.dart' show rootBundle;
 import 'dart:math' as math;
 import 'package:html/parser.dart' as html;
 import 'package:sqflite/sqflite.dart';
@@ -221,9 +224,10 @@ extension LibraryCompanions on Corpus {
 class Passage {
   final Place place;
   final String pali, translation;
+  final String matchLanguage;
   final bool heading;
   const Passage(this.place, this.pali,
-      {this.translation = '', this.heading = false});
+      {this.translation = '', this.heading = false, this.matchLanguage = ''});
 }
 
 class Entry {
@@ -243,6 +247,15 @@ String cleanText(String s, {bool variants = false}) {
   return s.replaceAll(RegExp(r'\s+'), ' ').trim();
 }
 
+Map<String, String> _decode(Uint8List bytes) => Map<String, String>.from(
+    jsonDecode(utf8.decode(GZipDecoder().decodeBytes(bytes))));
+
+Future<Map<String, String>> _englishHeadings() async {
+  final bytes = await rootBundle.load('assets/reader_titles_en.json.gz');
+  return compute(_decode,
+      bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
+}
+
 /// Keep ePitaka coordinates until crossing the legacy bookmark boundary.
 class Corpus {
   final Database? _db;
@@ -254,6 +267,44 @@ class Corpus {
   final records = <String, DbRow>{};
   final _trees = <String, Future<List<Branch>>>{};
   Corpus(this._db);
+
+  final translatedTitles = <String, Map<String, String>>{};
+  final _foldedTitles = <String, Map<String, String>>{};
+  final _loadingTitles = <String, Future<void>>{};
+  Future<Map<String, String>> readTitles(String lang) async {
+    if (lang == 'en') return _englishHeadings();
+    if (!installedReaderLanguages.contains(lang) ||
+        !RegExp(r'^[a-z0-9_]+$').hasMatch(lang)) {
+      return {};
+    }
+    final rows = await db.rawQuery('''SELECT h.book_id,h.para_id,t.translation
+      FROM epi.headings h JOIN lang_$lang.sentences t USING(book_id,para_id)
+      WHERE h.level<10 AND t.line_id=1 AND length(t.translation) BETWEEN 1 AND 220''');
+    return {
+      for (final r in rows)
+        Place.from(r).key: cleanText(r['translation'] as String)
+    };
+  }
+
+  Future<void> prepareTitles(String language) async {
+    await Future.wait(_titleLanguages(language)
+        .map((lang) => _loadingTitles.putIfAbsent(lang, () async {
+              try {
+                final names = await readTitles(lang);
+                translatedTitles[lang] = names;
+                _foldedTitles[lang] =
+                    names.map((key, text) => MapEntry(key, fold(text)));
+              } catch (error) {
+                // An unavailable offline pack must never block Pāḷi search.
+                debugPrint('Could not load $lang titles: $error');
+                _loadingTitles.remove(lang);
+              }
+            })));
+  }
+
+  Set<String> _titleLanguages(String language) =>
+      {'en', if (language.isNotEmpty) language};
+
   Future<void> load() async {
     populate(await db.rawQuery('SELECT * FROM epi.books ORDER BY id'),
         await db.rawQuery('''SELECT b.id,b.name,min(e.para_id) AS first_para
@@ -546,7 +597,12 @@ class Corpus {
   }
 
   Future<List<Passage>> titles(String query,
-      {int limit = 40, bool exact = false, String scope = ''}) async {
+      {int limit = 40,
+      bool exact = false,
+      String scope = '',
+      String language = '',
+      String? original}) async {
+    if (language.isNotEmpty) await prepareTitles(language);
     final q = query.trim().toLowerCase();
     final parts = q.split(':');
     if (parts.length == 3) {
@@ -575,6 +631,21 @@ class Corpus {
     final index = await (_headings ??= _indexTitles());
     final needle = exact ? q : fold(q);
     bool inScope(String id) => scope.isEmpty || scope == id;
+    final translatedNeedle = exact
+        ? (original ?? query).trim().toLowerCase()
+        : fold((original ?? query).trim());
+    final aliases = [
+      if (language.isNotEmpty)
+        for (final lang in _titleLanguages(language))
+          if ((exact ? translatedTitles : _foldedTitles)[lang]
+              case final names?)
+            names
+    ];
+    bool translated(Place place) => aliases.any((names) {
+          final text = names[place.key];
+          return text != null &&
+              (exact ? text.toLowerCase() : text).contains(translatedNeedle);
+        });
     final scoped = index.where((h) => inScope(h.hit.place.book));
     var match =
         ref.isEmpty ? null : scoped.where((h) => h.ref == ref).firstOrNull;
@@ -597,11 +668,14 @@ class Corpus {
       for (final b in books.values)
         if (inScope(b.place!.book) &&
             ((exact ? b.label.toLowerCase() : fold(b.label)).contains(needle) ||
-                b.place!.book.toLowerCase() == q))
+                b.place!.book.toLowerCase() == q ||
+                translated(b.place!)))
           Passage(b.place!, b.title, heading: true),
       ...scoped
           .where((h) =>
-              h.ref != ref && (exact ? h.title : h.folded).contains(needle))
+              (ref.isEmpty || h.ref != ref) &&
+              ((exact ? h.title : h.folded).contains(needle) ||
+                  translated(h.hit.place)))
           .take(limit)
           .map((h) => h.hit),
     ];

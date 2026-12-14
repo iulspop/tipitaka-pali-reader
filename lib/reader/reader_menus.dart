@@ -219,7 +219,9 @@ extension _ReaderMenus on _WorkspaceState {
       (c) => menuStack([
             menuRow(c, 'Reading', appearance,
                 value: _themeName(s.mode), dismiss: true),
-            menuRow(c, 'Script', () => scripts(settings),
+            menuRow(c, 'Main translation', translationMenu,
+                value: languageName(mainTranslation), dismiss: true),
+            menuRow(c, 'Pāḷi script', () => scripts(settings),
                 value: scriptName, dismiss: true),
             menuRow(
                 c,
@@ -235,12 +237,28 @@ extension _ReaderMenus on _WorkspaceState {
             menuRow(c, 'Voice and speed', voiceSettings, dismiss: true),
           ], gap: 8));
 
+  void translationMenu() => readerMenu(
+      'Main translation',
+      (c) => menuStack([
+            for (final lang in {'en', ...readerLanguages(corpus)})
+              menuRow(c, languageName(lang), () {
+                s.mainTranslation = lang;
+                refresh();
+                unawaited(loadTitles());
+                if (treeInput.text.isNotEmpty) filterLibrary(treeInput.text);
+                settings();
+              }, selected: mainTranslation == lang, dismiss: true),
+            if (corpus is! CloudCorpus)
+              menuRow(c, 'Translation downloads', downloads, dismiss: true),
+          ], gap: 8));
+
   void scripts(VoidCallback back) => readerMenu(
       'Script',
       (c) => menuStack([
             for (final info in listOfScripts)
               menuRow(c, info.nameInLocale, () {
                 Prefs.currentScriptLanguage = info.localeCode;
+                if (treeInput.text.isNotEmpty) filterLibrary(treeInput.text);
                 refresh();
                 back();
               }, selected: info.script == script, dismiss: true),
@@ -378,7 +396,11 @@ extension _ReaderMenus on _WorkspaceState {
 
 extension _LayoutMenu on _WorkspaceState {
   void layoutMenu({bool preferSplit = false}) {
-    final langs = readerLanguages(corpus);
+    final available = readerLanguages(corpus);
+    final langs = {
+      if (available.contains(mainTranslation)) mainTranslation,
+      ...available
+    }.toList();
     final related = corpus.related(loc.place.book);
     var primary = loc.language,
         second = loc.companionLanguage,

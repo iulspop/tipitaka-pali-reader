@@ -28,3 +28,15 @@ The server receives pack identifiers, which can reveal what was read.
 Download the search index and desired volumes or the entire library before
 enabling offline mode. Offline passage results cover downloaded text only.
 Clearing site data or browser storage eviction can remove these downloads.
+
+## Library languages
+
+The bundled English heading index supports title search even without a full
+English translation. Regenerate it from the ePitaka English translation pack
+with `python3 tools/reader_cloud/title_index.py /path/to/lang_en.db`.
+It uses only first lines at release heading coordinates and skips entries
+over 220 characters to avoid showing passage text as a title.
+
+For translated passage search, include the translation when exporting content.
+For example, use `python3 tools/reader_cloud/export.py --translation en=/path/to/lang_en.db --translation zh=/path/to/lang_zh.db`. Each language gets
+a separate heading pack so switching titles does not fetch the volume text.

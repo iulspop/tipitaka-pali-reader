@@ -96,6 +96,13 @@ def export(folder, output, langs):
     extra_rows = [dict(id=b, name=dpd.execute('SELECT name FROM books WHERE id=?', (b,)).fetchone()[0],
                        first_para=first) for b, first in extra.items()]
     headings = [dict(r) for r in epi.execute('SELECT * FROM headings WHERE level<10 ORDER BY book_id,para_id,level')]
+    manifest['titles'] = {}
+    keys = {(h['book_id'], h['para_id']) for h in headings}
+    for lang, db in langs.items():
+        names = {f'{book}:{para}:1': name for book, para, raw in db.execute(
+            'SELECT book_id,para_id,translation FROM sentences WHERE line_id=1')
+            if (book, para) in keys and 0 < len(name := text(raw)) <= 220}
+        manifest['titles'][lang] = write(output, 'titles', names)
     manifest['catalog'] = write(output, 'catalog', [books, extra_rows, headings])
     manifest['pages'] = write(output, 'pages', [list(r) for r in ext.execute(
         'SELECT tpr_book,tpr_page,book_id,para_id,line_id FROM page_break ORDER BY tpr_book,tpr_page')])

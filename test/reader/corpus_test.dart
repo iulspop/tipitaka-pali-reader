@@ -1,4 +1,6 @@
 import 'release_data.dart';
+import 'package:tipitaka_pali/reader/library_names.dart';
+import 'package:tipitaka_pali/utils/pali_script_converter.dart';
 import 'package:tipitaka_pali/reader/workspace.dart' show selectedSuttas;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tipitaka_pali/reader/session.dart';
@@ -7,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('Release database supports the library, search, links and DPD',
       () async {
     final release = ReleaseData();
@@ -14,6 +17,25 @@ void main() {
     try {
       final c = Corpus(db);
       await c.load();
+      final pali = LibraryNames(c, 'en', Script.sinhala, false);
+      final english = LibraryNames(c, 'en', Script.sinhala, true);
+      final mn10 = (await c.tree('M-i')).firstWhere((n) => n.ref == 'MN 10');
+      for (final mode in [pali, english]) {
+        for (final query in [
+          'mn10',
+          'mahasatipatthana',
+          'Establishing of Mindfulness',
+          pali.branch(mn10)
+        ]) {
+          expect(
+              (await mode.titles(query, scope: 'M-i')).map((r) => r.place.key),
+              contains(mn10.place!.key),
+              reason: query);
+        }
+      }
+      expect(english.title(mn10),
+          'MN 10  The Great Discourse on the Establishing of Mindfulness');
+      expect(pali.title(mn10), startsWith('MN 10  ම'));
       for (final (book, ref, title, _) in selectedSuttas) {
         final text = (await c.tree(book)).firstWhere((b) => b.ref == ref);
         expect(text.label, title, reason: ref);

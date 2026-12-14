@@ -10,7 +10,7 @@ extension _LibraryBranch on Branch {
                   .contains(parent?.label)));
 }
 
-enum _LibraryAction { simplify, commentaries, reveal, collapse }
+enum _LibraryAction { translated, simplify, commentaries, reveal, collapse }
 
 extension _Library on _WorkspaceState {
   static const _simpleKey = 'reader.library.simplify';
@@ -78,7 +78,7 @@ extension _Library on _WorkspaceState {
             .fold<int?>(null, (a, b) => a == null ? b : math.min(a, b)) ??
         0;
     treeFilter = Timer(const Duration(milliseconds: 180), () async {
-      final hits = await corpus.titles(text, limit: 60);
+      final hits = await names.titles(text, limit: 60);
       final paths = <Branch>{};
       // A matching volume or division can itself be hidden by Simplify
       // tree. Keep its documents in the result, stopping before their TOC.
@@ -90,6 +90,21 @@ extension _Library on _WorkspaceState {
       }
 
       final ancestors = <Branch>{};
+      void matchCollections(Branch node) {
+        if (node.place != null) return;
+        if (node != corpus.root && names.matchesGroup(node, text)) {
+          ancestors.addAll(node.path.skip(1));
+          include(node);
+          return;
+        }
+        for (final child in node.children) {
+          matchCollections(child);
+        }
+      }
+
+      if (text.trim().length >= 3 || RegExp(r'[一-鿿]').hasMatch(text)) {
+        matchCollections(corpus.root);
+      }
       for (final hit in hits) {
         if (!mounted || filterRequest != id) return;
         final entry = (await corpus.at(hit.place)).libraryEntry;
@@ -453,6 +468,8 @@ extension _Library on _WorkspaceState {
             case _LibraryAction.collapse:
               resetTree(collapse: true);
               return;
+            case _LibraryAction.translated:
+              s.translatedTree = !s.translatedTree;
             case _LibraryAction.simplify:
               s.prefs.setBool(_simpleKey, !simplify);
               savedTreeIndex = null;
@@ -462,6 +479,10 @@ extension _Library on _WorkspaceState {
           refresh();
         },
         itemBuilder: (_) => [
+              setting(
+                  _LibraryAction.translated,
+                  'Titles in ${languageName(mainTranslation)}',
+                  s.translatedTree),
               setting(_LibraryAction.simplify, 'Simplify tree', simplify),
               setting(_LibraryAction.commentaries, 'Show commentaries',
                   showCommentaries),
@@ -566,7 +587,7 @@ extension _Library on _WorkspaceState {
                                 ? math.min(16.0 * depth, 80.0)
                                 : math.min(15.0 * depth, 85.0);
                             final gutter = wide ? 34.0 : 44.0;
-                            final label = libraryLabel(n.label);
+                            final label = libraryLabel(names.branch(n));
                             final textColor = current ? p.action : p.ink;
                             final style = wide
                                 ? p.style('library/branch', textColor).copyWith(
@@ -619,8 +640,8 @@ extension _Library on _WorkspaceState {
                                                   icon: Semantics(
                                                       expanded: expanded,
                                                       label: expanded
-                                                          ? 'Collapse ${n.title}'
-                                                          : 'Expand ${n.title}',
+                                                          ? 'Collapse ${names.title(n)}'
+                                                          : 'Expand ${names.title(n)}',
                                                       child: simplify &&
                                                               loadingNikayas
                                                                   .containsKey(
@@ -696,7 +717,7 @@ extension _Library on _WorkspaceState {
                                                       contentPadding:
                                                           const EdgeInsets.symmetric(
                                                               horizontal: 11),
-                                                      title: Text(corpus.records[ref]!['category'] as String,
+                                                      title: Text(names.label(corpus.records[ref]!['category'] as String),
                                                           maxLines: 1,
                                                           softWrap: false,
                                                           overflow: TextOverflow
@@ -745,11 +766,13 @@ extension _Library on _WorkspaceState {
 }
 
 class Discovery extends StatefulWidget {
+  final LibraryNames names;
   final Corpus corpus;
   final Session session;
   final void Function(Place, {String? language}) onOpen;
   const Discovery(
-      {required this.corpus,
+      {required this.names,
+      required this.corpus,
       required this.session,
       required this.onOpen,
       super.key});
@@ -841,7 +864,7 @@ class _DiscoveryState extends State<Discovery> {
     if (!busy) return;
     timer = Timer(const Duration(milliseconds: 160), () async {
       try {
-        final list = await widget.corpus
+        final list = await widget.names
             .titles(loc.query, exact: loc.exact, scope: loc.scope);
         if (!mounted || generation != id) return;
         hits.addAll(
@@ -852,10 +875,11 @@ class _DiscoveryState extends State<Discovery> {
           return;
         }
         if (!loc.titlesOnly) {
-          stream = StreamIterator(widget.corpus.passages(loc.query,
+          stream = StreamIterator(widget.names.passages(
+              loc.query, readerLanguages(widget.corpus),
               book: loc.scope.isEmpty ? null : loc.scope,
               exact: loc.exact,
-              language: loc.searchLanguage));
+              only: loc.searchLanguage));
           setState(() {});
           await more(id);
           while (mounted &&
@@ -908,7 +932,7 @@ class _DiscoveryState extends State<Discovery> {
   void preview(Passage h, int start) {
     final p = context.paper;
     final future =
-        widget.corpus.read(h.place, count: 5, language: loc.searchLanguage);
+        widget.corpus.read(h.place, count: 5, language: h.matchLanguage);
     showModalBottomSheet(
         context: context,
         showDragHandle: true,
@@ -959,8 +983,8 @@ class _DiscoveryState extends State<Discovery> {
                           widget.session.open(
                               Location(h.place, h.place.book)
                                 ..standalone = widget.session
-                                    .needsStandalone(loc.searchLanguage)
-                                ..language = loc.searchLanguage,
+                                    .needsStandalone(h.matchLanguage)
+                                ..language = h.matchLanguage,
                               newTab: true);
                         },
                         child: const Text('Open in new tab'))
@@ -972,7 +996,7 @@ class _DiscoveryState extends State<Discovery> {
     loc.hitOffset = start;
     loc.resultCount = hits.length;
     loc.match = h.place.key;
-    widget.onOpen(h.place, language: h.heading ? null : loc.searchLanguage);
+    widget.onOpen(h.place, language: h.heading ? null : h.matchLanguage);
   }
 
   @override
@@ -1094,8 +1118,14 @@ class _DiscoveryState extends State<Discovery> {
 
                                 final style = p.style(
                                     h.heading ? 'ui/address' : 'pair/pali');
-                                Widget excerpt = Text(h.pali, style: style);
-                                if (start >= 0 &&
+                                Widget excerpt = Text(
+                                    h.heading
+                                        ? widget.names
+                                            .displayHit(h.pali, h.place)
+                                        : h.pali,
+                                    style: style);
+                                if (!h.heading &&
+                                    start >= 0 &&
                                     start + q.length <= h.pali.length) {
                                   final left = h.pali.substring(0, start),
                                       right =

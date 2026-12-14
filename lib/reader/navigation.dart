@@ -86,7 +86,7 @@ extension _Navigation on _WorkspaceState {
                     const Center(child: Icon(Icons.drag_handle)),
                     for (final n
                         in full ? all : all.skip(start.toInt()).take(4))
-                      option(c, n.title, () => open(n.place!),
+                      option(c, names.title(n), () => open(n.place!),
                           icon: n == current ? 'Check' : null),
                     if (!full && all.length > 4)
                       TextButton(
@@ -117,8 +117,10 @@ extension _Navigation on _WorkspaceState {
     final title = loc.searching
         ? 'Search or enter address'
         : linkedFrom != null
-            ? "${corpus.records[loc.place.book]?['category']} · ${loc.title}"
-            : path.lastOrNull?.title ?? loc.title;
+            ? "${names.label(corpus.records[loc.place.book]!['category'] as String)} · ${names.title(path.last)}"
+            : path.isEmpty
+                ? loc.title
+                : names.title(path.last);
     final paper = p.mode == TprMode.paper;
     final scaler = MediaQuery.textScalerOf(context);
     final fieldHeight = math.max(40.0, scaler.scale(16) * 1.25 + 12);
@@ -227,6 +229,7 @@ extension _Navigation on _WorkspaceState {
                                                   .take(path.length - 1)) ...[
                                                 _AddressLevel(
                                                     key: ObjectKey(b),
+                                                    names: names,
                                                     simplifiedRows: simpleTree
                                                         ? simplifiedRows
                                                         : null,
@@ -362,8 +365,12 @@ extension _Navigation on _WorkspaceState {
                             child: Text(
                                 loc.searching
                                     ? 'Search'
-                                    : loc.title.replaceFirst(
-                                        RegExp(r'^[A-Z]+ \d+  '), ''),
+                                    : (section == null
+                                            ? loc.title
+                                            : names
+                                                .title(section!.libraryEntry))
+                                        .replaceFirst(
+                                            RegExp(r'^[A-Z]+ \d+  '), ''),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: p.style('ui/address', p.inverse))))),
@@ -790,6 +797,7 @@ extension _Navigation on _WorkspaceState {
 
 /// Browse a temporary path without changing the library or the reading tab.
 class _AddressLevel extends StatefulWidget {
+  final LibraryNames names;
   final Future<List<Branch>> Function(Branch)? simplifiedRows;
   final Branch segment;
   final List<Branch> path;
@@ -797,6 +805,7 @@ class _AddressLevel extends StatefulWidget {
   final ValueChanged<Place> onOpen;
   const _AddressLevel(
       {super.key,
+      required this.names,
       required this.simplifiedRows,
       required this.segment,
       required this.path,
@@ -831,12 +840,13 @@ class _AddressLevelState extends State<_AddressLevel> {
     return index > 0 ? widget.path[index - 1] : widget.corpus.root;
   }
 
-  String label(Branch n) => n.title.replaceFirst(RegExp(r'^\d+\.\s*'), '');
+  String label(Branch n) =>
+      widget.names.title(n).replaceFirst(RegExp(r'^\d+\.\s*'), '');
   String get heading {
     if (trail.isEmpty && widget.segment.label.endsWith(' Nikāya')) {
-      return 'Nikāya';
+      return widget.names.label('Nikāya');
     }
-    if (parent == widget.corpus.root) return 'Piṭaka';
+    if (parent == widget.corpus.root) return widget.names.label('Piṭaka');
     return label(parent);
   }
 

@@ -22,6 +22,7 @@ extension _QuickAddress on _WorkspaceState {
             anchor: addressAnchor,
             corpus: corpus,
             simplify: simpleTree,
+            names: names,
             recent: recent,
             source: initial,
             query: initial.searching ? initial.query : ''));
@@ -38,11 +39,13 @@ class _QuickPalette extends StatefulWidget {
       {required this.onTarget,
       required this.anchor,
       required this.corpus,
+      required this.names,
       required this.simplify,
       required this.recent,
       required this.source,
       required this.query});
   final ValueChanged<_TabTarget> onTarget;
+  final LibraryNames names;
   final bool simplify;
   final GlobalKey anchor;
   final Corpus corpus;
@@ -62,11 +65,29 @@ class _QuickPaletteState extends State<_QuickPalette> {
   int generation = 0, selected = -1;
   bool pending = false, failed = false, submit = false;
   List<Location> rows = [];
+  final recentTitles = <Location, Place>{};
+  Future<void> resolveRecent(Location item) async {
+    try {
+      final node = await widget.corpus.at(item.place);
+      final doc = node.libraryEntry;
+      if (mounted && doc.place != null) {
+        setState(() => recentTitles[item] = doc.place!);
+      }
+    } catch (_) {
+      // A recent volume might not be cached on this device.
+    }
+  }
+
   final excerpts = <Location, String>{};
   String get query => input.text.trim();
   @override
   void initState() {
     super.initState();
+    if (widget.names.translated) {
+      for (final item in widget.recent) {
+        unawaited(resolveRecent(item));
+      }
+    }
     focus.onKeyEvent = (_, event) {
       if (event is KeyUpEvent) return KeyEventResult.ignored;
       switch (event.logicalKey) {
@@ -119,7 +140,7 @@ class _QuickPaletteState extends State<_QuickPalette> {
     if (q.isEmpty) return;
     timer = Timer(const Duration(milliseconds: 140), () async {
       try {
-        final titles = await widget.corpus.titles(q, limit: 5);
+        final titles = await widget.names.titles(q, limit: 5);
         if (!mounted || id != generation) return;
         for (final h in titles.take(5)) {
           rows.add(Location(h.place, h.pali));
@@ -129,13 +150,34 @@ class _QuickPaletteState extends State<_QuickPalette> {
           return;
         }
         setState(() {});
-        final stream = StreamIterator(widget.corpus.passages(q));
+        final stream = StreamIterator(widget.names
+            .passages(q, readerLanguages(widget.corpus), preview: true));
         batches = stream;
-        if (await stream.moveNext() && mounted && generation == id) {
-          for (final hit in stream.current.take(3)) {
-            final item = Location(hit.place, hit.place.key);
+        // Let each available language contribute a preview, even when
+        // another index returns its first batch earlier.
+        final previews = <List<Passage>>[];
+        while (await stream.moveNext() && mounted && generation == id) {
+          previews.add(stream.current);
+          final hits = [
+            for (int i = 0; i < 3; i++)
+              for (final batch in previews)
+                if (batch.length > i) batch[i]
+          ];
+          rows.removeWhere(excerpts.containsKey);
+          excerpts.clear();
+          for (final hit in hits.take(3)) {
+            final item = Location(hit.place, hit.place.key)
+              ..language = hit.matchLanguage
+              ..standalone = hit.matchLanguage.isNotEmpty &&
+                  widget.source.companionLanguage != hit.matchLanguage &&
+                  widget.source.language != hit.matchLanguage;
             rows.add(item);
             excerpts[item] = hit.pali;
+          }
+          setState(() {});
+          if (submit && rows.isNotEmpty) {
+            accept();
+            return;
           }
         }
         unawaited(stream.cancel());
@@ -189,15 +231,18 @@ class _QuickPaletteState extends State<_QuickPalette> {
                 !widget.simplify ||
                 n.parent?.simplifiesChildren != true ||
                 n.isDocument)
-            .map((n) => n.label)
+            .map(widget.names.branch)
             .join('   ·   ') ??
         '';
     final snippet = excerpts[item];
     final style = p
         .style('library/section')
         .copyWith(fontSize: narrow ? 20 : 23, height: 1.35);
-    Widget line =
-        Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: style);
+    Widget line = Text(
+        widget.names.label(title, recentTitles[item] ?? item.place),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: style);
     if (snippet != null) {
       final start = fold(snippet).indexOf(fold(query));
       if (start >= 0 && start + query.length <= snippet.length) {

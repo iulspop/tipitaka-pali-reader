@@ -203,6 +203,13 @@ class Session extends ChangeNotifier {
   static const key = 'reader.session.v1', savedKey = 'reader.saved.v1';
   static const layoutKey = 'reader.layout.v1';
   final SharedPreferences prefs;
+  String get mainTranslation =>
+      prefs.getString('reader.mainTranslation') ?? 'en';
+  set mainTranslation(String value) =>
+      prefs.setString('reader.mainTranslation', value);
+  bool get translatedTree => prefs.getBool('reader.library.translated') ?? true;
+  set translatedTree(bool value) =>
+      prefs.setBool('reader.library.translated', value);
   static const flowKey = 'reader.continuousFlow';
   bool get continuousFlow => prefs.getBool(flowKey) ?? false;
   set continuousFlow(bool enabled) => prefs.setBool(flowKey, enabled);

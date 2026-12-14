@@ -310,7 +310,11 @@ class DhammapadaFixture extends Fixture {
       : await super.at(p);
   @override
   Future<List<Passage>> titles(String q,
-          {int limit = 40, bool exact = false, String scope = ''}) async =>
+          {int limit = 40,
+          bool exact = false,
+          String scope = '',
+          String language = '',
+          String? original}) async =>
       [Passage(dhp.place!, dhp.title, heading: true)];
 }
 
@@ -348,6 +352,14 @@ class LibraryFixture extends Fixture {
 }
 
 class Fixture implements Corpus {
+  @override
+  final translatedTitles = <String, Map<String, String>>{
+    'en': {'M-i:280:1': 'Foundations of Mindfulness'},
+    'zh': {'M-i:280:1': '念处经'}
+  };
+  @override
+  Future<void> prepareTitles(String language) async {}
+
   @override
   final root = Branch('Library');
   late final volume = Branch('Mūlapaṇṇāsa',
@@ -393,7 +405,11 @@ class Fixture implements Corpus {
       ];
   @override
   Future<List<Passage>> titles(String q,
-          {int limit = 40, bool exact = false, String scope = ""}) async =>
+          {int limit = 40,
+          bool exact = false,
+          String scope = "",
+          String language = "",
+          String? original}) async =>
       [const Passage(Place('M-i', 280), 'MN10', heading: true)];
   @override
   Stream<List<Passage>> passages(String query,
@@ -463,6 +479,8 @@ void main() {
   });
   setUp(() async {
     await Prefs.instance.clear();
+    // Existing navigation fixtures assert the original Pāḷi labels.
+    await Prefs.instance.setBool('reader.library.translated', false);
     Prefs.currentScriptLanguage = 'ro';
   });
   testWidgets(
@@ -1521,6 +1539,45 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('Library language follows settings across the tree and address',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await Prefs.instance.remove('reader.library.translated');
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en', 'zh'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    Future<void> tap(Finder target) async {
+      await t.tap(target);
+      await t.pumpAndSettle();
+    }
+
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    final menu = find.byTooltip('Library settings');
+    expect(find.text('Middle-Length Discourses'), findsWidgets);
+    expect(find.text('Foundations of Mindfulness'), findsOneWidget);
+    expect(find.text('MN 10  Foundations of Mindfulness'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Commentary'), findsOneWidget);
+    expect(Session(Prefs.instance).translatedTree, isTrue);
+    await t.pumpWidget(const SizedBox.shrink());
+    final prefs = Session(Prefs.instance)..mainTranslation = 'zh';
+    prefs.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    expect(find.text('MN 10  念处经'), findsOneWidget);
+    expect(find.text('中部'), findsWidgets);
+    await tap(menu);
+    await tap(find.text('Titles in Chinese'));
+    expect(find.text('MN 10  Satipaṭṭhānasutta'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    expect(find.text('MN 10  Satipaṭṭhānasutta'), findsOneWidget);
+  });
 
   testWidgets('Simplify tree keeps discourse links and restores the full path',
       (t) async {

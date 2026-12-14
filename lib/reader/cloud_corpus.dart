@@ -36,6 +36,13 @@ class CloudCorpus extends Corpus {
   }
 
   @override
+  Future<Map<String, String>> readTitles(String lang) async {
+    final pack = manifest['titles']?[lang];
+    if (pack == null) return super.readTitles(lang);
+    return Map<String, String>.from(await store.get(pack) as Map);
+  }
+
+  @override
   Future<List<DbRow>> headingRows() async => headings;
   @override
   Future<List<Branch>> tree(String id) async =>
@@ -214,6 +221,9 @@ class CloudCorpus extends Corpus {
       bool all = false,
       String language = ''}) sync* {
     yield manifest['catalog'];
+    for (final entry in (manifest['titles'] as Map? ?? {}).entries) {
+      if (all || entry.key == language) yield entry.value;
+    }
     if (all) yield manifest['pages'];
     if (all || index) {
       for (final entry in (manifest['indexes'] as Map).entries) {

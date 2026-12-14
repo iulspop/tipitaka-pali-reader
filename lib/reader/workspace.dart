@@ -26,6 +26,7 @@ import '../utils/pali_script_converter.dart';
 import '../utils/font_utils.dart';
 import 'appearance.dart';
 import 'corpus.dart';
+import 'library_names.dart';
 import 'session.dart';
 import '../services/tts/tts_plan.dart';
 import 'speech_map.dart';
@@ -221,6 +222,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           orElse: () =>
               listOfScripts.firstWhere((i) => i.script == Script.roman))
       .script;
+  String get mainTranslation =>
+      readerLanguages(corpus).contains(s.mainTranslation)
+          ? s.mainTranslation
+          : 'en';
+  LibraryNames get names =>
+      LibraryNames(corpus, mainTranslation, script, s.translatedTree);
+  Future<void> loadTitles() async {
+    await corpus.prepareTitles(mainTranslation);
+    refresh();
+    if (mounted &&
+        s.translatedTree &&
+        corpus.translatedTitles[mainTranslation] == null) {
+      message('Translated titles unavailable. Showing Pāḷi.');
+    }
+  }
+
   final speech = FlutterTts();
   late final Map<VoicePack, ReaderVoice> localVoices;
   String? lastNarrator;
@@ -258,6 +275,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     FocusManager.instance.addEarlyKeyEventHandler(handleTabKey);
     setTabMenu(true);
     s.addListener(update);
+    unawaited(loadTitles());
     pendingReaderLink.addListener(receiveLink);
     if (pendingReaderLink.value != null) receiveLink();
     // Carry forward the active reading choice from older sessions.
@@ -283,6 +301,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       Prefs.instance.reload().then((_) {
         if (mounted) {
           s.refreshSaved();
+          unawaited(loadTitles());
           if (!loc.searching &&
               (continuous != s.continuousFlow ||
                   appliedLayout != s.prefs.getString(Session.layoutKey))) {
@@ -652,6 +671,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                                 onOpen: open)
                                             : loc.searching
                                                 ? Discovery(
+                                                    names: names,
                                                     key: ObjectKey(loc),
                                                     corpus: corpus,
                                                     session: s,
