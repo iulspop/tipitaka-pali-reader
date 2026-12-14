@@ -29,6 +29,8 @@ import 'corpus.dart';
 import 'session.dart';
 import '../services/tts/tts_plan.dart';
 import 'speech_map.dart';
+import 'voice.dart';
+import 'native_voice.dart' if (dart.library.js_interop) 'no_voice.dart';
 import 'windows.dart';
 import 'tpr_design_tokens.dart';
 
@@ -63,7 +65,9 @@ List<String> readerLanguages(Corpus corpus) =>
 
 class Workspace extends StatefulWidget {
   final Corpus corpus;
-  const Workspace({required this.corpus, super.key});
+  final ReaderVoice? Function() voiceFactory;
+  const Workspace(
+      {required this.corpus, this.voiceFactory = createLocalVoice, super.key});
   @override
   State<Workspace> createState() => _WorkspaceState();
 }
@@ -168,6 +172,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               listOfScripts.firstWhere((i) => i.script == Script.roman))
       .script;
   final speech = FlutterTts();
+  late final ReaderVoice? localVoice;
   final speedAnchor = GlobalKey(), playbackAnchor = GlobalKey();
   _Track? track;
   double? seekPreview;
@@ -186,6 +191,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    localVoice = widget.voiceFactory();
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addEarlyKeyEventHandler(handleTabKey);
     setTabMenu(true);
@@ -239,6 +245,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       speechId++;
       stopEngine();
     }
+    localVoice?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     pendingReaderLink.removeListener(receiveLink);
     setTabMenu(false);

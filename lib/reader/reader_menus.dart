@@ -202,6 +202,8 @@ extension _ReaderMenus on _WorkspaceState {
             menuRow(c, 'Appearance', appearance,
                 value: _themeName(s.mode), dismiss: true),
             menuRow(c, 'Read aloud', play, dismiss: true),
+            if (localVoice != null)
+              menuRow(c, 'Voice and speed', voiceSettings, dismiss: true),
             menuRow(c, 'Bookmark', () => save('Bookmark'), dismiss: true),
             menuRow(c, 'Saved', () => personal(true), dismiss: true),
             menuRow(c, 'History', () => personal(false), dismiss: true),

@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         (stage / name).symlink_to(root / name, target_is_directory=True)
     spec = (root / 'pubspec.yaml').read_text()
     (stage / 'pubspec.yaml').write_text(''.join(line for line in spec.splitlines(True)
-        if 'assets/database/' not in line))
+        if 'assets/database/' not in line and not line.startswith(('  sherpa_onnx:', '  audioplayers:'))))
     shutil.copy(root / 'pubspec.lock', stage)
     subprocess.run(['flutter', 'pub', 'get', '--offline'], cwd=stage, check=True)
     subprocess.run(['flutter', 'build', 'web', '--no-pub', '--no-wasm-dry-run',

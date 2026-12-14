@@ -197,6 +197,67 @@ extension _Listening on _WorkspaceState {
             ])));
   }
 
+  Widget voiceDownload() {
+    final voice = localVoice!;
+    return ListenableBuilder(
+        listenable: voice,
+        builder: (context, _) {
+          final progress = voice.progress;
+          return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Local Pāḷi voice', style: p.style('ui/label', p.muted)),
+                const SizedBox(height: 6),
+                Row(children: [
+                  Expanded(
+                      child: Text('Pratham',
+                          style: p.style('ui/address', p.action))),
+                  if (voice.installed)
+                    Glyph('Check', color: p.action, size: 17),
+                ]),
+                const SizedBox(height: 4),
+                Text(
+                    voice.installed
+                        ? 'Preferred for Pāḷi. Unrecognized sentences use the system voice.'
+                        : 'Dhamma.Gift pronunciation dictionary. Runs offline after download.',
+                    style: p.style('ui/label', p.muted)),
+                if (voice.error != null)
+                  Text(voice.error!, style: p.style('ui/label', p.action)),
+                if (progress != null) ...[
+                  const SizedBox(height: 10),
+                  LinearProgressIndicator(
+                      value: progress == 1 ? null : progress,
+                      color: p.action,
+                      backgroundColor: p.rule),
+                  Text(
+                      progress == 1
+                          ? 'Verifying and installing…'
+                          : 'Downloading · ${(progress * 100).floor()}%',
+                      style: p.style('ui/label', p.muted)),
+                  const SizedBox(height: 8),
+                ] else if (voice.installed)
+                  Row(children: [
+                    TextButton(
+                        onPressed: voice.preview,
+                        child: Text(
+                            voice.previewing ? 'Stop preview' : 'Preview')),
+                    const Spacer(),
+                    TextButton(
+                        onPressed: voice.previewing ? null : voice.remove,
+                        child: const Text('Remove'))
+                  ])
+                else
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                          onPressed: voice.download,
+                          icon: const Glyph('Download', size: 16),
+                          label: const Text('Download · 61 MB'))),
+                Divider(color: p.rule, height: 20),
+              ]);
+        });
+  }
+
   void _playbackMenu() {
     if (playing) pause();
     _popup(
@@ -232,7 +293,11 @@ extension _Listening on _WorkspaceState {
                               child: const Text('Done'))
                         ]),
                         const SizedBox(height: 8),
-                        Text('Pāḷi pronunciation',
+                        if (localVoice != null) voiceDownload(),
+                        Text(
+                            localVoice == null
+                                ? 'Pāḷi pronunciation'
+                                : 'System fallback',
                             style: p.style('ui/label', p.muted)),
                         for (final v in TtsPlan.paliVoices.entries)
                           choice(v.value.name, paliVoice == v.key,

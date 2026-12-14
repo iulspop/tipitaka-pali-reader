@@ -410,7 +410,9 @@ extension _ReaderTools on _WorkspaceState {
                       ? loc.companionLanguage
                       : '';
               return Column(children: [
-                Text('Pāḷi voice', style: p.style('ui/label', p.action)),
+                if (localVoice != null) voiceDownload(),
+                Text(localVoice == null ? 'Pāḷi voice' : 'System fallback',
+                    style: p.style('ui/label', p.action)),
                 Wrap(children: [
                   for (final entry in TtsPlan.paliVoices.entries)
                     ChoiceChip(
@@ -484,6 +486,7 @@ extension _ReaderTools on _WorkspaceState {
   }
 
   Future<void> stopEngine() async {
+    await localVoice?.stop();
     try {
       await speech.stop();
     } on MissingPluginException {
@@ -558,6 +561,7 @@ extension _ReaderTools on _WorkspaceState {
         final map = SpeechMap(text,
             start: offset < text.length ? offset : 0, pali: pali);
         if (map.text.trim().isNotEmpty) {
+          final start = offset < text.length ? offset : 0;
           activeVoice = lang;
           final first = map.sourceRange(0, map.text.length);
           if (first != null) {
@@ -573,27 +577,40 @@ extension _ReaderTools on _WorkspaceState {
                   i.itemTrailingEdge <= (phone ? 1 : .80))) {
             scroll.jumpTo(index: speaking + 1, alignment: .25);
           }
-          if (previous != lang) {
-            if (previous == null) await speech.awaitSpeakCompletion(true);
-            final voice = TtsPlan.voiceFor(lang);
-            final available = await speech.setLanguage(voice);
-            if (available == 0) throw StateError('Missing voice');
-            await speech.setSpeechRate(.45 * (pali ? s.speed : Prefs.ttsSpeed));
-            previous = lang;
-          }
-          if (!mounted || speechId != id) return;
-          speech.setProgressHandler((_, begin, finish, __) {
-            if (!mounted || speechId != id) return;
-            final range = map.sourceRange(begin, finish);
-            if (range != null) {
-              offset = range.$1;
-              end = range.$2;
-              refresh();
-            }
-          });
-          final result = await speech.speak(map.text);
+          final local = pali &&
+              localVoice?.installed == true &&
+              await localVoice!.speak(text.substring(start), s.speed,
+                  (from, to) {
+                if (!mounted || id != speechId) return;
+                offset = start + from;
+                end = start + to;
+                refresh();
+              });
           if (!mounted || id != speechId) return;
-          if (result != 1) throw StateError('Speech unavailable');
+          if (!local) {
+            if (previous != lang) {
+              if (previous == null) await speech.awaitSpeakCompletion(true);
+              final voice = TtsPlan.voiceFor(lang);
+              final available = await speech.setLanguage(voice);
+              if (available == 0) throw StateError('Missing voice');
+              await speech
+                  .setSpeechRate(.45 * (pali ? s.speed : Prefs.ttsSpeed));
+              previous = lang;
+            }
+            if (!mounted || speechId != id) return;
+            speech.setProgressHandler((_, begin, finish, __) {
+              if (!mounted || speechId != id) return;
+              final range = map.sourceRange(begin, finish);
+              if (range != null) {
+                offset = range.$1;
+                end = range.$2;
+                refresh();
+              }
+            });
+            final result = await speech.speak(map.text);
+            if (!mounted || id != speechId) return;
+            if (result != 1) throw StateError('Speech unavailable');
+          }
           heard = true;
         }
         offset = end = 0;

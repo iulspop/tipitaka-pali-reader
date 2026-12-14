@@ -8,9 +8,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
 import 'package:tipitaka_pali/reader/session.dart';
+import 'package:tipitaka_pali/reader/voice.dart';
 import 'package:tipitaka_pali/reader/workspace.dart';
 import 'package:tipitaka_pali/services/prefs.dart';
 import 'package:tipitaka_pali/services/database/database_helper.dart';
+
+class TestVoice extends ReaderVoice {
+  final attempts = <String>[];
+  @override
+  Future<void> download() async {
+    installed = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> remove() async {
+    installed = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> preview() async {}
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<bool> speak(
+      String text, double speed, void Function(int, int) highlight) async {
+    attempts.add(text);
+    return attempts.length == 1;
+  }
+}
 
 class ListeningFixture extends Fixture {
   final bool opening;
@@ -314,6 +341,31 @@ void main() {
     await Prefs.instance.clear();
     Prefs.currentScriptLanguage = 'ro';
   });
+  testWidgets(
+      'Local Pāḷi is preferred and only unsupported sentences reach system TTS',
+      (t) async {
+    final voice = TestVoice();
+    await voice.download();
+    const channel = MethodChannel('flutter_tts');
+    final messenger = t.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'speak') calls.add(call.arguments as String);
+      return 1;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(MaterialApp(
+        home:
+            Workspace(corpus: ListeningFixture(), voiceFactory: () => voice)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(voice.attempts, hasLength(2));
+    expect(voice.attempts.first, startsWith('Kathañca'));
+    expect(calls, hasLength(1));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Listen from the invocation before the first catalog heading',
       (t) async {
     final session = Session(Prefs.instance);
