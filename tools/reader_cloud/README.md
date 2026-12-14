@@ -107,16 +107,21 @@ Stock demos load directly from ElevenLabs and its audio hosts. No key is
 needed for those demos. Use a personal key with text-to-speech and text-to-dialogue access
 and a credit limit. Never put a key in the application build or Worker.
 
-Enabling ElevenLabs sends the current spoken passage directly to ElevenLabs.
+After connecting, return to **Voice and speed** and choose each language
+independently. The language lists include on-device and ElevenLabs voices.
+Only languages assigned to ElevenLabs send their passages to the service.
+The previous shared preset does not opt either language into online playback.
+Disconnecting restores local or system playback until you reconnect.
 Playback can send up to two upcoming speech segments ahead of the playhead.
 These requests can use credits even if you stop before hearing the audio.
-Connected previews play Pāḷi followed by English and use credits.
-One voice is shared across both languages for reading and chanting.
+Connected ElevenLabs previews use credits and play only the selected language.
+English uses the underlying stock or custom voice. The preset's accent
+and script apply only to Pāḷi.
 Chanting books and Chanting mode use slower speech with higher stability.
 Pāḷi uses Eleven v4 with character timing and the selected preset's Bengali,
 Sinhala or Thai script and language code to approximate pronunciation.
 
-To use a custom voice, connect and choose Customize under the six voices.
+To use a custom voice, connect and choose Customize in the language list.
 Paste a voice ID or use a permitted solo recording. The latter requires
 Instant Voice Cloning access and permission to create voices. Only the
 explicit upload action sends the recording. Complete any required verification

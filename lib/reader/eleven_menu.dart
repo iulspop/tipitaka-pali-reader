@@ -2,7 +2,9 @@ part of 'workspace.dart';
 
 class _ElevenMenu extends StatefulWidget {
   final _WorkspaceState reader;
-  const _ElevenMenu({required this.reader});
+  final String? language;
+  final VoidCallback? onChanged;
+  const _ElevenMenu({required this.reader, this.language, this.onChanged});
   @override
   State<_ElevenMenu> createState() => _ElevenMenuState();
 }
@@ -53,15 +55,14 @@ class _ElevenMenuState extends State<_ElevenMenu> {
     final current = ticket;
     try {
       if (engine.connected) {
-        for (final pali in [true, false]) {
-          if (!mounted || current != ticket || !engine.connected) return;
-          await engine.speak(voice,
-              pali ? 'Sabbe sattā sukhitā hontu.' : 'May all beings be happy.',
-              pali: pali,
-              chanting: reader.reciting,
-              rate: 1,
-              highlight: (_, __) {});
-        }
+        final pali = widget.language == TtsPlan.pali;
+        if (!mounted || current != ticket || !engine.connected) return;
+        await engine.speak(voice,
+            pali ? 'Sabbe sattā sukhitā hontu.' : 'May all beings be happy.',
+            pali: pali,
+            chanting: reader.reciting,
+            rate: 1,
+            highlight: (_, __) {});
       } else {
         await engine.demo(voice);
       }
@@ -80,7 +81,8 @@ class _ElevenMenuState extends State<_ElevenMenu> {
     final label =
         p.style('ui/label', p.muted).copyWith(fontSize: 13, height: 1.4);
     final action = label.copyWith(color: p.action);
-    final selected = reader.narrator;
+    final language = widget.language;
+    final selected = language == null ? null : reader.narratorFor(language);
     if (reader.offlineSpeech) {
       return Padding(
           padding: const EdgeInsets.only(bottom: 24),
@@ -92,77 +94,85 @@ class _ElevenMenuState extends State<_ElevenMenu> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('One voice for Pāḷi and English', style: label),
-          const SizedBox(height: 6),
-          for (final v in Narrator.values)
-            Row(children: [
-              IconButton(
-                  tooltip: preview == v ? 'Stop preview' : 'Preview ${v.label}',
-                  onPressed: () => listen(v),
-                  icon: Glyph(preview == v ? 'Pause' : 'Play',
-                      color: p.action, size: 18)),
-              const SizedBox(width: 6),
-              Expanded(
-                  child: Semantics(
-                      selected: v == selected,
-                      child: InkWell(
-                          onTap: () => setState(() {
-                                reset();
-                                Prefs.instance
-                                    .setString(Narrator.preference, v.name);
-                              }),
-                          child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Row(children: [
-                                Expanded(
-                                    child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                      Text(v.label,
-                                          style: p
-                                              .style(
-                                                  'pair/pali',
-                                                  v == selected
-                                                      ? p.action
-                                                      : p.ink)
-                                              .copyWith(fontSize: 19)),
-                                      Text(
-                                          engine.custom(v) != null
-                                              ? '${v.description} · Custom'
-                                              : v.description,
-                                          style: label),
-                                    ])),
-                                if (v == selected)
-                                  Glyph('Check', color: p.action, size: 17)
-                              ])))))
-            ]),
-          Divider(color: p.rule, height: 20),
-          Text('Eleven v4 · Approximate Pāḷi pronunciation', style: label),
-          if (engine.connected)
-            Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                    onPressed: () async {
-                      setState(reset);
-                      await showDialog<void>(
-                          context: context,
-                          builder: (_) => _ChantSample(engine, selected));
-                      if (mounted) setState(() {});
-                    },
-                    child: Text('Customize ${selected.label}')))
-          else
-            Text(
-                'Demos play the original voices. Connect to hear Pāḷi or create a voice from a recording.',
+          if (language != null || !engine.connected) ...[
+            Text(language == null ? 'Free voice demos' : 'ElevenLabs',
                 style: label),
+            const SizedBox(height: 6),
+            for (final v in Narrator.values)
+              Row(children: [
+                IconButton(
+                    tooltip:
+                        preview == v ? 'Stop preview' : 'Preview ${v.label}',
+                    onPressed: () => listen(v),
+                    icon: Glyph(preview == v ? 'Pause' : 'Play',
+                        color: p.action, size: 18)),
+                const SizedBox(width: 6),
+                Expanded(
+                    child: Semantics(
+                        selected: v == selected,
+                        child: InkWell(
+                            onTap: () {
+                              if (language == null) {
+                                listen(v);
+                                return;
+                              }
+                              setState(reset);
+                              Prefs.instance.setString(
+                                  Narrator.preference(language), v.name);
+                              widget.onChanged!();
+                            },
+                            child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8),
+                                child: Row(children: [
+                                  Expanded(
+                                      child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                        Text(v.label,
+                                            style: p
+                                                .style(
+                                                    'pair/pali',
+                                                    v == selected
+                                                        ? p.action
+                                                        : p.ink)
+                                                .copyWith(fontSize: 19)),
+                                        Text(
+                                            engine.custom(v) != null
+                                                ? '${v.description} · Custom'
+                                                : v.description,
+                                            style: label),
+                                      ])),
+                                  if (v == selected)
+                                    Glyph('Check', color: p.action, size: 17)
+                                ])))))
+              ]),
+            if (language == 'en')
+              Text(
+                  'English uses the stock or custom voice. Pronunciation presets apply to Pāḷi only.',
+                  style: label),
+            if (selected != null)
+              Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                      onPressed: () async {
+                        setState(reset);
+                        await showDialog<void>(
+                            context: context,
+                            builder: (_) => _ChantSample(engine, selected));
+                        if (mounted) setState(() {});
+                      },
+                      child: Text('Customize ${selected.label}')))
+          ],
           if (error != null)
             Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(error!, style: action)),
-          if (engine.connected) ...[
+          if (language == null && engine.connected) ...[
             const SizedBox(height: 6),
             Text(
-                'Previews play Pāḷi, then English. Playback preloads up to two sentences. Both use your credits.',
+                'Choose a voice separately for Pāḷi and English under Voice and speed. Previews and up to two upcoming sentences use credits for the languages you select.',
                 style: label),
             Row(children: [
               Expanded(child: Text('Enabled for this session', style: action)),
@@ -173,10 +183,10 @@ class _ElevenMenuState extends State<_ElevenMenu> {
                       }),
                   child: const Text('Disconnect'))
             ])
-          ] else ...[
+          ] else if (language == null) ...[
             const SizedBox(height: 6),
             Text(
-                'Free voice demos. Add a personal key to send passages directly to ElevenLabs and use your credits. The key stays in memory until you disconnect or reload.',
+                'Add your key to include ElevenLabs in each voice list. Only selected languages send text and use credits. The key stays in memory until you disconnect or reload.',
                 style: label),
             const SizedBox(height: 12),
             TextField(

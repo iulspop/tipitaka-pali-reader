@@ -8,6 +8,9 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:tipitaka_pali/reader/eleven.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
 import 'package:tipitaka_pali/reader/session.dart';
@@ -16,6 +19,17 @@ import 'package:tipitaka_pali/reader/tpr_design_tokens.dart';
 import 'package:tipitaka_pali/reader/workspace.dart';
 import 'package:tipitaka_pali/services/prefs.dart';
 import 'package:tipitaka_pali/services/database/database_helper.dart';
+
+class TestOnlineAudio implements VoiceAudio {
+  int plays = 0;
+  @override
+  Future<void> play(String url, double rate, void Function(double) tick) async {
+    plays++;
+  }
+
+  @override
+  void stop() {}
+}
 
 class TestVoice extends ReaderVoice {
   final attempts = <String>[];
@@ -535,15 +549,23 @@ void main() {
     await tap(find.text('ElevenLabs'));
     expect(find.text('Anirban'), findsOneWidget);
     expect(find.text('Mali'), findsOneWidget);
-    await tap(find.text('Nuwan'));
-    expect(Prefs.instance.getString('reader.eleven.voice'), 'sinhalaMale');
+    final back = find.byKey(const ValueKey('Voice back'));
     await t.enterText(find.byType(TextField).last, 'mock-secret');
     await tap(find.text('Use ElevenLabs'));
     expect(find.text('Disconnect'), findsOneWidget);
     expect(Prefs.instance.getKeys().map(Prefs.instance.get).join(),
         isNot(contains('mock-secret')));
+    await tap(back);
+    await tap(find.text('System voice'));
+    await tap(find.text('Anirban'));
+    expect(Prefs.instance.getString('reader.eleven.voice.en'), 'bengaliMale');
+    expect(Prefs.instance.getString('reader.eleven.voice.pali'), isNull);
+    await tap(back);
+    await tap(find.text('Kannada'));
     await tap(find.text('Sinhala · Female'));
-    expect(Prefs.instance.getString('reader.eleven.voice'), 'sinhalaFemale');
+    expect(
+        Prefs.instance.getString('reader.eleven.voice.pali'), 'sinhalaFemale');
+    expect(Prefs.instance.getString('reader.eleven.voice.en'), 'bengaliMale');
     await tap(find.text('Customize Dilani'));
     expect(find.text('Stock voice · Sarah'), findsOneWidget);
     await tap(find.text('Create from a recording'));
@@ -554,6 +576,11 @@ void main() {
             .onPressed,
         isNull);
     await tap(find.text('Cancel'));
+    await tap(find.text('System voice'));
+    expect(Prefs.instance.getString('reader.eleven.voice.pali'), isNull);
+    await tap(back);
+    expect(find.text('Anirban'), findsOneWidget);
+    await tap(find.text('ElevenLabs'));
     await tap(find.text('Disconnect'));
     expect(find.text('Use ElevenLabs'), findsOneWidget);
     await tap(find.text('Done'));
@@ -677,6 +704,57 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+      'Ashoka stays local while only English is preloaded and played by Anirban',
+      (t) async {
+    final session = Session(Prefs.instance);
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    session.current
+      ..layout = Layout.interleaved
+      ..companionLanguage = 'en';
+    await session.flush();
+    session.dispose();
+    Prefs.ttsLanguages = ['pali', 'en'];
+    final audio = TestOnlineAudio();
+    final sent = <http.Request>[];
+    final engine = ElevenReader(audio, MockClient((request) async {
+      sent.add(request);
+      return http.Response('{"audio_base64":"YQA="}', 200);
+    }))
+      ..connect('test');
+    final ashoka = TestVoice()..installed = true;
+    final localEnglish = TestVoice()..installed = true;
+    await Prefs.instance.setString('reader.voice.pali', 'ashoka');
+    await Prefs.instance.setString('reader.eleven.voice.en', 'bengaliMale');
+    await Prefs.instance.setString('reader.eleven.voice', 'thaiFemale');
+    const channel = MethodChannel('flutter_tts');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => 1);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(
+            corpus: ListeningFixture(),
+            elevenFactory: () => engine,
+            voiceFactory: (pack) => switch (pack) {
+                  VoicePack.ashoka => ashoka,
+                  VoicePack.qwen => localEnglish,
+                  _ => null
+                })));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(ashoka.attempts, hasLength(2));
+    expect(localEnglish.attempts, isEmpty);
+    expect(localEnglish.prepared, isEmpty);
+    expect(audio.plays, 2);
+    expect(sent, hasLength(1)); // Both English lines are identical.
+    expect(sent.single.url.path, contains(Narrator.bengaliMale.id));
+    expect(jsonDecode(sent.single.body)['text'], 'Thus have I heard.');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Bilingual listening routes each language to its installed model',
       (t) async {
     final session = Session(Prefs.instance);
@@ -758,6 +836,9 @@ void main() {
     }
 
     final first = spoken.single;
+    // Dismissing a popover can leave focus on the route's focus scope.
+    FocusManager.instance.primaryFocus!.unfocus();
+    await t.pumpAndSettle();
     await press(LogicalKeyboardKey.space);
     expect(find.byTooltip('Play'), findsOneWidget);
     await press(LogicalKeyboardKey.arrowRight);
@@ -900,7 +981,7 @@ void main() {
     expect(paliSpeed, findsOneWidget);
     expect(englishSpeed, findsOneWidget);
     await tap(back);
-    await tap(find.text('Compare English voices'));
+    await tap(find.text('System voice'));
     expect(find.text('3.08 GB'), findsOneWidget);
     await tap(find.text('Download').first);
     await tap(find.text('Download').at(1));

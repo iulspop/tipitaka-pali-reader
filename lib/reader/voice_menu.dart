@@ -37,10 +37,16 @@ extension _VoiceMenu on _WorkspaceState {
         transitionDuration: const Duration(milliseconds: 100),
         pageBuilder: (c, _, __) => StatefulBuilder(builder: (context, change) {
               final page = stack.last;
-              void push(_VoicePage next) => change(() => stack.add(next));
+              void push(_VoicePage next) {
+                if (page == _VoicePage.pali || page == _VoicePage.english) {
+                  eleven.stop();
+                }
+                change(() => stack.add(next));
+              }
+
               void back() {
                 if (page == _VoicePage.preview) stopPreview();
-                if (page == _VoicePage.eleven) eleven.stop();
+                if (page != _VoicePage.speed) eleven.stop();
                 change(stack.removeLast);
               }
 
@@ -122,7 +128,7 @@ extension _VoiceMenu on _WorkspaceState {
               ]);
             }));
     stopPreview();
-    if (stack.last == _VoicePage.eleven) eleven.stop();
+    if (start != _VoicePage.speed) eleven.stop();
   }
 
   Widget _voiceHeader(_VoicePage page, VoidCallback? back, VoidCallback done) {
@@ -171,8 +177,10 @@ extension _VoiceMenu on _WorkspaceState {
     final lang =
         loc.related.isEmpty || loc.language.isNotEmpty ? _speechLanguage : '';
     final translation = lang.isEmpty ? 'English' : languageName(lang);
-    final english = installedPack('en');
-    final pali = installedPack(TtsPlan.pali);
+    final englishCloud = narratorFor('en');
+    final paliCloud = narratorFor(TtsPlan.pali);
+    final english = englishCloud == null ? installedPack('en') : null;
+    final pali = paliCloud == null ? installedPack(TtsPlan.pali) : null;
     final fallback = TtsPlan.paliVoices[paliVoice]?.name ?? 'Kannada';
     final languages = spokenLanguages;
     final read = languages.length > 1
@@ -254,8 +262,8 @@ extension _VoiceMenu on _WorkspaceState {
                   ui(label, color: muted, size: 13),
                   ui(model, size: 15)
                 ]))));
-    final paliName = pali?.model ?? fallback;
-    final englishName = english?.model ?? 'System voice';
+    final paliName = paliCloud?.label ?? pali?.model ?? fallback;
+    final englishName = englishCloud?.label ?? english?.model ?? 'System voice';
     Widget playButton(VoicePack? pack, _VoicePage details) {
       final voice = localVoices[pack];
       final running = voice?.previewing == true;
@@ -380,6 +388,9 @@ extension _VoiceMenu on _WorkspaceState {
                 else
                   TextButton(
                       onPressed: () => change(() {
+                            eleven.stop();
+                            Prefs.instance
+                                .remove(Narrator.preference(pack.language));
                             Prefs.instance.setString(preferenceKey, pack.name);
                           }),
                       child: ui('Use')),
@@ -406,6 +417,17 @@ extension _VoiceMenu on _WorkspaceState {
       ]);
     }
 
+    Widget onlineChoices(String language) => _ElevenMenu(
+        reader: this, language: language, onChanged: () => change(() {}));
+
+    Widget deviceChoice(String language, String label) => option(
+        label,
+        narratorFor(language) == null,
+        () => change(() {
+              eleven.stop();
+              Prefs.instance.remove(Narrator.preference(language));
+            }));
+
     switch (page) {
       case _VoicePage.eleven:
         return _ElevenMenu(reader: this);
@@ -424,13 +446,13 @@ extension _VoiceMenu on _WorkspaceState {
           rule(),
           const SizedBox(height: 5),
           link(_VoicePage.voices, '', height: 52),
-          if (localVoices.isNotEmpty && !useEleven)
+          if (localVoices.isNotEmpty || elevenAvailable)
             Row(children: [
               summary('Pāḷi', paliName, _VoicePage.pali),
               summary('English', englishName, _VoicePage.english)
             ])
           else
-            link(_VoicePage.eleven, useEleven ? narrator.label : 'Explore')
+            link(_VoicePage.eleven, 'Explore')
         ]);
       case _VoicePage.languages:
         return options([
@@ -492,31 +514,34 @@ extension _VoiceMenu on _WorkspaceState {
                                     child: ui(name, color: p.ink)))))
                 ])),
           const SizedBox(height: 9),
+          if (localVoices.isNotEmpty || elevenAvailable) ...[
+            voiceRow(true),
+            rule(),
+            voiceRow(false),
+            rule(),
+          ] else ...[
+            link(_VoicePage.speed, ''),
+            link(_VoicePage.fallback, fallback),
+            rule(),
+          ],
           link(
               _VoicePage.eleven,
               offlineSpeech
                   ? 'Offline'
-                  : useEleven
-                      ? 'In use'
-                      : 'Explore'),
-          rule(),
-          if (localVoices.isEmpty || useEleven) ...[
-            link(_VoicePage.speed, ''),
-            if (!useEleven) link(_VoicePage.fallback, fallback),
-            const SizedBox(height: 12)
-          ] else ...[
-            voiceRow(true),
-            Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 52),
-                child: rule()),
-            voiceRow(false),
-            rule(),
-            link(_VoicePage.english, '',
-                height: 56, title: 'Compare English voices')
-          ]
+                  : elevenAvailable
+                      ? 'Connected'
+                      : 'Connect'),
+          const SizedBox(height: 12)
         ]);
       case _VoicePage.pali:
         return column([
+          if (elevenAvailable) ...[
+            onlineChoices(TtsPlan.pali),
+            rule(),
+            ui('On device', color: muted, size: 13),
+            if (installedPack(TtsPlan.pali) == null)
+              deviceChoice(TtsPlan.pali, 'System voice'),
+          ],
           for (final pack in [VoicePack.ashoka, VoicePack.pali])
             if (localVoices.containsKey(pack)) ...[
               packRow(pack),
@@ -530,9 +555,9 @@ extension _VoiceMenu on _WorkspaceState {
             ],
           link(_VoicePage.fallback, fallback),
           Text(
-              pali == null
+              installedPack(TtsPlan.pali) == null
                   ? 'Used for Pāḷi without an offline voice.'
-                  : 'Used when ${pali.model} can’t read a line.',
+                  : 'Used when ${installedPack(TtsPlan.pali)!.model} can’t read a line.',
               style: p.style('ui/label', muted)),
           const SizedBox(height: 30)
         ]);
@@ -544,16 +569,13 @@ extension _VoiceMenu on _WorkspaceState {
           VoicePack.english
         ].where(localVoices.containsKey);
         return column([
-          if (packs.isEmpty)
-            serif('System voice')
-          else ...[
-            Text('“${packs.first.sample}”',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: p
-                    .style('reader/section-mobile', muted)
-                    .copyWith(fontSize: 17)),
-            const SizedBox(height: 12),
+          if (elevenAvailable) ...[
+            onlineChoices('en'),
+            rule(),
+            ui('On device', color: muted, size: 13),
+            if (installedPack('en') == null) deviceChoice('en', 'System voice'),
+          ],
+          if (packs.isNotEmpty) ...[
             for (final pack in packs) ...[rule(), packRow(pack)]
           ],
           const SizedBox(height: 12)

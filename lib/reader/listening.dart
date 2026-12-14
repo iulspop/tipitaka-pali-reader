@@ -165,9 +165,10 @@ extension _Listening on _WorkspaceState {
     }
   }
 
-  KeyEventResult handlePlaybackKey(FocusNode node, KeyEvent event) {
+  KeyEventResult handlePlaybackKey(KeyEvent event) {
     final keys = HardwareKeyboard.instance;
-    if (!player ||
+    if (!mounted ||
+        !player ||
         event is! KeyDownEvent ||
         keys.isAltPressed ||
         keys.isControlPressed ||

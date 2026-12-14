@@ -35,6 +35,9 @@ void main() {
     http.Response clip() => http.Response('{"audio_base64":"YQA="}', 200);
     final reader = ElevenReader(audio, MockClient((request) async {
       final body = jsonDecode(request.body);
+      if (body['language_code'] == null) {
+        expect(request.url.path, contains(Narrator.bengaliMale.id));
+      }
       calls.add(body['language_code'] ?? 'en');
       if (calls.length == 2) return second.future;
       return clip();
@@ -42,9 +45,9 @@ void main() {
       ..connect('test');
     addTearDown(reader.dispose);
     const next = [
-      (text: 'Homage', pali: false),
-      (text: 'Buddha', pali: true),
-      (text: 'Awakened', pali: false)
+      (text: 'Homage', pali: false, voice: Narrator.bengaliMale),
+      (text: 'Buddha', pali: true, voice: Narrator.sinhalaMale),
+      (text: 'Awakened', pali: false, voice: Narrator.bengaliMale)
     ];
     final first = reader.speak(Narrator.sinhalaMale, 'Namo',
         pali: true,
@@ -57,7 +60,7 @@ void main() {
     expect(audio.rates, [3]);
     audio.release.complete();
     await first;
-    final english = reader.speak(Narrator.sinhalaMale, 'Homage',
+    final english = reader.speak(Narrator.bengaliMale, 'Homage',
         pali: false,
         chanting: false,
         rate: 2,
@@ -89,8 +92,8 @@ void main() {
         chanting: false,
         rate: 1,
         upcoming: const [
-          (text: 'Homage', pali: false),
-          (text: 'Buddha', pali: true)
+          (text: 'Homage', pali: false, voice: Narrator.bengaliMale),
+          (text: 'Buddha', pali: true, voice: Narrator.sinhalaMale)
         ],
         highlight: (_, __) {});
     await Future<void>.delayed(Duration.zero);

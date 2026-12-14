@@ -440,7 +440,7 @@ extension _ReaderTools on _WorkspaceState {
       if (!mounted || id != speechId) return;
       final lang = sample.language;
       final pali = lang == TtsPlan.pali;
-      if (useEleven && (pali || lang == 'en')) continue;
+      if (narratorFor(lang) != null) continue;
       final backend = localVoices[installedPack(lang)];
       try {
         if (backend != null &&
@@ -594,16 +594,27 @@ extension _ReaderTools on _WorkspaceState {
                   .take(2)
                   .toList() ??
               [];
+          final online = <SpeechSample>[
+            for (final item in upcoming)
+              if (narratorFor(item.language) case final next?)
+                (
+                  text: item.text,
+                  pali: item.language == TtsPlan.pali,
+                  voice: next
+                )
+          ];
+          final voice = narratorFor(lang);
+          if (voice == null && online.isNotEmpty) {
+            unawaited(eleven.prepare(reciting, online));
+          }
           bool local = false;
-          if (useEleven && (pali || lang == 'en')) {
-            final voice = narrator;
+          if (voice != null) {
             lastNarrator = 'ElevenLabs · ${voice.label}';
+            unawaited(_warmVoices(id, upcoming));
             await eleven.speak(voice, text.substring(start),
-                upcoming: upcoming
-                    .where((item) =>
-                        item.language == TtsPlan.pali || item.language == 'en')
-                    .map((item) =>
-                        (text: item.text, pali: item.language == TtsPlan.pali)),
+                upcoming: online,
+                continues: upcoming.isNotEmpty &&
+                    narratorFor(upcoming.first.language) != null,
                 pali: pali,
                 chanting: reciting,
                 rate: rate,

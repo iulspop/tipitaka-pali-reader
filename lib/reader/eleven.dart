@@ -43,7 +43,7 @@ enum Narrator {
       this.label, this.description, this.accent, this.stockName, this.id);
   final ChantAccent accent;
   final String label, description, stockName, id;
-  static const preference = 'reader.eleven.voice';
+  static String preference(String language) => 'reader.eleven.voice.$language';
 }
 
 abstract interface class VoiceAudio {
@@ -61,7 +61,7 @@ abstract interface class PcmOutput {
       {required bool continues});
 }
 
-typedef SpeechSample = ({String text, bool pali});
+typedef SpeechSample = ({String text, bool pali, Narrator voice});
 typedef _ClipKey = (String, String, bool, String);
 
 /// The reader session owns the credential and a bounded in-memory replay cache.
@@ -283,10 +283,13 @@ class ElevenReader {
 
   // Only one speculative request at a time. When playback catches up it
   // awaits that same request instead of charging for the sentence twice.
-  Future<void> _prepare(Narrator voice, bool chanting,
-      Iterable<SpeechSample> upcoming, Completer<void> cancel, int turn) async {
+  Future<void> prepare(bool chanting, Iterable<SpeechSample> upcoming) async {
+    if (!connected) return;
+    final turn = _turn;
+    final cancel = _cancel ??= Completer<void>();
     for (final sample in upcoming.take(2)) {
       if (turn != _turn || cancel.isCompleted) return;
+      final voice = sample.voice;
       final text =
           SpeechMap(sample.text, pali: sample.pali, paliWord: voice.accent.word)
               .text;
@@ -311,6 +314,7 @@ class ElevenReader {
       required bool chanting,
       required double rate,
       Iterable<SpeechSample> upcoming = const [],
+      bool? continues,
       required void Function(int, int) highlight}) async {
     if (!connected) throw const ElevenError('Enter an ElevenLabs key first.');
     final turn = ++_turn;
@@ -325,7 +329,7 @@ class ElevenReader {
     );
     final clip = await _clip(key, cancel);
     if (turn != _turn || cancel.isCompleted || clip == null) return;
-    unawaited(_prepare(voice, chanting, upcoming, cancel, turn));
+    unawaited(prepare(chanting, upcoming));
     final alignment = clip['alignment'];
     final times = alignment?['character_start_times_seconds'] as List?;
     final chars = alignment?['characters'] as List?;
@@ -351,7 +355,8 @@ class ElevenReader {
     }
 
     if (audio case final PcmOutput output) {
-      await output.playPcm(pcm, pace, tick, continues: upcoming.isNotEmpty);
+      await output.playPcm(pcm, pace, tick,
+          continues: continues ?? upcoming.isNotEmpty);
     } else {
       await audio.play(
           'data:audio/wav;base64,${base64Encode(pcm.wav())}', pace, tick);

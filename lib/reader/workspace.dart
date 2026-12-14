@@ -76,8 +76,12 @@ List<String> readerLanguages(Corpus corpus) =>
 class Workspace extends StatefulWidget {
   final Corpus corpus;
   final ReaderVoice? Function(VoicePack) voiceFactory;
+  final ElevenReader Function() elevenFactory;
   const Workspace(
-      {required this.corpus, this.voiceFactory = createLocalVoice, super.key});
+      {required this.corpus,
+      this.voiceFactory = createLocalVoice,
+      this.elevenFactory = createEleven,
+      super.key});
   @override
   State<Workspace> createState() => _WorkspaceState();
 }
@@ -252,29 +256,20 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   final speech = FlutterTts();
   late final systemSpeech = createSystemSpeech(speech);
-  late final eleven = createEleven();
+  late final eleven = widget.elevenFactory();
   bool get offlineSpeech =>
       corpus is CloudCorpus && (corpus as CloudCorpus).store.offline;
   bool get reciting => s.chant || isChantingBook(loc.place.book);
-  bool get useEleven => eleven.connected && !offlineSpeech;
-  Narrator get narrator {
-    // Prefer the previous six-preset selection, then match legacy stock IDs by name.
-    for (final key in [
-      Narrator.preference,
-      'reader.eleven.chant.pali',
-      'reader.eleven.read.pali',
-      'reader.eleven.read.en',
-      'reader.eleven.chant.en'
-    ]) {
-      final saved = Prefs.instance.getString(key);
-      if (saved == null) continue;
-      for (final voice in Narrator.values) {
-        if (voice.name == saved || voice.stockName.toLowerCase() == saved) {
-          return voice;
-        }
-      }
+  bool get elevenAvailable => eleven.connected && !offlineSpeech;
+
+  // A shared legacy preset cannot tell us which language may be sent online.
+  // Require a separate choice for each language, keeping the local fallback.
+  Narrator? narratorFor(String language) {
+    if (!elevenAvailable || (language != TtsPlan.pali && language != 'en')) {
+      return null;
     }
-    return Narrator.bengaliMale;
+    final saved = Prefs.instance.getString(Narrator.preference(language));
+    return Narrator.values.where((v) => v.name == saved).firstOrNull;
   }
 
   late final Map<VoicePack, ReaderVoice> localVoices;
@@ -317,6 +312,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     };
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addEarlyKeyEventHandler(handleTabKey);
+    // A dismissed menu may leave focus on the route rather than the reader.
+    FocusManager.instance.addEarlyKeyEventHandler(handlePlaybackKey);
     setTabMenu(true);
     s.addListener(update);
     unawaited(loadTitles());
@@ -393,6 +390,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     pendingReaderLink.removeListener(receiveLink);
     setTabMenu(false);
     FocusManager.instance.removeEarlyKeyEventHandler(handleTabKey);
+    FocusManager.instance.removeEarlyKeyEventHandler(handlePlaybackKey);
     s.removeListener(update);
     s.dispose();
     super.dispose();
@@ -707,7 +705,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     },
                     child: Focus(
                         autofocus: true,
-                        onKeyEvent: player ? handlePlaybackKey : null,
                         child: PopScope(
                             canPop: !s.canBack && word == null && !immersive,
                             onPopInvokedWithResult: (didPop, _) {
