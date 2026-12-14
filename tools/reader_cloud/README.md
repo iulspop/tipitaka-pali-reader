@@ -1,11 +1,13 @@
 # On-demand Flutter reader
 
+For the published reader, set `TPR_EN_DB` to the installed ePitaka `lang_en.db` before exporting. Omitting the English pack produces a Pāḷi-only reader with translated titles.
+
 Use Flutter 3.38.5 and Python 3 from the project root. Keep the normal native
 entry point for installations that use the bundled SQLite databases.
 
 ```sh
 flutter pub get
-python3 tools/reader_cloud/export.py
+python3 tools/reader_cloud/export.py --translation "en=$TPR_EN_DB"
 flutter test --no-pub test/reader
 python3 tools/reader_cloud/build_web.py
 python3 -m http.server 8769 --bind 127.0.0.1 --directory build/reader-site

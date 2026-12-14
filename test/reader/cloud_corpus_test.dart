@@ -63,6 +63,19 @@ void main() {
     expect((await corpus.at(const Place('S-v', 1749))).ref, 'SN 51.67–76');
     expect(requests.length, 2);
     const p = Place('M-i', 313);
+    if (corpus.languages.contains('en')) {
+      final enPacks = corpus.volumes.values
+          .expand((v) => v[1] as List)
+          .map((b) => b[4]['en'][0])
+          .toSet();
+      expect(requests.where(enPacks.contains), isEmpty);
+      final first = (await corpus.read(p, language: 'en', count: 1)).single;
+      expect(first.translation, contains('feelings'));
+      expect(requests.where(enPacks.contains), hasLength(1));
+      final translatedHits =
+          await corpus.passages('feelings', book: p.book, language: 'en').first;
+      expect(translatedHits.first.pali.toLowerCase(), contains('feelings'));
+    }
     final lines = await corpus.read(p);
     expect(lines.first.pali, contains('vedanānupassī'));
     expect(
@@ -83,6 +96,11 @@ void main() {
     final n = requests.length;
     await restart.load();
     expect((await restart.read(p)).first.pali, lines.first.pali);
+    if (corpus.languages.contains('en')) {
+      expect(
+          (await restart.read(p, language: 'en', count: 1)).single.translation,
+          contains('feelings'));
+    }
     expect((await restart.lookup('kathañca')).first.gloss, contains('and how'));
     expect(
         (await restart.passages('vedanasu', book: p.book).first)

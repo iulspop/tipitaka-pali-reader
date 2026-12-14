@@ -7,7 +7,11 @@ extension _Navigation on _WorkspaceState {
       return;
     }
     if (wide && loc.layout != Layout.split && fitsLibrary) {
-      library = !library;
+      if (blankTab) {
+        newTabLibrary = !newTabLibrary;
+      } else {
+        library = !library;
+      }
       refresh();
     } else {
       scaffold.currentState?.openDrawer();

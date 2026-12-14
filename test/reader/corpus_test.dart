@@ -1,4 +1,5 @@
 import 'release_data.dart';
+import 'package:tipitaka_pali/reader/reflections.dart';
 import 'package:tipitaka_pali/reader/library_names.dart';
 import 'package:tipitaka_pali/utils/pali_script_converter.dart';
 import 'package:tipitaka_pali/reader/workspace.dart' show selectedSuttas;
@@ -10,11 +11,41 @@ import 'package:tipitaka_pali/reader/corpus.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('Reading room exhausts every verse before reshuffling', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    expect(reflections.length, greaterThanOrEqualTo(100));
+    int? previous;
+    for (var cycle = 0; cycle < 2; cycle++) {
+      final seen = <int>{};
+      for (var i = 0; i < reflections.length; i++) {
+        final verse = drawReflection(prefs);
+        expect(verse.number, isNot(previous));
+        expect(seen.add(verse.number), isTrue);
+        previous = verse.number;
+      }
+    }
+  });
+
   test('Release database supports the library, search, links and DPD',
       () async {
     final release = ReleaseData();
     final db = await release.open();
     try {
+      final source = {
+        for (final row in await db.rawQuery(
+            "SELECT para_id, pali FROM sentences WHERE book_id='Dhp' AND line_id=1"))
+          row['para_id']: row['pali'] as String,
+      };
+      for (final verse in reflections) {
+        final start = verse.paragraph;
+        final text = '${source[start]} ${source[start + 1]}'
+            .replaceAll(RegExp(r' *\[[^\]]*\]'), '');
+        expect(
+            text, '${verse.number}. ${verse.lines.map((l) => l.$1).join(' ')}');
+        expect(verse.lines.length, 4);
+        expect(verse.lines.every((l) => l.$2.trim().isNotEmpty), isTrue);
+      }
       final c = Corpus(db);
       await c.load();
       final pali = LibraryNames(c, 'en', Script.sinhala, false);

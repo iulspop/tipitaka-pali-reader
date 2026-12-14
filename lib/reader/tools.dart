@@ -4,7 +4,7 @@ extension _ReaderTools on _WorkspaceState {
   void downloads() => panel(
       'Translation downloads',
       (c) => corpus is CloudCorpus
-          ? OfflinePacks(corpus as CloudCorpus, loc.place.book)
+          ? OfflinePacks(corpus as CloudCorpus, loc.place.book, mainTranslation)
           : nativeDownloads());
   void companionMenu() => panel(
       'Companion',

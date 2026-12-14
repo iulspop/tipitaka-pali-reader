@@ -143,6 +143,8 @@ class Document {
   DateTime? closedAt;
   int? closedIndex;
   Document(Location start) : trail = [start];
+  Document.newTab()
+      : this(Location(const Place('M-i', 312), 'New tab')..searching = true);
   Location get current => trail[index];
   Document.from(Map m)
       : trail = [for (final l in m['trail']) Location.from(l)],
@@ -234,9 +236,10 @@ class Session extends ChangeNotifier {
   final history = <Location>[], saved = <Mark>[];
   final folded = <String>{};
   int selected = 0;
-  double scale = 1, leading = 1, speed = 1, marginOffset = 0;
+  double textSize = 24, lineSpacing = 1.48, speed = 1, marginOffset = -12;
   bool variants = false, hint = true, chant = false;
-  TprMode? mode = TprMode.paper;
+  // A null preference follows the device brightness.
+  TprMode? mode;
   Document get tab => tabs[selected];
   Location get current => tab.current;
   bool get canBack => tab.index > 0;
@@ -251,23 +254,34 @@ class Session extends ChangeNotifier {
       tabs.addAll([for (final t in m['tabs']) Document.from(t)]);
       closed.addAll([for (final t in m['closed']) Document.from(t)]);
       history.addAll([for (final t in m['history']) Location.from(t)]);
-      selected = m['selected'];
-      scale = m['scale'];
-      leading = m['leading'];
-      marginOffset = m['marginOffset'] ?? 0.0;
+      selected =
+          tabs.isEmpty ? 0 : (m['selected'] as int).clamp(0, tabs.length - 1);
+      if (m.containsKey('scale')) {
+        // Legacy sessions saved multipliers even when the controls were
+        // untouched. Migrate custom values and adopt the new defaults otherwise.
+        final paired = tabs.isNotEmpty && current.layout == Layout.interleaved;
+        final base = TprTokens.type[paired ? 'pair/pali' : 'reader/desktop']!;
+        if (m['scale'] != 1) textSize = base.fontSize! * m['scale'];
+        if (m['leading'] != null && m['leading'] != 1) {
+          lineSpacing = base.height! * m['leading'];
+        }
+        if ((m['marginOffset'] ?? 0) != 0) marginOffset = m['marginOffset'];
+      } else {
+        textSize = m['textSize'] ?? textSize;
+        lineSpacing = m['lineSpacing'] ?? lineSpacing;
+        marginOffset = m['marginOffset'] ?? marginOffset;
+      }
       speed = m['speed'];
       variants = m['variants'];
       hint = m['hint'];
       chant = m['chant'];
       if (m['mode'] != null) {
         mode = TprMode.values.byName(m['mode']);
-      } else if (m['followSystem'] == true) {
-        mode = null;
       }
       folded.addAll(List<String>.from(m['folded']));
     }
     if (tabs.isEmpty) {
-      tabs.add(Document(Location(const Place('M-i', 312), 'MN 10')));
+      tabs.add(Document.newTab());
     }
     refreshSaved();
   }
@@ -331,8 +345,8 @@ class Session extends ChangeNotifier {
           'closed': closed,
           'history': history,
           'selected': selected,
-          'scale': scale,
-          'leading': leading,
+          'textSize': textSize,
+          'lineSpacing': lineSpacing,
           'marginOffset': marginOffset,
           'speed': speed,
           'variants': variants,
@@ -410,8 +424,7 @@ class Session extends ChangeNotifier {
     if (closed.length > 20) closed.removeLast();
     tabs.remove(t);
     if (tabs.isEmpty) {
-      tabs.add(Document(
-          Location(const Place('M-i', 312), 'New tab')..searching = true));
+      tabs.add(Document.newTab());
     }
     select(t == active ? tabs[selected.clamp(0, tabs.length - 1)] : active);
   }

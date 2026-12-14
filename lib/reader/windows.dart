@@ -51,18 +51,15 @@ class ReaderWindows {
   static Future<void> _create(Document? document, Session source) async {
     final id = const Uuid().v4();
     final next = Session(Prefs.instance, window: id);
-    if (document == null) {
-      next.current
-        ..title = 'New tab'
-        ..searching = true;
-    } else {
+    if (document != null) {
       next.tabs
         ..clear()
         ..add(document);
     }
     next.mode = source.mode;
-    next.scale = source.scale;
-    next.leading = source.leading;
+    next.textSize = source.textSize;
+    next.lineSpacing = source.lineSpacing;
+    next.marginOffset = source.marginOffset;
     next.hint = false;
     await next.flush();
     await show(id);

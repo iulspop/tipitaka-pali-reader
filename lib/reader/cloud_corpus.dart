@@ -67,9 +67,14 @@ class CloudCorpus extends Corpus {
       String id, int index, String lang, bool variants) async {
     final b = blocks(id)[index];
     final rows = await store.get(b[2]) as List;
-    final trans = lang.isNotEmpty && b[4][lang] != null
-        ? await store.get(b[4][lang]) as List
-        : null;
+    List? trans;
+    if (lang.isNotEmpty && b[4][lang] != null) {
+      try {
+        trans = await store.get(b[4][lang]) as List;
+      } on PackNotDownloaded {
+        // A previously saved Pāḷi volume remains readable offline.
+      }
+    }
     final titles = {for (final h in _byBook[id] ?? <DbRow>[]) h['para_id']};
     return [
       for (final (i, r) in rows.indexed)

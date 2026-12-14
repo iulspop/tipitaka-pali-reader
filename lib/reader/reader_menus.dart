@@ -297,9 +297,6 @@ extension _ReaderMenus on _WorkspaceState {
                         ])));
               }
 
-              final base = paper.style(loc.layout == Layout.interleaved
-                  ? 'pair/pali'
-                  : (readingWidth >= 600 ? 'reader/desktop' : 'reader/mobile'));
               return menuStack([
                 if (script == Script.roman) ...[
                   menuRow(c, 'Typeface',
@@ -320,16 +317,10 @@ extension _ReaderMenus on _WorkspaceState {
                 ],
                 menuRow(c, 'Script', () => scripts(appearance),
                     value: scriptName, dismiss: true),
-                step('Text size', '${(base.fontSize! * s.scale).round()}',
-                    s.scale, .8, 2, 1 / base.fontSize!, (v) => s.scale = v),
-                step(
-                    'Line spacing',
-                    (base.height! * s.leading).toStringAsFixed(2),
-                    s.leading,
-                    .9,
-                    1.6,
-                    .05 / base.height!,
-                    (v) => s.leading = v),
+                step('Text size', '${s.textSize.round()}', s.textSize, 16, 56,
+                    1, (v) => s.textSize = v),
+                step('Line spacing', s.lineSpacing.toStringAsFixed(2),
+                    s.lineSpacing, 1.2, 2.5, .05, (v) => s.lineSpacing = v),
                 step('Margins', '${(baseMargin + s.marginOffset).round()}',
                     s.marginOffset, -12, 48, 4, (v) => s.marginOffset = v),
                 Divider(height: 1, color: paper.rule),
@@ -523,6 +514,14 @@ extension _LayoutMenu on _WorkspaceState {
                 if (langs.isEmpty && corpus is! CloudCorpus)
                   menuRow(c, 'Download a translation', downloads,
                       icon: 'Download', dismiss: true),
+                if (corpus is CloudCorpus &&
+                    (primary.isNotEmpty || (paired && second.isNotEmpty)))
+                  Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      child: Text(
+                          'ePitaka.org AI translation (2026), using Myanmar Nissaya data from Wikipali.org. Check the Pāḷi where it matters.',
+                          style: paper.style('ui/label', paper.muted))),
                 menuAction(c, 'Return to reading', () {
                   s.continuousFlow = continuous;
                   s.setReadingLayout(ReadingLayout(

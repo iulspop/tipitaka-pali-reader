@@ -5,8 +5,8 @@ import 'cloud_corpus.dart';
 
 class OfflinePacks extends StatefulWidget {
   final CloudCorpus corpus;
-  final String book;
-  const OfflinePacks(this.corpus, this.book, {super.key});
+  final String book, language;
+  const OfflinePacks(this.corpus, this.book, this.language, {super.key});
   @override
   State<OfflinePacks> createState() => _OfflinePacksState();
 }
@@ -74,7 +74,7 @@ class _OfflinePacksState extends State<OfflinePacks> {
             child: const Text('Pause download')),
       if (status.isNotEmpty) Text(status),
       choice(corpus.books[widget.book]?.label ?? widget.book,
-          corpus.packs(book: widget.book)),
+          corpus.packs(book: widget.book, language: widget.language)),
       choice('Pāḷi search index', corpus.packs(index: true)),
       choice('Digital Pāḷi Dictionary', corpus.packs(dictionary: true)),
       for (final lang in corpus.languages)

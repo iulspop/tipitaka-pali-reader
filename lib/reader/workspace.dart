@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'dart:io' show Platform;
 import 'cloud_corpus.dart';
+import 'reflections.dart';
 import 'offline_packs.dart';
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
@@ -86,10 +87,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     for (final key in ['Reading layout', 'Appearance', 'Bookmark', 'More'])
       key: GlobalKey()
   };
-  double readingWidth = 0;
   double get baseMargin => wide && loc.layout != Layout.split ? 38 : 25;
   bool paletteOpen = false, tabSearchOpen = false;
-  final tabPreviews = Expando<_TextPreview>();
+  final newTabs = Expando<_TabPage>();
+  bool newTabLibrary = false;
   bool get blankTab => loc.searching && loc.title == 'New tab';
   final branches = <Branch>{};
   final nikayaRows = <Branch, List<Branch>>{};
@@ -158,7 +159,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   double get libraryWidth => constrainedLibraryWidth(preferredLibraryWidth);
   bool get pinned =>
-      wide && library && fitsLibrary && loc.layout != Layout.split;
+      wide &&
+      (blankTab ? newTabLibrary : library) &&
+      fitsLibrary &&
+      loc.layout != Layout.split;
   final indexScroll = ItemScrollController();
   final sectionAnchor = GlobalKey();
   bool libraryFiltering = false;
@@ -290,6 +294,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           category: loc.related.isEmpty
               ? ''
               : corpus.records[loc.related]?['category'] as String? ?? ''));
+    } else if (s.readingLayout == null &&
+        !loc.standalone &&
+        readerLanguages(corpus).contains(mainTranslation)) {
+      // Seed only when the companion exists. Never replace an explicit
+      // single-text layout or force a translation download on native devices.
+      s.setReadingLayout(
+          ReadingLayout(Layout.interleaved, second: mainTranslation));
     }
     reload(reveal: true);
     ReaderWindows.restore();
@@ -666,8 +677,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                             ? _NewTab(
                                                 key: ObjectKey(loc),
                                                 corpus: corpus,
-                                                location: loc,
-                                                previews: tabPreviews,
+                                                session: s,
+                                                names: names,
+                                                divider: leafDivider(0),
+                                                page: newTabs[loc] ??=
+                                                    _TabPage(s),
+                                                documents: simplifiedRows,
                                                 onOpen: open)
                                             : loc.searching
                                                 ? Discovery(

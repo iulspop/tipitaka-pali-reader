@@ -310,9 +310,11 @@ extension _Reading on _WorkspaceState {
     ]);
   }
 
-  double readingInset(double available) =>
-      (math.max(baseMargin, (available - 680) / 2) + s.marginOffset)
-          .clamp(0.0, available * .24);
+  double readingInset(double available) {
+    // Center the column first so wide windows never swallow margin changes.
+    final gutter = math.max(0.0, (available - 900) / 2);
+    return gutter + (baseMargin + s.marginOffset).clamp(0.0, available * .24);
+  }
 
   Future<void> extendPane(bool other, bool before) async {
     final items = other ? partners : lines;
@@ -520,7 +522,6 @@ extension _Reading on _WorkspaceState {
   }
 
   Widget pane(bool other, double available) {
-    if (!other) readingWidth = available;
     final items = other ? partners : lines;
     if (items.isEmpty) return const Center(child: Text('No linked text here.'));
     final inset = readingInset(available);
@@ -679,8 +680,8 @@ extension _Reading on _WorkspaceState {
                                 style: style.copyWith(
                                     color: active && playing ? p.action : null,
                                     fontFamily: translated ? 'TPR Serif' : font,
-                                    fontSize: style.fontSize! * s.scale,
-                                    height: style.height! * s.leading),
+                                    fontSize: s.textSize,
+                                    height: s.lineSpacing),
                                 selected:
                                     word != null && occurrence == line.place.key
                                         ? occurrenceStart
@@ -755,8 +756,8 @@ extension _Reading on _WorkspaceState {
                                               ? (offset, end)
                                               : null,
                                       style: p.style('pair/translation', p('text/translation')).copyWith(
-                                          fontSize: 16 * s.scale,
-                                          height: 1.5 * s.leading))),
+                                          fontSize: s.textSize * 16 / 21,
+                                          height: s.lineSpacing))),
                             for (final m
                                 in marks.where((m) => m.note.isNotEmpty))
                               Align(

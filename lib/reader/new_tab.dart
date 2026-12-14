@@ -21,10 +21,11 @@ const selectedSuttas = [
 
 class _TextPreview {
   final Branch text;
-  final String excerpt;
-  const _TextPreview(this.text, this.excerpt);
+  final String excerpt, translation;
+  const _TextPreview(this.text, this.excerpt, this.translation);
 
-  static Future<_TextPreview> draw(Corpus corpus, Place? previous) async {
+  static Future<_TextPreview> draw(
+      Corpus corpus, Place? previous, String language) async {
     // Sample volumes before documents so uncited works and extra books
     // participate without loading the whole library into memory.
     final books = corpus.books.keys.toList()..shuffle();
@@ -43,169 +44,619 @@ class _TextPreview {
           .firstOrNull
           ?.place
           ?.para;
-      final rows = await corpus.read(start, count: 12);
+      final rows = await corpus.read(start, count: 12, language: language);
       final lines = rows
           .takeWhile((r) => end == null || r.place.para < end)
           .where((r) => !r.heading && r.pali.trim().isNotEmpty);
       if (lines.isNotEmpty) {
-        return _TextPreview(text, lines.take(4).map((r) => r.pali).join(' '));
+        return _TextPreview(text, lines.take(4).map((r) => r.pali).join(' '),
+            lines.take(4).map((r) => r.translation).join(' ').trim());
       }
     }
     throw StateError('No preview available');
   }
 }
 
+// Keep the preview and reading room independent in each open tab.
+class _TabPage {
+  static const preference = 'reader.newTab.readingRoom';
+  bool room;
+  Reflection? verse;
+  _TextPreview? preview;
+  _TabPage(Session session) : room = session.prefs.getBool(preference) ?? false;
+}
+
+const _baskets = [
+  (
+    'Vinaya',
+    'Monastic discipline',
+    [
+      ('The monastic rules', ['Dvem-bhk', 'Dvem-bhni']),
+      ('Offences and procedures', ['Vin-i', 'Vin-ii', 'Vin-ii-b']),
+      ('The Great Division', ['Vin-iii']),
+      ('The Lesser Division', ['Vin-iv']),
+      ('The Appendix', ['Vin-v'])
+    ]
+  ),
+  (
+    'Sutta',
+    'Discourses',
+    [
+      ('Long Discourses', ['Dīgha Nikāya']),
+      ('Middle-Length Discourses', ['Majjhima Nikāya']),
+      ('Connected Discourses', ['Saṃyutta Nikāya']),
+      ('Numbered Discourses', ['Aṅguttara Nikāya']),
+      ('Minor Collection', ['Khuddaka Nikāya'])
+    ]
+  ),
+  (
+    'Abhidhamma',
+    'Higher teachings',
+    [
+      ('Enumeration of Phenomena', ['Dhs']),
+      ('The Book of Analysis', ['Vibh']),
+      ('Elements', ['Dhatuk']),
+      ('Descriptions of Persons', ['Pp']),
+      ('Points of Controversy', ['Kv']),
+      ('Pairs', ['Yam-i', 'Yam-ii', 'Yam-iii']),
+      (
+        'Conditional Relations',
+        ['Paṭṭh-i', 'Paṭṭh-ii', 'Paṭṭh-iii', 'Paṭṭh-iv', 'Paṭṭh-v']
+      )
+    ]
+  )
+];
+
 class _NewTab extends StatefulWidget {
   final Corpus corpus;
-  final Location location;
-  final Expando<_TextPreview> previews;
+  final Session session;
+  final LibraryNames names;
+  final Widget divider;
+  final _TabPage page;
   final ValueChanged<Place> onOpen;
+  final Future<List<Branch>> Function(Branch) documents;
   const _NewTab(
       {super.key,
       required this.corpus,
-      required this.location,
-      required this.previews,
+      required this.session,
+      required this.names,
+      required this.divider,
+      required this.page,
+      required this.documents,
       required this.onOpen});
-
   @override
   State<_NewTab> createState() => _NewTabState();
 }
 
 class _NewTabState extends State<_NewTab> {
-  _TextPreview? get preview => widget.previews[widget.location];
-  String? busy, error;
+  _TabPage get page => widget.page;
+  Paper get p => context.paper;
+  Color get gold => p.mode == TprMode.night
+      ? const Color(0xffdab16f)
+      : const Color(0xffb17d38);
+  bool busy = false;
+  String? error;
+  String? indexTitle;
+  List<Branch> entries = [];
+  List<int>? suggestions;
+  final scroll = ScrollController();
 
-  Future<void> load([String? book, String? ref]) async {
-    if (busy != null) return;
-    setState(() {
-      busy = ref ?? 'draw';
-      error = null;
-    });
-    try {
-      if (book == null) {
-        final next =
-            await _TextPreview.draw(widget.corpus, preview?.text.place);
-        if (mounted) widget.previews[widget.location] = next;
-      } else {
-        final tree = await widget.corpus.tree(book);
-        final selected = tree.firstWhere((b) => b.ref == ref);
-        if (mounted) widget.onOpen(selected.place!);
-      }
-    } catch (_) {
-      error = book == null
-          ? 'Couldn’t load a preview. Try another draw.'
-          : 'Couldn’t open $ref. Try again.';
-    } finally {
-      if (mounted) setState(() => busy = null);
-    }
+  @override
+  void initState() {
+    super.initState();
+    if (page.room) page.verse ??= drawReflection(widget.session.prefs);
   }
 
   @override
-  Widget build(BuildContext context) {
-    final p = context.paper;
-    final sample = preview;
-    final heading =
-        p.style('reader/section-mobile', p.action).copyWith(fontSize: 29);
-    final small = p.style('ui/label', p.muted).copyWith(fontSize: 13);
-    return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 36, 24, 48),
-        child: Center(
-            child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 620),
-                child: Column(children: [
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                        minimumSize: const Size(184, 48)),
-                    onPressed: busy == null ? () => load() : null,
-                    icon: busy == 'draw'
-                        ? const SizedBox.square(
-                            dimension: 17,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : _ToolbarIcon(
-                            'M3 6h2c5 0 8 12 13 12h3m-3-3 3 3-3 3M3 18h2c2 0 3.5-1.8 5-4M14 9c1.4-1.9 2.6-3 4-3h3m-3-3 3 3-3 3',
-                            color: p('text/on-primary'),
-                            stroke: 1.7),
-                    label: Text(sample == null ? 'Random text' : 'Draw again'),
-                  ),
-                  if (error != null)
-                    Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: Text(error!, style: small)),
-                  if (sample != null) ...[
-                    const SizedBox(height: 24),
-                    Text(
-                        sample.text.path
-                            .skip(1)
-                            .where((b) =>
-                                b != sample.text &&
-                                (b.level == 0 || b.place == null))
-                            .map((b) => b.label)
-                            .join('  ›  '),
-                        style: small,
-                        textAlign: TextAlign.center),
-                    const SizedBox(height: 5),
-                    Text(sample.text.title,
-                        style: heading, textAlign: TextAlign.center),
-                    const SizedBox(height: 10),
-                    Text(sample.excerpt,
-                        style: p
-                            .style('reader/desktop')
-                            .copyWith(fontSize: 20, height: 1.5),
-                        maxLines: 4,
-                        overflow: TextOverflow.ellipsis),
-                    const SizedBox(height: 12),
-                    TextButton.icon(
-                        onPressed: busy == null
-                            ? () => widget.onOpen(sample.text.place!)
-                            : null,
-                        iconAlignment: IconAlignment.end,
-                        icon: _ToolbarIcon('M3 12h17m-6-6 6 6-6 6',
-                            color: p.action),
-                        label: const Text('Open text')),
-                  ],
-                  const SizedBox(height: 12),
-                  const BodhiRule(),
-                  Text('Selected suttas', style: heading),
-                  const SizedBox(height: 16),
-                  for (final (book, ref, title, topic) in selectedSuttas) ...[
-                    Divider(height: 1, color: p.rule),
-                    _selection(p, small, book, ref, title, topic),
-                  ]
-                ]))));
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
   }
 
-  Widget _selection(Paper p, TextStyle small, String book, String ref,
-      String title, String topic) {
-    final citation = busy == ref
-        ? const SizedBox.square(
-            dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-        : Text(ref, style: small.copyWith(color: p.action));
-    return InkWell(
-        onTap: busy == null ? () => load(book, ref) : null,
-        child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-            child: LayoutBuilder(builder: (context, bounds) {
-              final compact =
-                  bounds.maxWidth < MediaQuery.textScalerOf(context).scale(445);
-              return Row(children: [
-                if (!compact)
-                  SizedBox(
-                      width: 78,
-                      child: Align(
-                          alignment: Alignment.centerLeft, child: citation)),
-                Expanded(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      if (compact) citation,
-                      Text(title,
-                          style: p.style('reader/desktop').copyWith(
-                              fontSize: compact ? 19 : 21, height: 1.25)),
-                      Text(topic, style: small.copyWith(height: 1.6))
-                    ])),
-                const SizedBox(width: 6),
-                _ToolbarIcon('M10 7l5 5-5 5', color: p.muted, width: 18)
-              ]);
-            })));
+  void showPage(VoidCallback change) {
+    if (scroll.hasClients) scroll.jumpTo(0);
+    setState(() {
+      error = null;
+      indexTitle = null;
+      suggestions = null;
+      page.preview = null;
+      change();
+    });
   }
+
+  void switchPage() => showPage(() {
+        page.room = !page.room;
+        if (page.room) page.verse ??= drawReflection(widget.session.prefs);
+        widget.session.prefs.setBool(_TabPage.preference, page.room);
+      });
+
+  Future<void> load(Future<void> Function() task) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await task();
+    } catch (_) {
+      if (mounted) {
+        setState(() => error = 'Couldn’t load this text. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void draw() => load(() async {
+        final next = await _TextPreview.draw(
+            widget.corpus, page.preview?.text.place, widget.names.language);
+        if (mounted) showPage(() => page.preview = next);
+      });
+
+  void openSutta(int i) => load(() async {
+        final (book, ref, _, _) = selectedSuttas[i];
+        final tree = await widget.corpus.tree(book);
+        final doc = tree.firstWhere((b) => b.ref == ref);
+        if (mounted) widget.onOpen(doc.place!);
+      });
+
+  void browse(String title, List<String> ids) => load(() async {
+        final corpus = widget.corpus;
+        final rows = <Branch>[];
+        for (final id in ids) {
+          final branch = corpus.books[id] ??
+              corpus.root.children
+                  .expand((n) => [n, ...n.children])
+                  .where((n) => n.label == id)
+                  .firstOrNull;
+          if (branch == null) continue;
+          if (branch.simplifiesChildren) {
+            final docs = await widget.documents(branch);
+            if (docs.isNotEmpty) {
+              rows.addAll(docs);
+              continue;
+            }
+          }
+          if (branch.place != null) {
+            rows.add(branch);
+          } else {
+            rows.addAll(
+                corpus.books.values.where((b) => b.path.contains(branch)));
+          }
+        }
+        if (rows.isEmpty) throw StateError('Missing collection');
+        if (mounted) {
+          showPage(() {
+            indexTitle = title;
+            entries = rows;
+          });
+        }
+      });
+
+  TextStyle serif(double size, {Color? color, bool italic = false}) => p
+      .style(
+          italic ? 'reader/section-mobile' : 'reader/desktop', color ?? p.ink)
+      .copyWith(fontSize: size, height: 1.28);
+  TextStyle ui(double size, [Color? color]) => p
+      .style('ui/label', color ?? p.muted)
+      .copyWith(fontSize: size, height: 1.35, letterSpacing: 0);
+  Widget arrow({bool back = false}) =>
+      _ToolbarIcon(back ? 'M21 12H3m7-7-7 7 7 7' : 'M3 12h18m-7-7 7 7-7 7',
+          color: gold);
+  Widget link(Widget child, VoidCallback tap, {double height = 44}) => InkWell(
+      onTap: busy ? null : tap,
+      borderRadius: BorderRadius.circular(5),
+      hoverColor: p.action.withValues(alpha: .055),
+      splashFactory: NoSplash.splashFactory,
+      child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: height),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [child])));
+  Widget textLink(String label, VoidCallback tap,
+          {bool back = false, bool italic = true}) =>
+      link(
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            if (back) ...[arrow(back: true), const SizedBox(width: 10)],
+            Flexible(
+                child: Text(label,
+                    style: italic
+                        ? serif(21, italic: true, color: p('text/translation'))
+                        : ui(16, p.action))),
+            if (!back) ...[const SizedBox(width: 10), arrow()]
+          ]),
+          tap);
+  Widget rule() => Divider(height: 1, thickness: 1, color: p.rule);
+
+  Widget choose({bool underline = false}) => link(
+      Container(
+          padding: underline ? const EdgeInsets.only(bottom: 5) : null,
+          decoration: underline
+              ? BoxDecoration(
+                  border: Border(
+                      bottom: BorderSide(color: gold.withValues(alpha: .8))))
+              : null,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox.square(
+                dimension: 19,
+                child: _ToolbarIcon(
+                    'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c2 0 3-2 4-4m4-6c1-1 2-2 4-2h3m-3-3 3 3-3 3',
+                    color: gold)),
+            const SizedBox(width: 12),
+            Flexible(
+                fit: underline ? FlexFit.loose : FlexFit.tight,
+                child: Text('Choose for me',
+                    style:
+                        serif(21, italic: true, color: p('text/translation')))),
+            if (!underline) arrow()
+          ])),
+      draw,
+      height: underline ? 44 : 61);
+
+  Widget canon(bool wide, bool compact) {
+    final title = Column(children: [
+      Text('Tipiṭaka',
+          style: serif(compact ? 44 : 56, italic: true, color: p.action)),
+      Text('The Three Baskets', style: serif(23, color: p.muted))
+    ]);
+    final random = choose(underline: true);
+    final room = textLink('Reading room', switchPage);
+    final columns = [
+      for (final (name, subtitle, items) in _baskets)
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(name, style: serif(38, italic: true, color: p.action)),
+          const SizedBox(height: 10),
+          Text(subtitle, style: ui(16)),
+          const SizedBox(height: 20),
+          for (final (label, ids) in items)
+            link(
+                SizedBox(
+                    width: double.infinity,
+                    child: Text(label, style: serif(22))),
+                () => browse(label, ids))
+        ])
+    ];
+    final more = [
+      for (final (label, key) in const [
+        ('Commentaries', 'Aṭṭhakathā'),
+        ('Subcommentaries', 'Ṭīkā'),
+        ('Other works', 'Añña')
+      ])
+        link(
+            Row(children: [
+              Expanded(
+                  child: Text(label,
+                      style: serif(22, color: p.action, italic: true))),
+              arrow()
+            ]),
+            () => browse(label, [key]))
+    ];
+    return Column(children: [
+      if (!compact)
+        Row(children: [
+          Expanded(
+              child: Align(alignment: Alignment.centerLeft, child: random)),
+          title,
+          Expanded(child: Align(alignment: Alignment.centerRight, child: room))
+        ])
+      else ...[
+        title,
+        const SizedBox(height: 16),
+        SizedBox(
+            width: double.infinity,
+            child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 8,
+                children: [random, room]))
+      ],
+      SizedBox(height: compact ? 17 : 34),
+      widget.divider,
+      SizedBox(height: wide ? 36 : 22),
+      if (wide)
+        IntrinsicHeight(
+            child:
+                Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (int i = 0; i < 3; i++) ...[
+            if (i > 0) VerticalDivider(width: 60, thickness: 1, color: p.rule),
+            Expanded(child: columns[i])
+          ]
+        ]))
+      else
+        for (final column in columns) ...[
+          Align(alignment: Alignment.centerLeft, child: column),
+          const SizedBox(height: 24)
+        ],
+      if (wide) const SizedBox(height: 36),
+      rule(),
+      const SizedBox(height: 16),
+      if (wide)
+        Row(children: [
+          for (final item in more)
+            Expanded(
+                child: Padding(
+                    padding: const EdgeInsets.only(right: 36), child: item))
+        ])
+      else
+        ...more
+    ]);
+  }
+
+  Widget item(String title, VoidCallback tap, {String ref = ''}) =>
+      Column(children: [
+        rule(),
+        link(
+            Row(children: [
+              if (ref.isNotEmpty)
+                SizedBox(width: 90, child: Text(ref, style: ui(14, p.action))),
+              Expanded(child: Text(title, style: serif(22))),
+              arrow()
+            ]),
+            tap,
+            height: 61)
+      ]);
+
+  Widget curated(int i) {
+    final (_, ref, _, title) = selectedSuttas[i];
+    return item(title, () => openSutta(i), ref: ref);
+  }
+
+  Widget reflection(bool wide) {
+    final verse = page.verse!;
+    final ref = verse.number;
+    final passage = Place('Dhp', verse.paragraph);
+    final lines = verse.lines;
+    final pali = serif(wide ? 32 : 25).copyWith(height: wide ? 47 / 32 : 1.4);
+    final english =
+        serif(wide ? 26 : 21, italic: true, color: p('text/translation'))
+            .copyWith(height: wide ? 47 / 26 : 1.4);
+
+    // Use the same center gutter for the verse and its actions.
+    Widget pair(Widget left, Widget right) => Row(children: [
+          Expanded(child: Align(alignment: Alignment.centerRight, child: left)),
+          SizedBox(width: wide ? 112 : 24),
+          Expanded(child: Align(alignment: Alignment.centerLeft, child: right)),
+        ]);
+    Widget divided(Widget content, double inset) =>
+        Stack(alignment: Alignment.center, children: [
+          content,
+          Positioned(
+              top: inset,
+              bottom: inset,
+              child: SizedBox(width: 1, child: ColoredBox(color: p.rule))),
+        ]);
+    return Column(children: [
+      Text('Dhammapada  ·  $ref',
+          style: serif(21, italic: true, color: p.action)),
+      SizedBox(height: wide ? 41 : 24),
+      if (wide)
+        divided(
+            Column(children: [
+              for (final (original, translation) in lines)
+                pair(Text(original, style: pali, textAlign: TextAlign.right),
+                    Text(translation, style: english)),
+            ]),
+            5)
+      else ...[
+        Text(lines.map((line) => line.$1).join('\n'),
+            style: pali, textAlign: TextAlign.center),
+        const SizedBox(height: 18),
+        Text(lines.map((line) => line.$2).join('\n'),
+            style: english, textAlign: TextAlign.center),
+      ],
+      SizedBox(height: wide ? 62 : 24),
+      divided(
+          pair(
+            link(
+                Text('Another passage',
+                    style: ui(wide ? 17 : 15)
+                        .copyWith(fontWeight: FontWeight.w400),
+                    textAlign: TextAlign.right),
+                () => showPage(
+                    () => page.verse = drawReflection(widget.session.prefs))),
+            textLink('Read in context', () => widget.onOpen(passage),
+                italic: false),
+          ),
+          12),
+      SizedBox(height: wide ? 51 : 24),
+    ]);
+  }
+
+  Widget room(bool wide) {
+    final recent = <String, Location>{};
+    final open = widget.session.tabs.map((tab) => tab.current);
+    for (final l in widget.session.history.followedBy(open)) {
+      if (!l.searching && widget.corpus.books.containsKey(l.place.book)) {
+        // Resume a live tab at its scroll position, even when the history
+        // entry still points to the beginning of the same discourse.
+        recent.putIfAbsent(
+            '${l.place.book}:${l.title}',
+            () =>
+                open
+                    .where((t) =>
+                        !t.searching &&
+                        t.title == l.title &&
+                        t.place.book == l.place.book)
+                    .firstOrNull ??
+                l);
+        if (recent.length == 3) break;
+      }
+    }
+    Widget group(String name, List<Widget> links) =>
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(name, style: serif(31, italic: true, color: p.action)),
+          const SizedBox(height: 22),
+          ...links
+        ]);
+    final resume =
+        group(recent.isEmpty ? 'Suggested readings' : 'Return to reading', [
+      if (recent.isEmpty)
+        for (final i in [1, 2, 3]) curated(i),
+      for (final l in recent.values)
+        item(l.title.split('  ').last, () => widget.session.open(l.copy()),
+            ref: l.title.contains('  ') ? l.title.split('  ').first : '')
+    ]);
+    final explore = group('Explore', [
+      for (final (title, ids) in const [
+        ('The first teachings', [3, 4, 2, 5]),
+        ('Meditation', [1, 0, 2])
+      ])
+        item(
+            title,
+            () => showPage(() {
+                  indexTitle = title;
+                  suggestions = ids;
+                })),
+      rule(),
+      choose()
+    ]);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      textLink('Tipiṭaka', switchPage, back: true),
+      reflection(wide),
+      widget.divider,
+      const SizedBox(height: 24),
+      if (wide)
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: resume),
+          const SizedBox(width: 110),
+          Expanded(child: explore)
+        ])
+      else ...[resume, const SizedBox(height: 32), explore]
+    ]);
+  }
+
+  Widget back() => Align(
+      alignment: Alignment.centerLeft,
+      child:
+          textLink('Back', () => showPage(() {}), back: true, italic: false));
+  Widget preview(_TextPreview sample, bool compact) {
+    final text = sample.text;
+    final path = text.path
+        .skip(1)
+        .where((b) => b != text && (b.level == 0 || b.place == null))
+        .map(widget.names.branch)
+        .join('  /  ');
+    return Column(children: [
+      back(),
+      const SizedBox(height: 24),
+      Text('FROM THE WHOLE LIBRARY',
+          style: ui(13, p.action).copyWith(letterSpacing: 1.8)),
+      const SizedBox(height: 28),
+      widget.divider,
+      const SizedBox(height: 25),
+      Text(widget.names.title(text),
+          textAlign: TextAlign.center,
+          style: serif(compact ? 30 : 43, italic: true, color: p.action)),
+      const SizedBox(height: 12),
+      Text(path, style: ui(16), textAlign: TextAlign.center),
+      const SizedBox(height: 32),
+      Text(sample.excerpt,
+          style: serif(compact ? 21 : 26),
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center),
+      if (sample.translation.isNotEmpty) ...[
+        const SizedBox(height: 18),
+        Text(sample.translation,
+            style: serif(compact ? 19 : 23,
+                italic: true, color: p('text/translation')),
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center)
+      ],
+      const SizedBox(height: 28),
+      widget.divider,
+      const SizedBox(height: 22),
+      Wrap(alignment: WrapAlignment.center, spacing: 48, children: [
+        link(
+            Text('Another text',
+                style: serif(20, italic: true, color: p.muted)),
+            draw),
+        textLink('Open text', () => widget.onOpen(text.place!), italic: false)
+      ])
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, bounds) {
+        final w = bounds.maxWidth;
+        final scaled = MediaQuery.textScalerOf(context);
+        final compact = w < scaled.scale(680);
+        final wide = w >= scaled.scale(960);
+        final pad = compact
+            ? 20.0
+            : math.max(36.0, (w - (page.room ? 1144 : 1200)) / 2);
+        final top = compact
+            ? 24.0
+            : page.room
+                ? 25.0
+                : 50.0;
+        final list = suggestions;
+        return Stack(children: [
+          if (indexTitle != null)
+            ListView.builder(
+                controller: scroll,
+                padding: EdgeInsets.symmetric(
+                    horizontal: math.max(pad, (w - 790) / 2), vertical: top),
+                itemCount: 1 + (list?.length ?? entries.length),
+                itemBuilder: (context, i) {
+                  if (i == 0) {
+                    return Column(children: [
+                      back(),
+                      Text(indexTitle!,
+                          style: serif(compact ? 32 : 46,
+                              color: p.action, italic: true),
+                          textAlign: TextAlign.center),
+                      const SizedBox(height: 40)
+                    ]);
+                  }
+                  if (list != null) return curated(list[i - 1]);
+                  final entry = entries[i - 1];
+                  return item(widget.names.branch(entry),
+                      () => widget.onOpen(entry.place!),
+                      ref: entry.ref);
+                })
+          else
+            SingleChildScrollView(
+                controller: scroll,
+                padding: EdgeInsets.fromLTRB(pad, top, pad, 40),
+                child: SizedBox(
+                    width: double.infinity,
+                    child: page.preview != null
+                        ? Center(
+                            child: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 880),
+                                child: preview(page.preview!, compact)))
+                        : AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 260),
+                            transitionBuilder: (child, animation) {
+                              final reading = child.key == const ValueKey(true);
+                              return SlideTransition(
+                                  position: Tween<Offset>(
+                                          begin: Offset(reading ? 1 : -1, 0),
+                                          end: Offset.zero)
+                                      .animate(CurvedAnimation(
+                                          parent: animation,
+                                          curve: Curves.easeInOut)),
+                                  child: child);
+                            },
+                            child: KeyedSubtree(
+                                key: ValueKey(page.room),
+                                child: page.room
+                                    ? room(wide)
+                                    : canon(wide, compact))))),
+          if (busy) const LinearProgressIndicator(minHeight: 2),
+          if (error != null)
+            Material(
+                color: p.note,
+                child: ListTile(
+                    title: Text(error!),
+                    trailing: IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => setState(() => error = null))))
+        ]);
+      });
 }

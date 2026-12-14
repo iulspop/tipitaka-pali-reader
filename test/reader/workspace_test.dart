@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
@@ -482,6 +483,11 @@ void main() {
     // Existing navigation fixtures assert the original Pāḷi labels.
     await Prefs.instance.setBool('reader.library.translated', false);
     Prefs.currentScriptLanguage = 'ro';
+    // Most fixtures exercise a restored document at paragraph 312.
+    final session = Session(Prefs.instance);
+    session.tabs[0] = Document(Location(const Place('M-i', 312), 'MN 10'));
+    await session.flush();
+    session.dispose();
   });
   testWidgets(
       'Local Pāḷi is preferred and only unsupported sentences reach system TTS',
@@ -1217,7 +1223,15 @@ void main() {
         await tap(find.text('Chanting'));
       }
       if (title == 'Appearance') {
+        t.view.physicalSize = const Size(1920, 900);
+        await t.pumpAndSettle();
+        final body = find.byType(SelectableText).first;
+        final before = t.getRect(body);
         await tap(find.byTooltip('Increase Margins'));
+        expect(t.getRect(body).left, before.left + 4);
+        expect(t.getRect(body).right, before.right - 4);
+        t.view.physicalSize = const Size(1440, 900);
+        await t.pumpAndSettle();
         await tap(find.text('Night'));
         await tap(find.text('Paper'));
       }
@@ -1231,7 +1245,8 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
     final restored = Session(Prefs.instance);
     expect(restored.saved.first.title, 'Test bookmark');
-    expect(restored.marginOffset, 4);
+    expect(restored.mode, TprMode.paper);
+    expect(restored.marginOffset, -8);
     expect(restored.chant, isTrue);
     restored.dispose();
   });
@@ -1244,7 +1259,7 @@ void main() {
         category: 'Aṭṭhakathā', fraction: .62));
     final other = Session(Prefs.instance, window: 'other');
     final layout = other.readingLayout!;
-    final doc = other.current
+    final doc = Location(const Place('M-i', 312), 'MN 10')
       ..related = 'previous'
       ..companion = const Place('previous', 1)
       ..companionProgress = .7;
@@ -1263,6 +1278,70 @@ void main() {
     expect(other.readingLayout!.mode, Layout.split);
     other.dispose();
     s.dispose();
+  });
+
+  test('Legacy defaults upgrade without replacing the restored document',
+      () async {
+    final prefs = Prefs.instance;
+    final saved =
+        jsonDecode(prefs.getString(Session.key)!) as Map<String, dynamic>;
+    saved
+      ..remove('textSize')
+      ..remove('lineSpacing')
+      ..addAll({'scale': 1.0, 'leading': 1.0, 'marginOffset': 0.0});
+    await prefs.setString(Session.key, jsonEncode(saved));
+    final migrated = Session(prefs);
+    expect(migrated.current.title, 'MN 10');
+    expect(migrated.current.searching, isFalse);
+    expect(migrated.textSize, 24);
+    expect(migrated.lineSpacing, 1.48);
+    expect(migrated.marginOffset, -12);
+    migrated.dispose();
+    saved.addAll({'scale': 1.25, 'leading': 1.1, 'marginOffset': 8.0});
+    await prefs.setString(Session.key, jsonEncode(saved));
+    final custom = Session(prefs);
+    expect(custom.textSize, 35);
+    expect(custom.lineSpacing, closeTo(43 / 28 * 1.1, .001));
+    expect(custom.marginOffset, 8);
+    custom.dispose();
+  });
+
+  testWidgets(
+      'Fresh reader pairs Roman Pāḷi and English one document at a time',
+      (t) async {
+    await Prefs.instance.clear();
+    final installed = DatabaseHelper.installedLanguages;
+    DatabaseHelper.installedLanguages = ['en'];
+    addTearDown(() => DatabaseHelper.installedLanguages = installed);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: OpeningFixture())));
+    await t.pumpAndSettle();
+    final session = Session(Prefs.instance);
+    expect(Prefs.currentScriptLanguage, 'ro');
+    expect(session.mainTranslation, 'en');
+    expect(session.translatedTree, isTrue);
+    expect(session.continuousFlow, isFalse);
+    expect(session.readingLayout!.language, isEmpty);
+    expect(session.readingLayout!.second, 'en');
+    expect(session.readingLayout!.mode, Layout.interleaved);
+    expect(find.text('Tipiṭaka'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(session.mode, isNull);
+    expect(session.textSize, 24);
+    expect(session.lineSpacing, 1.48);
+    expect(session.marginOffset, -12);
+    await t.tap(find.text('Reading room'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('SN 56.11'));
+    await t.tap(find.text('SN 56.11'));
+    await t.pumpAndSettle();
+    final body = t.widget<SelectableText>(find.byType(SelectableText).first);
+    expect(body.textSpan!.style!.fontSize, 24);
+    expect(body.textSpan!.style!.height, 1.48);
+    expect(find.textContaining('On one occasion', findRichText: true),
+        findsOneWidget);
+    expect(find.text('Both benefits'), findsNothing);
+    session.dispose();
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(
@@ -1378,6 +1457,75 @@ void main() {
     session.dispose();
   });
 
+  testWidgets(
+      'New tab views remember the last choice and open collection entries',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 920);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await Prefs.instance.clear();
+    final boundary = GlobalKey();
+    Future<void> launch() async {
+      await t.pumpWidget(RepaintBoundary(
+          key: boundary,
+          child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              home: Workspace(corpus: LibraryFixture()))));
+      await t.pumpAndSettle();
+    }
+
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    await launch();
+    await capture(t, boundary, 'canon-paper');
+    await tap(find.text('Reading room'));
+    final original = t.getRect(find.text('Na hi verena verāni,'));
+    final translation = t.getRect(find.text('For enmities are never appeased'));
+    expect(original.right, t.getRect(find.text('Another passage')).right);
+    expect(translation.left, t.getRect(find.text('Read in context')).left);
+    expect(original.center.dy, closeTo(translation.center.dy, 1));
+    await tap(find.text('Another passage'));
+    expect(find.text('Dhammapada  ·  183'), findsOneWidget);
+    expect(find.text('Suggested readings'), findsOneWidget);
+    await tap(find.byTooltip('New tab').last);
+    expect(find.text('Read in context'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+    final session = Session(Prefs.instance)..mode = TprMode.night;
+    await session.flush();
+    session.dispose();
+    await launch();
+    expect(find.text('Read in context'), findsOneWidget);
+    await capture(t, boundary, 'room-night');
+    final citation = find.textContaining('Dhammapada  ·  ');
+    final initial = t.widget<Text>(citation).data;
+    await tap(find.text('Another passage'));
+    final second = t.widget<Text>(citation).data;
+    expect(second, isNot(initial));
+    expect(t.getCenter(find.text('Another passage')).dx,
+        lessThan(t.getCenter(find.text('Read in context')).dx));
+    t.view.physicalSize = const Size(390, 844);
+    await t.pumpAndSettle();
+    await capture(t, boundary, 'room-phone');
+    expect(t.getCenter(find.text('Another passage')).dx,
+        lessThan(t.getCenter(find.text('Read in context')).dx));
+    t.view.physicalSize = const Size(1440, 920);
+    await t.pumpAndSettle();
+    await tap(find.text('Another passage'));
+    expect(t.widget<Text>(citation).data, isNot(isIn([initial, second])));
+    await tap(find.text('Tipiṭaka'));
+    await tap(find.byTooltip('New tab').last);
+    expect(find.text('The Three Baskets'), findsOneWidget);
+    await capture(t, boundary, 'canon-night');
+    await tap(find.text('Middle-Length Discourses'));
+    await tap(find.text('MN 10'));
+    expect(find.byType(SelectableText), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('New tab draws from all collections before opening a text',
       (t) async {
     t.view.devicePixelRatio = 1;
@@ -1400,25 +1548,31 @@ void main() {
     await t.pumpAndSettle();
     await capture(t, boundary, 'new-tab-mobile');
     expect(find.byType(TextField), findsNothing);
-    expect(find.text('Selected suttas'), findsOneWidget);
-    await tap(find.text('Random text'));
+    expect(find.text('Tipiṭaka'), findsOneWidget);
+    await tap(find.text('Choose for me'));
     expect(find.text('Open text').hitTestable(), findsOneWidget);
     t.view.physicalSize = const Size(1340, 900);
     await t.pumpAndSettle();
     await capture(t, boundary, 'new-tab-preview');
     final extra = find.text('Saddanīti preview');
     final firstExtra = extra.evaluate().isNotEmpty;
-    await tap(find.text('Draw again'));
+    await tap(find.text('Another text'));
     expect(extra, firstExtra ? findsNothing : findsOneWidget);
-    if (firstExtra) await tap(find.text('Draw again'));
+    if (firstExtra) await tap(find.text('Another text'));
     expect(extra, findsOneWidget);
     expect(find.text('New tab'), findsOneWidget);
     await tap(find.text('Open text'));
-    expect(find.text('Draw again'), findsNothing);
+    expect(find.text('Another text'), findsNothing);
     expect(find.textContaining('Saddanīti preview', findRichText: true),
         findsWidgets);
     await tap(find.byTooltip('Back'));
     expect(extra, findsOneWidget);
+    await tap(find.text('Back'));
+    await tap(find.text('Reading room'));
+    await capture(t, boundary, 'reading-room');
+    await tap(find.text('Another passage'));
+    expect(find.textContaining('183'), findsWidgets);
+    await tap(find.text('Meditation'));
     await tap(find.text('Foundations of mindfulness'));
     expect(find.byType(SelectableText), findsWidgets);
     await t.pumpWidget(const SizedBox.shrink());
@@ -1458,7 +1612,7 @@ void main() {
     await press(LogicalKeyboardKey.keyT);
     expect(find.text('New tab'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    expect(find.text('Random text'), findsOneWidget);
+    expect(find.text('Choose for me'), findsOneWidget);
     await press(LogicalKeyboardKey.keyL);
     expect(t.widget<TextField>(find.byType(TextField).last).focusNode!.hasFocus,
         isTrue);
@@ -2540,9 +2694,16 @@ void main() {
         expect(find.text('and how?'), findsNothing);
         await mouse.removePointer();
       }
-      final start = t.getTopLeft(find.byType(SelectableText).first);
-      await t.tapAt(start +
-          Offset(t.getSize(find.byType(SelectableText).first).width * .5, 12));
+      final editable = t
+          .state<EditableTextState>(find.byType(EditableText).first)
+          .renderEditable;
+      final word = width == 1340 ? 'bhikkhu' : 'Kathañca';
+      final offset = editable.text!.toPlainText().indexOf(word);
+      final box = editable
+          .getBoxesForSelection(TextSelection(
+              baseOffset: offset, extentOffset: offset + word.length))
+          .first;
+      await t.tapAt(editable.localToGlobal(box.toRect().center));
       await t.pumpAndSettle();
       expect(find.text(width == 1340 ? 'monk' : 'and how?'), findsOneWidget);
       if (width == 1340) {
