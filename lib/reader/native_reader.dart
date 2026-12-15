@@ -11,6 +11,8 @@ import 'workspace.dart' show Workspace, readerAudioUrl;
 List<String> get installedReaderLanguages => DatabaseHelper.installedLanguages;
 bool get localSearchReady => DatabaseHelper.sentenceSearchAvailable;
 
+void syncBrowserTheme(Color page) {}
+
 class ReaderHome extends StatefulWidget {
   final WidgetBuilder fallback;
   const ReaderHome({required this.fallback, super.key});

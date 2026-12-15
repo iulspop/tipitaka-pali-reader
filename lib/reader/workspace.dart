@@ -728,6 +728,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             (MediaQuery.platformBrightnessOf(context) == Brightness.dark
                 ? TprMode.night
                 : TprMode.paper));
+    if (kIsWeb) syncBrowserTheme(p.page);
 
     return Theme(
         data: p.theme,

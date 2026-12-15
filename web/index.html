@@ -17,6 +17,15 @@
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="Read and study the Pāḷi Tipiṭaka.">
 
+  <!-- Match Safari's page margins before Flutter restores the reader theme. -->
+  <meta name="color-scheme" content="light dark">
+  <style>
+    html, body { background-color: #fffdf6; }
+    @media (prefers-color-scheme: dark) {
+      html, body { background-color: #171512; }
+    }
+  </style>
+
   <!-- iOS meta tags & icons -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
