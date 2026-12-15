@@ -53,33 +53,18 @@ export const keyFor = async (text) =>
 const read = async (env, key) => (await env.AUDIO.get(key))?.json();
 
 async function acquire(env, key, text) {
-  const limit = Number(env.DAILY_CHARS);
-  if (!env.ELEVENLABS_API_KEY || !Number.isSafeInteger(limit) || limit <= 0)
-    return 503;
-  // One atomic statement prevents duplicate deliveries and simultaneous
-  // readers from both reserving a take or overspending the UTC day.
+  if (!env.ELEVENLABS_API_KEY) return 503;
+  // Reserve the take atomically across listeners and queue deliveries.
   const result = await env.DB.prepare(
     `
     INSERT INTO attempts(job, chars)
     SELECT ?1, ?2 WHERE NOT EXISTS
       (SELECT 1 FROM attempts WHERE job=?1 AND failure IS NULL AND started > unixepoch()-900)
-    AND (SELECT coalesce(sum(chars),0) FROM attempts
-         WHERE started >= unixepoch('now','start of day')) + ?2 <= ?3
     RETURNING id`,
   )
-    .bind(key, text.length, limit)
+    .bind(key, text.length)
     .first();
-  if (!result) {
-    if (
-      await env.DB.prepare(
-        "SELECT 1 FROM attempts WHERE job=? AND failure IS NULL AND started > unixepoch()-900",
-      )
-        .bind(key)
-        .first()
-    )
-      return 202;
-    return 429;
-  }
+  if (!result) return 202;
   // Close the race with a completion between the initial read and reservation.
   try {
     return (await read(env, key)) ?? (await generate(env, key, text));
@@ -117,7 +102,7 @@ async function serve(request, env) {
     return segment(env.AUDIO, master, chapter.offsets.get(index), group.length);
   const shortKey = await keyFor(group);
   const cached = await read(env, shortKey);
-  // The foreground gets first claim on the budget. Enqueue the full document
+  // Enqueue the full document
   // only after a successful start, including when starting in the middle.
   const take = cached ?? (await acquire(env, shortKey, group));
   if (typeof take === "number") return new Response(null, { status: take });

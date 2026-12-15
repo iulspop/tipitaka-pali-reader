@@ -2,8 +2,7 @@
 
 The Flutter reader sends an empty POST to `/v1/{catalog sha256}/{group index}`.
 Only documents installed by the publisher in the private R2 bucket can trigger
-synthesis. Anyone with a catalog ID can play that document and trigger spending
-within the shared limit. There is no listener credential or arbitrary text input.
+synthesis. Anyone with a catalog ID can play that document and spend ElevenLabs credits. There is no listener credential or arbitrary text input.
 
 ## Run without spending credits
 
@@ -63,10 +62,9 @@ wrangler deploy --config dist/tpr_audio/wrangler.json
 
 The Worker can serve stored takes without a provider secret. To enable paid
 synthesis, use `wrangler secret put ELEVENLABS_API_KEY --name tpr-audio` with
-a dedicated, capped service credential. Review DAILY_CHARS before activation.
-The pilot setting is 25,000 input characters per UTC day across all previews,
-complete takes and retries. This is a character allowance, not a dollar cap.
-Set it to zero to pause synthesis. R2 storage and request costs are separate.
+a dedicated service credential. TPR imposes no daily character cap. Public
+requests can consume all available credits and trigger any overage billing
+enabled on the provider account. R2 storage and request costs are separate.
 
 Both app entry points default to https://tpr-audio.polyanova.workers.dev. To override, set `TPR_AUDIO_URL` to the Worker origin without a trailing slash in the
 environment for `python3 tools/reader_cloud/build_web.py`, or pass
@@ -82,10 +80,8 @@ platforms. An explicitly empty Dart define retains the earlier voice menu.
 - Queue jobs start with the requested part of a book, then wrap around. Each
   take fits 9,500 UTF-16 units unless a single group requires up to 10,000.
   A changed text, model, voice, settings, or recipe revision gets a fresh key.
-- In-flight reservations suppress duplicates for up to 15 minutes. A reported failure releases the lock and records a sanitized code in attempts.failure. Failed calls
-  still count against the daily allowance. The queue processes one take at
-  a time. After budget exhaustion, request an uncached group again on a
-  later day. Ordinary playback falls back to device speech. Recording reports
+- In-flight reservations suppress duplicates for up to 15 minutes. A reported failure releases the lock and records a sanitized code in attempts.failure. The queue
+  processes one take at a time. Ordinary playback falls back to device speech. Recording reports
   errors so a failed request cannot silently change the voice in an MP4.
 - The Worker publishes the timing manifest only after storing all PCM blocks.
   There is no automatic eviction of obsolete takes, previews or orphan blocks.

@@ -13,7 +13,6 @@ export default defineConfig({
         id: "1d815fad-fc9f-49ab-8cab-5bddc9969c27",
       }),
       JOBS: bindings.queue({ name: "tpr-narration" }),
-      DAILY_CHARS: bindings.text("25000"),
     },
     triggers: [
       triggers.queue({

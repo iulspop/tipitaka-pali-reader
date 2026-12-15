@@ -13,7 +13,7 @@ test("keyless requests share previews and one background bilingual performance",
     modules: true,
     scriptPath: "worker.mjs",
     compatibilityDate: "2026-07-30",
-    bindings: { ELEVENLABS_API_KEY: "fake", DAILY_CHARS: "120" },
+    bindings: { ELEVENLABS_API_KEY: "fake" },
     d1Databases: ["DB"],
     r2Buckets: ["AUDIO"],
     queueProducers: { JOBS: "jobs" },
@@ -111,7 +111,7 @@ test("keyless requests share previews and one background bilingual performance",
   assert.equal(data.at(-1), 3);
   assert.deepEqual(calls, [groups[0], groups.join("\n\n")]);
   await db
-    .prepare("INSERT INTO attempts(job, chars) VALUES ('other',120)")
+    .prepare("INSERT INTO attempts(job, chars) VALUES ('other',25001)")
     .run();
   assert.equal((await get(0)).status, 200);
   const changed = JSON.stringify(["New translation"]);
@@ -123,6 +123,7 @@ test("keyless requests share previews and one background bilingual performance",
         method: "POST",
       })
     ).status,
-    429,
+    200,
   );
+  assert.equal(calls.at(-1), "New translation");
 });

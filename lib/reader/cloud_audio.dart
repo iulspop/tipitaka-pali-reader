@@ -69,9 +69,6 @@ class CloudAudio {
           throw const ElevenError(
               'George is not available for this edition yet.');
         }
-        if (response.statusCode == 429) {
-          throw const ElevenError('Today’s narration limit has been reached.');
-        }
         if (response.statusCode != 200) break;
         final data = response.bodyBytes;
         final end = 4 + ByteData.sublistView(data).getUint32(0);
