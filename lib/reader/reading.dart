@@ -975,6 +975,14 @@ class _Line extends StatefulWidget {
 class _LineState extends State<_Line> {
   final taps = <TapGestureRecognizer>[];
   final hoverLink = LayerLink();
+
+  // EditableText replaces the selection overlay when its builder changes.
+  // Keep the callback identity stable across playback ticks so an in-flight
+  // tap finishes on the same menu, using the latest ranges and actions.
+  late EditableTextContextMenuBuilder menuContent;
+  Widget buildSelectionMenu(BuildContext context, EditableTextState editor) =>
+      menuContent(context, editor);
+
   Offset? secondaryPoint;
   bool touching = false;
   TextSpan? heldSpan;
@@ -1209,6 +1217,107 @@ class _LineState extends State<_Line> {
       }
     }
     final span = heldSpan ?? TextSpan(style: widget.style, children: parts);
+    menuContent = (c, state) {
+      final selection = state.textEditingValue.selection;
+      final point = secondaryPoint;
+      // A right click inside an existing selection can be several words
+      // away from its start. Hit test the actual glyphs, including wraps.
+      final render = state.renderEditable;
+      final local = point == null ? null : render.globalToLocal(point);
+      final position = point == null
+          ? selection.start
+          : render.getPositionForPoint(point).offset;
+      final hit = ranges
+          .where((r) =>
+              position >= r.$1 &&
+              position <= r.$2 &&
+              (local == null
+                  ? !selection.isCollapsed && r.$1 < selection.end
+                  : render
+                      .getBoxesForSelection(
+                          TextSelection(baseOffset: r.$1, extentOffset: r.$2))
+                      .any((box) => box.toRect().contains(local))))
+          .firstOrNull;
+      final read = widget.onRead;
+      var started = false;
+      final items = [
+        if (hit != null && read != null)
+          ContextMenuButtonItem(
+              label: 'Read from here',
+              onPressed: () {
+                if (started) return;
+                started = true;
+                heldSpan = null;
+                ContextMenuController.removeAny();
+                if (state.mounted) {
+                  state.hideToolbar();
+                  state.widget.focusNode.unfocus();
+                }
+                read(hit.$3);
+              }),
+        ...state.contextMenuButtonItems,
+        if (!selection.isCollapsed)
+          ContextMenuButtonItem(
+              label: 'Save or share',
+              onPressed: () {
+                state.hideToolbar();
+                if (widget.script != Script.roman || delta != 0) {
+                  final span = ranges.where(
+                      (r) => r.$1 < selection.end && r.$2 > selection.start);
+                  if (span.isNotEmpty) {
+                    widget.onSelection(
+                        text.substring(span.first.$3, span.last.$4),
+                        span.first.$3);
+                    return;
+                  }
+                }
+                widget.onSelection(
+                    selection.textInside(state.textEditingValue.text),
+                    selection.start);
+              })
+      ];
+      if (point == null &&
+          MediaQuery.sizeOf(c).width < 600 &&
+          hit != null &&
+          read != null) {
+        final anchors = state.contextMenuAnchors;
+        return TextSelectionToolbar(
+            anchorAbove: anchors.primaryAnchor,
+            anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
+            children: [
+              // Selection handles can win the tap gesture on iOS.
+              // Listen for a release inside the button as well as the
+              // accessible button action, and dispatch only once.
+              Builder(
+                  builder: (button) => Listener(
+                      behavior: HitTestBehavior.opaque,
+                      onPointerUp: (event) {
+                        if (event.kind == ui.PointerDeviceKind.touch &&
+                            button.mounted &&
+                            button.size!.contains(event.localPosition)) {
+                          items.first.onPressed?.call();
+                        }
+                      },
+                      child: TextButton(
+                          onPressed: items.first.onPressed,
+                          style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48)),
+                          child: const Text('Read from here')))),
+              for (final item in items.skip(1))
+                TextButton(
+                    onPressed: item.onPressed,
+                    style:
+                        TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                    child: Text(
+                        AdaptiveTextSelectionToolbar.getButtonLabel(c, item)))
+            ]);
+      }
+      if (point == null) {
+        return AdaptiveTextSelectionToolbar.buttonItems(
+            anchors: state.contextMenuAnchors, buttonItems: items);
+      }
+      return _PassageMenu(point, items, p);
+    };
     final selectable = Listener(
         onPointerCancel: endTouch,
         onPointerUp: endTouch,
@@ -1253,121 +1362,18 @@ class _LineState extends State<_Line> {
         },
         child: SelectableText.rich(span,
             onSelectionChanged: (selection, cause) {
-              if (heldSpan != null &&
-                  !selection.isCollapsed &&
-                  cause == SelectionChangedCause.longPress) {
-                context
-                    .findAncestorStateOfType<_WorkspaceState>()
-                    ?.detachPlayback();
-              }
-            },
+          if (heldSpan != null &&
+              !selection.isCollapsed &&
+              cause == SelectionChangedCause.longPress) {
+            context
+                .findAncestorStateOfType<_WorkspaceState>()
+                ?.detachPlayback();
+          }
+        },
             selectionColor:
                 Color.alphaBlend(p.action.withValues(alpha: .09), p.selected),
             textAlign: widget.center ? TextAlign.center : TextAlign.start,
-            contextMenuBuilder: (c, state) {
-              final selection = state.textEditingValue.selection;
-              final point = secondaryPoint;
-              // A right click inside an existing selection can be several words
-              // away from its start. Hit test the actual glyphs, including wraps.
-              final render = state.renderEditable;
-              final local = point == null ? null : render.globalToLocal(point);
-              final position = point == null
-                  ? selection.start
-                  : render.getPositionForPoint(point).offset;
-              final hit = ranges
-                  .where((r) =>
-                      position >= r.$1 &&
-                      position <= r.$2 &&
-                      (local == null
-                          ? !selection.isCollapsed && r.$1 < selection.end
-                          : render
-                              .getBoxesForSelection(TextSelection(
-                                  baseOffset: r.$1, extentOffset: r.$2))
-                              .any((box) => box.toRect().contains(local))))
-                  .firstOrNull;
-              final read = widget.onRead;
-              var started = false;
-              final items = [
-                if (hit != null && read != null)
-                  ContextMenuButtonItem(
-                      label: 'Read from here',
-                      onPressed: () {
-                        if (started) return;
-                        started = true;
-                        heldSpan = null;
-                        ContextMenuController.removeAny();
-                        if (state.mounted) {
-                          state.hideToolbar();
-                          state.widget.focusNode.unfocus();
-                        }
-                        read(hit.$3);
-                      }),
-                ...state.contextMenuButtonItems,
-                if (!selection.isCollapsed)
-                  ContextMenuButtonItem(
-                      label: 'Save or share',
-                      onPressed: () {
-                        state.hideToolbar();
-                        if (widget.script != Script.roman || delta != 0) {
-                          final span = ranges.where((r) =>
-                              r.$1 < selection.end && r.$2 > selection.start);
-                          if (span.isNotEmpty) {
-                            widget.onSelection(
-                                text.substring(span.first.$3, span.last.$4),
-                                span.first.$3);
-                            return;
-                          }
-                        }
-                        widget.onSelection(
-                            selection.textInside(state.textEditingValue.text),
-                            selection.start);
-                      })
-              ];
-              if (point == null &&
-                  MediaQuery.sizeOf(c).width < 600 &&
-                  hit != null &&
-                  read != null) {
-                final anchors = state.contextMenuAnchors;
-                return TextSelectionToolbar(
-                    anchorAbove: anchors.primaryAnchor,
-                    anchorBelow:
-                        anchors.secondaryAnchor ?? anchors.primaryAnchor,
-                    children: [
-                      // Selection handles can win the tap gesture on iOS.
-                      // Listen for a release inside the button as well as the
-                      // accessible button action, and dispatch only once.
-                      Builder(
-                          builder: (button) => Listener(
-                              behavior: HitTestBehavior.opaque,
-                              onPointerUp: (event) {
-                                if (event.kind == ui.PointerDeviceKind.touch &&
-                                    button.mounted &&
-                                    button.size!
-                                        .contains(event.localPosition)) {
-                                  items.first.onPressed?.call();
-                                }
-                              },
-                              child: TextButton(
-                                  onPressed: items.first.onPressed,
-                                  style: TextButton.styleFrom(
-                                      minimumSize: const Size(48, 48)),
-                                  child: const Text('Read from here')))),
-                      for (final item in items.skip(1))
-                        TextButton(
-                            onPressed: item.onPressed,
-                            style: TextButton.styleFrom(
-                                minimumSize: const Size(48, 48)),
-                            child: Text(
-                                AdaptiveTextSelectionToolbar.getButtonLabel(
-                                    c, item)))
-                    ]);
-              }
-              if (point == null) {
-                return AdaptiveTextSelectionToolbar.buttonItems(
-                    anchors: state.contextMenuAnchors, buttonItems: items);
-              }
-              return _PassageMenu(point, items, p);
-            }));
+            contextMenuBuilder: buildSelectionMenu));
     if (spokenRange != null) revealSpokenWord(spokenRange);
     final line = _LineMarker(
         inset: MediaQuery.sizeOf(context).width < 600 ? 7 : 17,

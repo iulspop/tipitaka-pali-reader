@@ -1134,8 +1134,17 @@ void main() {
         await touch.cancel();
       }
       await t.pumpAndSettle();
-      await t.tap(find.text('Read from here'));
+      // A narration highlight or a mobile viewport update can rebuild the
+      // reader between finger-down and finger-up on the selection menu.
+      final action = find.text('Read from here');
+      final press = await t.startGesture(t.getCenter(action));
+      for (var i = 0; i < 3; i++) {
+        t.element(find.byType(Workspace)).markNeedsBuild();
+        await t.pump(const Duration(milliseconds: 32));
+      }
+      await press.up();
       await t.pumpAndSettle();
+      expect(action, findsNothing);
       expect(spoken.single, 'have I heard.');
       await t.pumpWidget(const SizedBox.shrink());
     },
