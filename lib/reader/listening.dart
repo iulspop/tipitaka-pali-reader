@@ -80,6 +80,22 @@ class _Track {
     }
   }
 
+  int? nextAudioPosition(int position, List<String> languages, _Ending ending) {
+    for (var next = position + 1; next < rows.length * 2; next++) {
+      if (next.isEven &&
+          ending == _Ending.section &&
+          loopStart(next ~/ 2) != null) {
+        return null;
+      }
+      final pali = next.isEven;
+      if (!languages.any((language) => (language == TtsPlan.pali) == pali)) {
+        continue;
+      }
+      if (audioPlan.index.containsKey(next)) return next;
+    }
+    return null;
+  }
+
   int? loopStart(int nextIndex) {
     if (nextIndex != rows.length && !starts.contains(nextIndex)) return null;
     return starts.where((start) => start < nextIndex).lastOrNull;

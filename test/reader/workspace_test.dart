@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tipitaka_pali/reader/eleven.dart';
+import 'package:tipitaka_pali/reader/speech_pcm.dart';
 import 'package:tipitaka_pali/reader/cloud_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
@@ -32,6 +33,22 @@ class TestOnlineAudio implements VoiceAudio {
 
   @override
   void stop() {}
+}
+
+class TestQueue extends TestOnlineAudio implements QueuedAudio {
+  final played = <SpeechPcm>[];
+  final queued = <SpeechPcm?>[];
+  @override
+  bool get canQueue => true;
+  @override
+  Future<void> playQueued(SpeechPcm clip, void Function(double) tick,
+      Future<SpeechPcm?> Function() next) async {
+    played.add(clip);
+    queued.add(await next());
+  }
+
+  @override
+  void dispose() {}
 }
 
 class TestVoice extends ReaderVoice {
@@ -650,6 +667,55 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final languages in const [
+    ['pali'],
+    ['en'],
+    ['pali', 'en']
+  ]) {
+    testWidgets('George queues the next audible sentence for $languages',
+        (t) async {
+      mockPlayback(t);
+      final installed = DatabaseHelper.installedLanguages;
+      DatabaseHelper.installedLanguages = ['en'];
+      addTearDown(() => DatabaseHelper.installedLanguages = installed);
+      final session = Session(Prefs.instance);
+      session.current
+        ..layout = Layout.interleaved
+        ..companionLanguage = 'en';
+      await session.flush();
+      session.dispose();
+      Prefs.ttsLanguages = languages;
+      final (rows, _, _) = await narrationRows(
+          ListeningFixture(), const Place('M-i', 313), 'en', false, () => true);
+      final text = AudioPlan(rows).groups.single.text;
+      final header =
+          utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
+      final audio = TestQueue();
+      final engine = ElevenReader(
+          audio,
+          MockClient((r) async => http.Response.bytes([
+                ...(ByteData(4)..setUint32(0, header.length))
+                    .buffer
+                    .asUint8List(),
+                ...header,
+                ...Uint8List(480 * text.length)
+              ], 200)));
+      await t.pumpWidget(MaterialApp(
+          home: Workspace(
+              audioUrl: 'https://audio.test',
+              corpus: ListeningFixture(),
+              voiceFactory: (_) => null,
+              elevenFactory: () => engine)));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Listen'));
+      await t.pumpAndSettle();
+      expect(audio.played, hasLength(2 * languages.length));
+      expect(audio.queued, [...audio.played.skip(1), null]);
+      expect(audio.plays, 0);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('Only a cache miss starts the generation timer', (t) async {
     mockPlayback(t);
     Prefs.ttsLanguages = ['pali'];
@@ -983,8 +1049,14 @@ void main() {
         .first;
     await t.longPressAt(render.localToGlobal(glyph.toRect().center));
     await t.pumpAndSettle();
-    await t.tap(find.text('Read from here'));
+    final touch =
+        await t.startGesture(t.getCenter(find.text('Read from here')));
+    // Moving beyond tap slop while still inside the button cancels a
+    // normal TextButton tap. The selection command should still work once.
+    await touch.moveBy(const Offset(24, 0));
+    await touch.up();
     await t.pumpAndSettle();
+    expect(find.text('Read from here'), findsNothing);
     expect(spoken.single,
         startsWith(SpeechMap('pana,', start: 0, pali: true).text));
     expect(find.byTooltip('Locate playback'), findsOneWidget);

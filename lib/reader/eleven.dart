@@ -67,6 +67,14 @@ class ElevenError implements Exception {
   const ElevenError(this.message);
 }
 
+/// Schedule a known successor without waiting for the previous end event.
+abstract interface class QueuedAudio {
+  bool get canQueue;
+  Future<void> playQueued(SpeechPcm clip, void Function(double) tick,
+      Future<SpeechPcm?> Function() next);
+  void dispose();
+}
+
 abstract interface class PcmOutput {
   Future<void> playPcm(SpeechPcm clip, double rate, void Function(double) tick,
       {required bool continues});
@@ -175,6 +183,7 @@ class ElevenReader {
 
   void dispose() {
     disconnect();
+    if (audio case final QueuedAudio output) output.dispose();
     client.close();
   }
 

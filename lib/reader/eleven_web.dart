@@ -10,12 +10,102 @@ import 'clip_audio.dart';
 
 ElevenReader createEleven() => ElevenReader(_BrowserAudio(), http.Client());
 
-class _BrowserAudio implements VoiceAudio, GestureAudio {
+class _Scheduled {
+  final SpeechPcm clip;
+  final web.AudioBufferSourceNode source;
+  final double start, end;
+  final done = Completer<void>();
+
+  _Scheduled(this.clip, this.source, this.start, this.end) {
+    source.onended = (() => finish()).toJS;
+    source.start(start);
+  }
+
+  void finish() {
+    source.onended = null;
+    source.disconnect();
+    if (!done.isCompleted) done.complete();
+  }
+
+  void cancel() {
+    if (done.isCompleted) return;
+    source.stop();
+    finish();
+  }
+}
+
+class _BrowserAudio implements VoiceAudio, GestureAudio, QueuedAudio {
+  web.AudioContext? _context;
+  _Scheduled? _current, _next;
+
+  @override
+  bool get canQueue => _context?.state == 'running' && ClipAudio.play == null;
+
+  _Scheduled schedule(SpeechPcm clip, double? after) {
+    final context = _context!;
+    final bytes = ByteData.sublistView(clip.bytes);
+    final buffer =
+        context.createBuffer(1, bytes.lengthInBytes ~/ 2, SpeechPcm.hz);
+    final samples = buffer.getChannelData(0).toDart;
+    for (var i = 0; i < samples.length; i++) {
+      samples[i] = bytes.getInt16(i * 2, Endian.little) / 32768;
+    }
+    final source = context.createBufferSource()..buffer = buffer;
+    source.connect(context.destination);
+    final now = context.currentTime;
+    final start = after != null && after > now ? after : now;
+    return _Scheduled(clip, source, start, start + buffer.duration);
+  }
+
+  Future<void> queueAfter(
+      _Scheduled current, Future<SpeechPcm?> Function() next) async {
+    final clip = await next();
+    if (clip == null || _current != current || current.done.isCompleted) return;
+    _next = schedule(clip, current.end);
+  }
+
+  @override
+  Future<void> playQueued(SpeechPcm clip, void Function(double) tick,
+      Future<SpeechPcm?> Function() next) async {
+    final queued = _next;
+    _next = null;
+    if (queued?.clip != clip) queued?.cancel();
+    final current = _current =
+        queued != null && queued.clip == clip ? queued : schedule(clip, null);
+    unawaited(queueAfter(current, next));
+    final timer = Timer.periodic(const Duration(milliseconds: 40), (_) {
+      final elapsed = _context!.currentTime - current.start;
+      if (elapsed >= 0) tick(elapsed);
+    });
+    try {
+      await current.done.future;
+    } finally {
+      timer.cancel();
+      if (_current == current) _current = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    stop();
+    _context?.close();
+  }
+
   // Start the same element inside the mobile tap, before any network awaits.
   bool _unlocked = false;
   @override
   void unlock() {
-    if (_unlocked || _done != null || ClipAudio.play != null) return;
+    if (ClipAudio.play != null) return;
+    try {
+      final context = _context ??= web.AudioContext();
+      if (context.state != 'running') {
+        unawaited(
+            context.resume().toDart.then<void>((_) {}, onError: (Object _) {}));
+      }
+    } catch (_) {
+      // Older browsers can still use the unlocked media element.
+    }
+    if (_unlocked || _done != null) return;
     _unlocked = true;
     final silence = SpeechPcm.trim(Uint8List(2400)).wav();
     _player.src = 'data:audio/wav;base64,${base64Encode(silence)}';
@@ -29,6 +119,9 @@ class _BrowserAudio implements VoiceAudio, GestureAudio {
 
   @override
   void stop() {
+    _current?.cancel();
+    _next?.cancel();
+    _current = _next = null;
     ClipAudio.stop?.call();
     final done = _done;
     _done = null;

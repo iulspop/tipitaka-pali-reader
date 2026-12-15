@@ -8,6 +8,15 @@ class SpeechPcm {
   final double leadingSeconds;
   const SpeechPcm._(this.bytes, this.leadingSeconds);
 
+  // Cloud groups are adjacent ranges of the same take. Trimming each one
+  // separately would discard the narrator's pauses at group boundaries.
+  factory SpeechPcm.range(Uint8List bytes) {
+    if (bytes.length.isOdd || bytes.isEmpty) {
+      throw const FormatException('Invalid speech audio');
+    }
+    return SpeechPcm._(bytes, 0);
+  }
+
   factory SpeechPcm.trim(Uint8List bytes) {
     if (bytes.length.isOdd || bytes.isEmpty) {
       throw const FormatException('Invalid speech audio');

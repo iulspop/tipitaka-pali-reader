@@ -685,7 +685,20 @@ extension _ReaderTools on _WorkspaceState {
             lastNarrator = managedAudio ? 'George' : 'ElevenLabs · George';
             await eleven.playGeorge(recording, position, start, rate,
                 (a, b) => highlight(a - start, b - start),
-                continues: position != recording.batch.last);
+                continues: position != recording.batch.last,
+                next: cloudGeorge && stopAfterSentence == null
+                    ? () async {
+                        final current = track!;
+                        final next = current.nextAudioPosition(
+                            position, languages, ending);
+                        if (next == null ||
+                            (next.isEven ? s.speed : Prefs.ttsSpeed) != 1) {
+                          return null;
+                        }
+                        return cloudAudio.bufferedSentence(
+                            current.audioPlan, next);
+                      }
+                    : null);
             local = true;
           } else if (voice != null) {
             lastNarrator = 'ElevenLabs · ${voice.label}';

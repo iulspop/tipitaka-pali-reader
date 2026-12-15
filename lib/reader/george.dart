@@ -84,7 +84,7 @@ extension GeorgeNarration on ElevenReader {
 
   Future<void> playGeorge(GeorgeRecording recording, int id, int offset,
       double rate, void Function(int, int) highlight,
-      {required bool continues}) async {
+      {required bool continues, Future<SpeechPcm?> Function()? next}) async {
     final cancel = _cancel ??= Completer<void>();
     final (base, words) = recording.batch._lines[id]!;
     final (left, right) = recording.bounds[id]!;
@@ -94,7 +94,9 @@ extension GeorgeNarration on ElevenReader {
         ? left
         : (recording.sample(base + words[first].$1) - 1200)
             .clamp(left, right - 1);
-    final pcm = recording.pcm.slice(start, right);
+    final pcm = start == left
+        ? recording.sentence(id)
+        : recording.pcm.slice(start, right);
     var index = first;
     void tick(double time) {
       if (cancel.isCompleted) return;
@@ -106,7 +108,10 @@ extension GeorgeNarration on ElevenReader {
       }
     }
 
-    if (audio case final PcmOutput output) {
+    if (audio case final QueuedAudio output
+        when next != null && output.canQueue && rate == 1) {
+      await output.playQueued(pcm, tick, next);
+    } else if (audio case final PcmOutput output) {
       await output.playPcm(pcm, rate, tick, continues: continues);
     } else {
       await audio.play(
@@ -119,6 +124,12 @@ class GeorgeRecording {
   final GeorgeBatch batch;
   final SpeechPcm pcm;
   final bounds = <int, (int, int)>{};
+  // Reuse the same byte view so a queued sentence can be claimed by identity.
+  final _sentences = <int, SpeechPcm>{};
+  SpeechPcm sentence(int id) => _sentences.putIfAbsent(id, () {
+        final (start, end) = bounds[id]!;
+        return pcm.slice(start, end);
+      });
   final List<double> _times = [];
   int sample(int index) =>
       ((_times[index] - pcm.leadingSeconds) * SpeechPcm.hz).round();
@@ -126,7 +137,7 @@ class GeorgeRecording {
   factory GeorgeRecording.cloud(
           GeorgeBatch batch, Uint8List bytes, List times) =>
       GeorgeRecording._(batch, {
-        'pcm': SpeechPcm.trim(bytes),
+        'pcm': SpeechPcm.range(bytes),
         'alignment': {
           'characters': batch.text.split(''),
           'character_start_times_seconds': times,

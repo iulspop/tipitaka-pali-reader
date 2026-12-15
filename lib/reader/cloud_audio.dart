@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 
 import 'corpus.dart';
 import 'eleven.dart';
+import 'speech_pcm.dart';
 
 /// Even positions are Pāḷi, odd positions English. These never change when
 /// a listener mutes one language. The catalogue exporter uses this same plan.
@@ -114,6 +115,18 @@ class CloudAudio {
       if (identical(_clips[key], clip)) _clips.remove(key);
     }));
     return clip;
+  }
+
+  // Only use the current or already-prefetching group. Looking ahead must
+  // never trigger another synthesis request or change the loading indicator.
+  Future<SpeechPcm?> bufferedSentence(AudioPlan plan, int position) async {
+    final clip = _clips[(plan, plan.index[position])];
+    if (clip == null) return null;
+    try {
+      return (await clip.audio).sentence(position);
+    } on ElevenError {
+      return null; // Foreground playback handles retries and device fallback.
+    }
   }
 
   Future<GeorgeRecording> playFrom(
