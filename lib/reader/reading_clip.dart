@@ -432,7 +432,7 @@ class _ReadingClipState extends State<_ReadingClip> {
                                 ]))
                           else if (phase == _ClipPhase.starting &&
                               reader.usesGeorge)
-                            _GeorgeWait(color: p.muted)
+                            reader.georgeWait(p.muted)
                           else
                             Text(
                                 error ??

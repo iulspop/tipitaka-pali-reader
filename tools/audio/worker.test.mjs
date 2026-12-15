@@ -85,6 +85,8 @@ test("keyless requests share previews and one background bilingual performance",
     });
   assert.equal((await get("other")).status, 404);
   assert.equal((await get(9)).status, 404);
+  assert.equal((await get("0?check=1")).status, 204);
+  assert.equal(await db.prepare("SELECT * FROM attempts").first(), null);
   const denied = await get(0);
   assert.equal(denied.status, 502);
   assert.deepEqual(await denied.json(), {
@@ -104,7 +106,7 @@ test("keyless requests share previews and one background bilingual performance",
     if ((await bucket.list({ prefix: "takes/" })).objects.length === 5) break;
     await new Promise((r) => setTimeout(r, 50));
   }
-  const response = await get(1);
+  const response = await get("1?check=1");
   const data = Buffer.from(await response.arrayBuffer());
   const end = data.readUInt32BE() + 4;
   assert.equal(JSON.parse(data.subarray(4, end)).length, groups[1].length);

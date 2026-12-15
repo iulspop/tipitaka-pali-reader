@@ -391,6 +391,18 @@ extension _Listening on _WorkspaceState {
     refresh();
   }
 
+  Widget georgeWait(Color color) {
+    if (!managedAudio) return _GeorgeWait(color: color);
+    return ValueListenableBuilder<bool>(
+        valueListenable: cloudAudio.generating,
+        builder: (_, generating, __) => generating
+            ? _GeorgeWait(color: color)
+            : FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('Loading George’s narration…',
+                    style: TextStyle(color: color, fontSize: 13))));
+  }
+
   Widget locateButton() => IconButton(
       tooltip: 'Locate playback',
       onPressed: locatePlayback,
@@ -442,7 +454,7 @@ extension _Listening on _WorkspaceState {
               const SizedBox(width: 10),
               Expanded(
                   child: preparingGeorge
-                      ? _GeorgeWait(color: p.inverse)
+                      ? georgeWait(p.inverse)
                       : Semantics(
                           label: 'Seek in current text',
                           value: '${(fraction * 100).round()}%',

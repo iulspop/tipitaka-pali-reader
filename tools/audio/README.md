@@ -1,6 +1,9 @@
 # TPR shared narration
 
-The Flutter reader sends an empty POST to `/v1/{catalog sha256}/{group index}`.
+The Flutter reader sends an empty POST to `/v1/{catalog sha256}/{group index}?check=1`.
+A hit returns audio directly. On a miss the Worker returns 204 without
+synthesizing. The reader then posts to the same path without the query to
+generate audio or join an existing generation (202).
 Only documents installed by the publisher in the private R2 bucket can trigger
 synthesis. Anyone with a catalog ID can play that document and spend ElevenLabs credits. There is no listener credential or arbitrary text input.
 

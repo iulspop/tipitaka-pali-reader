@@ -886,7 +886,7 @@ extension _ReaderTools on _WorkspaceState {
             Tool('Stop', 'Stop', stop, color: p.inverse)
           ]),
           if (preparingGeorge)
-            _GeorgeWait(color: p.inverse)
+            georgeWait(p.inverse)
           else
             LinearProgressIndicator(
                 value: lines.isEmpty ? 0 : speaking / lines.length,

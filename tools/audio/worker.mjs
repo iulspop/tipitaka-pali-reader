@@ -86,7 +86,7 @@ async function acquire(env, key, text) {
 }
 
 async function serve(request, env) {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   const match = /^\/v1\/([a-f0-9]{64})\/(0|[1-9]\d{0,5})$/.exec(pathname);
   if (!match || request.method !== "POST")
     return new Response(null, { status: 404 });
@@ -102,8 +102,10 @@ async function serve(request, env) {
     return segment(env.AUDIO, master, chapter.offsets.get(index), group.length);
   const shortKey = await keyFor(group);
   const cached = await read(env, shortKey);
-  // Enqueue the full document
-  // only after a successful start, including when starting in the middle.
+  // Return hits directly. Let the player signal generation before a cold POST.
+  if (!cached && searchParams.get("check") === "1")
+    return new Response(null, { status: 204 });
+  // Enqueue the full document only after a successful start.
   const take = cached ?? (await acquire(env, shortKey, group));
   if (typeof take === "number") return new Response(null, { status: take });
   if (

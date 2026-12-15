@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 
 import 'corpus.dart';
@@ -49,18 +50,33 @@ class AudioPlan {
   }
 }
 
+class _CloudClip {
+  late final Future<GeorgeRecording> audio;
+  bool generating = false;
+}
+
 class CloudAudio {
   final String endpoint;
   final http.Client client;
   CloudAudio(this.endpoint, this.client);
-  final _clips = <(AudioPlan, int), Future<GeorgeRecording>>{};
+  final _clips = <(AudioPlan, int), _CloudClip>{};
+  final generating = ValueNotifier(false);
+  _CloudClip? _active;
 
-  Future<GeorgeRecording> _load(AudioPlan plan, int group) async {
+  Future<GeorgeRecording> _load(
+      AudioPlan plan, int group, _CloudClip clip) async {
     try {
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
+      final check = uri.replace(queryParameters: {'check': '1'});
       for (var i = 0; i < 60; i++) {
-        final response =
-            await client.post(uri).timeout(const Duration(minutes: 2));
+        final response = await client
+            .post(i == 0 ? check : uri)
+            .timeout(const Duration(minutes: 2));
+        if (i == 0 && response.statusCode == 204) {
+          clip.generating = true;
+          if (identical(_active, clip)) generating.value = true;
+          continue;
+        }
         if (response.statusCode == 202) {
           await Future<void>.delayed(const Duration(seconds: 1));
           continue;
@@ -84,25 +100,37 @@ class CloudAudio {
     throw const ElevenError('George is temporarily unavailable.');
   }
 
-  Future<GeorgeRecording> _get(AudioPlan plan, int group) {
+  _CloudClip _get(AudioPlan plan, int group) {
     final key = (plan, group);
     if (_clips.containsKey(key)) return _clips[key]!;
     while (_clips.length >= 3) {
       _clips.remove(_clips.keys.first);
     }
-    final result = _load(plan, group);
-    _clips[key] = result;
-    unawaited(result.then<void>((_) {}, onError: (Object error) {
-      if (identical(_clips[key], result)) _clips.remove(key);
+    final clip = _clips[key] = _CloudClip();
+    clip.audio = _load(plan, group, clip);
+    unawaited(clip.audio.then<void>((_) {
+      clip.generating = false;
+    }, onError: (Object error) {
+      if (identical(_clips[key], clip)) _clips.remove(key);
     }));
-    return result;
+    return clip;
   }
 
   Future<GeorgeRecording> playFrom(
       AudioPlan plan, int position, bool Function() current) async {
     final i = plan.index[position]!;
-    final clip = await _get(plan, i);
-    if (current() && i + 1 < plan.groups.length) unawaited(_get(plan, i + 1));
-    return clip;
+    // A prefetch may already be generating when playback catches up.
+    final clip = _active = _get(plan, i);
+    generating.value = clip.generating;
+    try {
+      final recording = await clip.audio;
+      if (current() && i + 1 < plan.groups.length) _get(plan, i + 1);
+      return recording;
+    } finally {
+      if (identical(_active, clip)) {
+        _active = null;
+        generating.value = false;
+      }
+    }
   }
 }

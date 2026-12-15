@@ -650,6 +650,39 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Only a cache miss starts the generation timer', (t) async {
+    mockPlayback(t);
+    Prefs.ttsLanguages = ['pali'];
+    final check = Completer<http.Response>();
+    final synthesis = Completer<http.Response>();
+    final requests = <Uri>[];
+    final engine = ElevenReader(TestOnlineAudio(), MockClient((r) {
+      requests.add(r.url);
+      return r.url.hasQuery ? check.future : synthesis.future;
+    }));
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(
+            audioUrl: 'https://audio.test',
+            corpus: ListeningFixture(),
+            voiceFactory: (_) => null,
+            elevenFactory: () => engine)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(requests.single.query, 'check=1');
+    expect(find.text('Loading George’s narration…'), findsOneWidget);
+    expect(find.textContaining('Generating George'), findsNothing);
+    check.complete(http.Response('', 204));
+    await t.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(requests.last.hasQuery, isFalse);
+    expect(find.textContaining('Generating George'), findsOneWidget);
+    expect(find.text('Loading George’s narration…'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+    synthesis.complete(http.Response('', 503));
+    await t.pump();
+  });
+
   for (final managed in [true, false]) {
     testWidgets(
         managed
@@ -717,13 +750,17 @@ void main() {
       expect(sent, isEmpty);
       await tap(find.text('Record clip'));
       expect(calls, isEmpty);
-      expect(find.textContaining('Generating George'), findsWidgets);
+      expect(find.textContaining('Generating George'),
+          managed ? findsNothing : findsWidgets);
+      if (managed) {
+        expect(find.text('Loading George’s narration…'), findsWidgets);
+      }
       final request = sent.single;
       if (managed) {
         expect(request.headers.containsKey('xi-api-key'), isFalse);
         expect(request.body, isEmpty);
         expect(request.url.toString(),
-            matches(r'^https://audio.test/v1/[a-f0-9]{64}/0$'));
+            matches(r'^https://audio.test/v1/[a-f0-9]{64}/0\?check=1$'));
         final (rows, _, _) = await narrationRows(ListeningFixture(),
             const Place('M-i', 313), 'en', false, () => true);
         final text = AudioPlan(rows).groups.first.text;
