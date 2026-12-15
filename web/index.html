@@ -21,6 +21,8 @@
   <meta name="color-scheme" content="light dark">
   <style>
     html, body { background-color: #fffdf6; }
+    /* Flutter owns long-press selection and its contextual actions. */
+    flutter-view { -webkit-touch-callout: none; }
     @media (prefers-color-scheme: dark) {
       html, body { background-color: #171512; }
     }

@@ -978,11 +978,53 @@ class _LineState extends State<_Line> {
   Offset? secondaryPoint;
   bool touching = false;
   TextSpan? heldSpan;
+  PointerDownEvent? translationTouch;
+  Timer? holdTimer;
+  EditableTextState? heldEditor;
+
+  void endTouch(PointerEvent event) {
+    touching = false;
+    holdTimer?.cancel();
+    translationTouch = null;
+    // Wait for the magnifier to close before showing the toolbar.
+    // A cancelled touch skips the normal long-press-end toolbar request.
+    final editor = heldEditor;
+    heldEditor = null;
+    if (editor != null) showSelectedToolbar(editor);
+  }
+
+  // A browser can cancel a hold before Flutter receives long-press end.
+  // Select through the same EditableText so handles, Copy and Read from
+  // here all use the same range, even if the finger never sends an up event.
+  void selectTranslation(Offset position) {
+    final render = editableRender;
+    if (render == null || !render.attached) return;
+    final editor = render.textSelectionDelegate;
+    if (editor is! EditableTextState) return;
+    final point = render.globalToLocal(position);
+    if (!render.size.contains(point)) return;
+    render.selectWordsInRange(
+        from: position, cause: SelectionChangedCause.longPress);
+    heldEditor = editor;
+  }
+
+  void showSelectedToolbar(EditableTextState editor) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (editor.mounted &&
+          editor.widget.focusNode.hasFocus &&
+          !editor.textEditingValue.selection.isCollapsed) {
+        editor.showToolbar();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   @override
   void didUpdateWidget(_Line oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.text != oldWidget.text || widget.script != oldWidget.script) {
+      holdTimer?.cancel();
+      heldEditor = null;
       heldSpan = null;
     }
   }
@@ -1059,6 +1101,7 @@ class _LineState extends State<_Line> {
 
   @override
   void dispose() {
+    holdTimer?.cancel();
     for (final tap in taps) {
       tap.dispose();
     }
@@ -1127,7 +1170,7 @@ class _LineState extends State<_Line> {
       void addPiece(String piece, bool tone) {
         parts.add(TextSpan(
             text: piece,
-            recognizer: tap,
+            recognizer: widget.onWord == null ? null : tap,
             onEnter: selected
                 ? null
                 : (e) => enter(raw, display, displayStart, e.position),
@@ -1167,10 +1210,25 @@ class _LineState extends State<_Line> {
     }
     final span = heldSpan ?? TextSpan(style: widget.style, children: parts);
     final selectable = Listener(
-        onPointerCancel: (_) => touching = false,
-        onPointerUp: (_) => touching = false,
+        onPointerCancel: endTouch,
+        onPointerUp: endTouch,
+        onPointerMove: (event) {
+          final down = translationTouch;
+          if (down != null &&
+              (event.position - down.position).distance > kTouchSlop) {
+            holdTimer?.cancel();
+          }
+        },
         onPointerDown: (event) {
           if (event.kind == ui.PointerDeviceKind.touch) {
+            holdTimer?.cancel();
+            if (!touching &&
+                widget.onHover == null &&
+                MediaQuery.sizeOf(context).width < 600) {
+              translationTouch = event;
+              holdTimer = Timer(const Duration(milliseconds: 400),
+                  () => selectTranslation(event.position));
+            }
             touching = true;
             heldSpan = span;
           }

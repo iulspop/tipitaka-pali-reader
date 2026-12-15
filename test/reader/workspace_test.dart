@@ -1082,6 +1082,67 @@ void main() {
       variant:
           TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
+  for (final layout in [Layout.single, Layout.interleaved]) {
+    testWidgets('Holding English opens the menu in $layout', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final installed = DatabaseHelper.installedLanguages;
+      DatabaseHelper.installedLanguages = ['en'];
+      addTearDown(() => DatabaseHelper.installedLanguages = installed);
+      final session = Session(Prefs.instance);
+      session.current
+        ..layout = layout
+        ..language = layout == Layout.single ? 'en' : ''
+        ..companionLanguage = 'en';
+      await session.flush();
+      session.dispose();
+      Prefs.ttsLanguages = ['pali'];
+      final (spoken, _) = mockPlayback(t);
+      await t.pumpWidget(MaterialApp(
+          home: Workspace(
+              corpus: ListeningFixture(), voiceFactory: (_) => null)));
+      await t.pumpAndSettle();
+      final editable = find
+          .byWidgetPredicate((w) =>
+              w is EditableText && w.controller.text.contains('Thus have'))
+          .first;
+      final render = t.state<EditableTextState>(editable).renderEditable;
+      final box = render
+          .getBoxesForSelection(
+              const TextSelection(baseOffset: 5, extentOffset: 9))
+          .first;
+      final point = render.localToGlobal(box.toRect().center);
+      final scroll = await t.startGesture(point);
+      await scroll.moveBy(const Offset(0, -40));
+      await t.pump(const Duration(milliseconds: 450));
+      await scroll.cancel();
+      await t.pumpAndSettle();
+      expect(find.text('Read from here'), findsNothing);
+      final touch =
+          await t.startGesture(render.localToGlobal(box.toRect().center));
+      await t.pump(const Duration(milliseconds: 450));
+      await t.pump();
+      expect(render.selection,
+          const TextSelection(baseOffset: 5, extentOffset: 9));
+      expect(find.text('Read from here'), findsNothing);
+      await t.pump(const Duration(milliseconds: 500));
+      if (layout == Layout.single) {
+        await touch.up();
+      } else {
+        await touch.cancel();
+      }
+      await t.pumpAndSettle();
+      await t.tap(find.text('Read from here'));
+      await t.pumpAndSettle();
+      expect(spoken.single, 'have I heard.');
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+        variant: TargetPlatformVariant(
+            {TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
   testWidgets('Right click reads from the clicked word in each language',
       (t) async {
     final installed = DatabaseHelper.installedLanguages;
