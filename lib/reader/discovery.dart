@@ -143,91 +143,51 @@ extension _Library on _WorkspaceState {
         : corpus.records[current.place?.book]?['category'];
     final caption = [if (ref.isNotEmpty) ref, if (category != null) category]
         .join('   /   ');
-    void visit(Branch item) {
+    void visit(Branch item, [Place? passage]) {
       Navigator.pop(popup);
-      openLibraryLink(item.place!, item.title, _linkTarget(),
-          source: loc.librarySource);
+      if (mounted) jumpToSection(item, passage);
     }
 
-    final activeIndex = _activeSection(entries, current);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Padding(
-          padding: const EdgeInsets.fromLTRB(23, 30, 23, 0),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (caption.isNotEmpty)
-              Text(caption,
-                  style: p
-                      .style('ui/label', p.action)
-                      .copyWith(fontSize: 10.5, letterSpacing: 1.2)),
-            InkWell(
-                onTap: document.place == null ? null : () => visit(document),
-                child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 9),
-                    child: Text(document.label,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: p.style('library/title').copyWith(
-                            fontFamily: 'TPR Serif',
-                            fontSize: 25,
-                            height: 1.35,
-                            fontWeight: FontWeight.w400)))),
-            Divider(color: p.rule, height: 16),
-            const SizedBox(height: 8),
-            if (entries.isEmpty)
-              Text('No sections in this text.',
-                  style: p.style('ui/body', p.muted))
-          ])),
-      if (entries.isNotEmpty)
-        Expanded(
-            child: ScrollablePositionedList.builder(
-                key: ValueKey('contents-${current.place?.key}'),
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                initialScrollIndex: math.max(0, activeIndex - 2),
-                itemCount: entries.length,
-                itemBuilder: (context, index) {
-                  final (entry, depth) = entries[index];
-                  final active = index == activeIndex;
-                  return Semantics(
-                      selected: active,
-                      child: InkWell(
-                          onTap: () => visit(entry),
-                          child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 13.5),
-                              child: Row(children: [
-                                Container(
-                                    width: 2,
-                                    height: 22,
-                                    color: active
-                                        ? p('mark/current')
-                                        : Colors.transparent),
-                                const SizedBox(width: 12),
-                                SizedBox(
-                                    width: 34,
-                                    child: Text(
-                                        (index + 1).toString().padLeft(2, '0'),
-                                        style: p
-                                            .style('ui/body',
-                                                active ? p.action : p.muted)
-                                            .copyWith(fontSize: 12))),
-                                SizedBox(width: depth * 12.0),
-                                Expanded(
-                                    child: Text(libraryLabel(entry.label),
-                                        style: p
-                                            .style('library/branch',
-                                                active ? p.action : p.ink)
-                                            .copyWith(
-                                                fontFamily: 'TPR Serif',
-                                                fontSize: 17,
-                                                fontWeight: FontWeight.w400,
-                                                height: 1.4,
-                                                fontStyle: active
-                                                    ? FontStyle.italic
-                                                    : FontStyle.normal)))
-                              ]))));
-                }))
-    ]);
+    final activeIndex = _activeSection(entries, current.place);
+    final at = target?.place ?? loc.place;
+    final rows = lines;
+    final language = _speechLanguage;
+    final variants = s.variants;
+    final flow = continuous;
+    return _DocumentFind(
+        key: documentFindKey,
+        paper: p,
+        names: names,
+        caption: caption,
+        document: document,
+        entries: entries,
+        visit: visit,
+        load: (current) async {
+          if (isChantingBook(at.book)) {
+            final guide = corpus.chantPassages(at.book);
+            if (guide != null) return guide.toList(growable: false);
+          }
+          if (!flow) return rows;
+          // Continuous reading can contain adjacent works and only part of
+          // this one. Read the document independently of the scroll window.
+          final range = await DocumentRange.resolve(corpus, at);
+          final result = <Passage>[];
+          var cursor = Place(at.book, range.start);
+          const size = 256;
+          while (current()) {
+            final batch = await corpus.read(cursor,
+                count: size, language: language, variants: variants);
+            for (final row in batch) {
+              if (!range.contains(row.place)) return result;
+              result.add(row);
+            }
+            if (batch.length < size) break;
+            final last = batch.last.place;
+            cursor = Place(last.book, last.para, last.line + 1);
+          }
+          return result;
+        },
+        active: activeIndex);
   }
 
   // Share the title column with each companion, including narrow drawers

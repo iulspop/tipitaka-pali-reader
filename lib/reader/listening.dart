@@ -180,8 +180,14 @@ extension _Listening on _WorkspaceState {
       return KeyEventResult.ignored;
     }
     final focus = FocusManager.instance.primaryFocus?.context;
-    if (focus?.findAncestorWidgetOfExactType<EditableText>() != null ||
-        focus?.findAncestorWidgetOfExactType<Slider>() != null) {
+    // SelectableText keeps a read-only EditableText focused after a right
+    // click. Leave arrows to selection and Space to writable fields.
+    final field = focus?.findAncestorWidgetOfExactType<EditableText>();
+    if (field != null &&
+        (!field.readOnly || event.logicalKey != LogicalKeyboardKey.space)) {
+      return KeyEventResult.ignored;
+    }
+    if (focus?.findAncestorWidgetOfExactType<Slider>() != null) {
       return KeyEventResult.ignored;
     }
     switch (event.logicalKey) {

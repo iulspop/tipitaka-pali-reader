@@ -1,10 +1,14 @@
 """Build the portable reader in isolation, omitting native database assets."""
 from pathlib import Path
+import argparse
 import re
 import shutil
 import subprocess
 import tempfile
 
+parser = argparse.ArgumentParser()
+parser.add_argument('--indexing-pilot', action='store_true')
+pilot = parser.parse_args().indexing_pilot
 root = Path(__file__).resolve().parents[2]
 build = root / 'build'
 content = build / 'content'
@@ -20,6 +24,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     shutil.copy(root / 'pubspec.lock', stage)
     subprocess.run(['flutter', 'pub', 'get', '--offline'], cwd=stage, check=True)
     subprocess.run(['flutter', 'build', 'web', '--no-pub', '--no-wasm-dry-run',
+                    *(['--dart-define=TPR_INDEXING_PILOT=true'] if pilot else []),
                     '--no-web-resources-cdn', '-t', 'lib/main_cloud.dart'], cwd=stage, check=True)
     site = stage / 'build/web'
     if (site / 'assets/assets/database').exists():
@@ -37,7 +42,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         shutil.copy(content / key, dest / key)
     (dest / 'manifest.json').write_text(manifest)
     (site / '_headers').write_text('/content/manifest.json\n  Cache-Control: no-cache\n')
-    target = build / 'reader-site'
+    target = build / ('reader-pilot' if pilot else 'reader-site')
     if target.exists():
         target.rename(stage / 'old-site')
     site.rename(target)

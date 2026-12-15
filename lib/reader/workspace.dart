@@ -1,9 +1,11 @@
+import 'dart:ui' as ui;
+import 'clip_audio.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:file_picker/file_picker.dart' show FilePicker, FileType;
 import 'package:window_manager/window_manager.dart'
     show windowManager, TitleBarStyle;
 import 'package:flutter/rendering.dart'
-    show ScrollDirection, RenderEditable, RenderProxyBox;
+    show RenderRepaintBoundary, ScrollDirection, RenderEditable, RenderProxyBox;
 import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'dart:io' show Platform;
@@ -45,12 +47,15 @@ part 'lacquer.dart';
 part 'tab_search.dart';
 part 'tab_shortcuts.dart';
 part 'discovery.dart';
+part 'document_find.dart';
 part 'floating_contents.dart';
 part 'palette.dart';
 part 'new_tab.dart';
 part 'reading.dart';
+part 'document_scrollbar.dart';
 part 'tools.dart';
 part 'listening.dart';
+part 'reading_clip.dart';
 part 'voice_menu.dart';
 part 'eleven_menu.dart';
 part 'reader_menus.dart';
@@ -75,10 +80,12 @@ List<String> readerLanguages(Corpus corpus) =>
 
 class Workspace extends StatefulWidget {
   final Corpus corpus;
+  final Place? initialPlace;
   final ReaderVoice? Function(VoicePack) voiceFactory;
   final ElevenReader Function() elevenFactory;
   const Workspace(
       {required this.corpus,
+      this.initialPlace,
       this.voiceFactory = createLocalVoice,
       this.elevenFactory = createEleven,
       super.key});
@@ -176,7 +183,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       fitsLibrary &&
       loc.layout != Layout.split;
   final indexScroll = ItemScrollController();
-  final sectionAnchor = GlobalKey();
+  final documentFindKey = GlobalKey<_DocumentFindState>();
   bool libraryFiltering = false;
   int treeReset = 0;
   int libraryPosition = 0;
@@ -315,6 +322,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     // A dismissed menu may leave focus on the route rather than the reader.
     FocusManager.instance.addEarlyKeyEventHandler(handlePlaybackKey);
     setTabMenu(true);
+    final target = widget.initialPlace;
+    if (target != null && (loc.searching || loc.place.key != target.key)) {
+      open(target, newTab: !blankTab);
+    }
     s.addListener(update);
     unawaited(loadTitles());
     pendingReaderLink.addListener(receiveLink);
@@ -480,6 +491,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     return true;
   }
 
+  int sectionRequest = 0;
   Branch? pendingSection;
   final contentsKey = GlobalKey<_FloatingContentsState>();
 
@@ -755,6 +767,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                                         if (!phone &&
                                                             !immersive &&
                                                             !pinned &&
+                                                            s.showMinimap &&
                                                             section != null &&
                                                             error == null)
                                                           floatingContents(

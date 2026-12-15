@@ -26,6 +26,7 @@ extension _TabKeys on _WorkspaceState {
               'newWindow' => LogicalKeyboardKey.keyN,
               'search' => LogicalKeyboardKey.keyA,
               'address' => LogicalKeyboardKey.keyL,
+              'find' => LogicalKeyboardKey.keyF,
               'next' => LogicalKeyboardKey.arrowRight,
               'previous' => LogicalKeyboardKey.arrowLeft,
               _ => LogicalKeyboardKey.findKeyByKeyId(command.codeUnitAt(0))
@@ -93,6 +94,24 @@ extension _TabKeys on _WorkspaceState {
     final mac = _isMacOS;
     if (!command && !ctrl && !alt) return KeyEventResult.ignored;
     final inPopup = paletteOpen || tabSearchOpen;
+    if (command &&
+        !shift &&
+        !alt &&
+        key == LogicalKeyboardKey.keyF &&
+        !inPopup &&
+        !loc.searching &&
+        section != null &&
+        lines.isNotEmpty) {
+      final finder = documentFindKey.currentState;
+      if (finder != null) {
+        finder.focusSearch();
+      } else if (ModalRoute.of(context)?.isCurrent == true) {
+        sections();
+      } else {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
     if (!inPopup && ModalRoute.of(context)?.isCurrent != true) {
       return KeyEventResult.ignored;
     }

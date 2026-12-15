@@ -1,3 +1,4 @@
+import 'clip_audio.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
@@ -22,6 +23,9 @@ class _NativeAudio implements VoiceAudio, PcmOutput {
       return;
     }
     _streaming = true;
+    if (ClipAudio.failed != null) {
+      unawaited(ClipAudio.append(clip.wav(), 'wav', rate));
+    }
     final clock = Stopwatch()..start();
     final timer = Timer.periodic(const Duration(milliseconds: 35),
         (_) => tick(clock.elapsedMicroseconds * rate / 1000000));
@@ -79,6 +83,12 @@ class _NativeAudio implements VoiceAudio, PcmOutput {
       await player.setSource(source).timeout(const Duration(seconds: 20));
       if (done.isCompleted) return;
       await player.resume();
+      if (!done.isCompleted &&
+          ClipAudio.failed != null &&
+          url.startsWith('data:')) {
+        unawaited(
+            ClipAudio.append(UriData.parse(url).contentAsBytes(), 'wav', rate));
+      }
       if (rate != 1 && !done.isCompleted) await player.setPlaybackRate(rate);
       await done.future.timeout(const Duration(minutes: 20));
     } catch (_) {

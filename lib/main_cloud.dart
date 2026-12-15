@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'reader/cloud_corpus.dart';
+import 'reader/corpus.dart';
+import 'reader/indexing_pilot.dart';
 import 'reader/pack_cache_io.dart'
     if (dart.library.js_interop) 'reader/pack_cache_web.dart';
 import 'reader/pack_store.dart';
@@ -22,18 +24,22 @@ class _Start extends StatefulWidget {
 }
 
 class _StartState extends State<_Start> {
+  Place? initialPlace;
   final client = http.Client();
   late Future<CloudCorpus> future = load();
   Future<CloudCorpus> load({bool reconnect = false}) async {
     const url = String.fromEnvironment('TPR_CONTENT_URL');
     if (!kIsWeb && url.isEmpty) throw StateError('Set TPR_CONTENT_URL');
-    final base = Uri.base.resolve(url.isEmpty ? 'content/' : url);
+    final base = Uri.base.resolve(url.isEmpty ? '/content/' : url);
     final store = PackStore(base, await PackCache.open(), client);
     final key = 'offline.${store.key}';
     if (reconnect) await Prefs.instance.setBool(key, false);
     store.offline = Prefs.instance.getBool(key) ?? false;
     final corpus = CloudCorpus(store);
     await corpus.load();
+    if (kIsWeb && const bool.fromEnvironment('TPR_INDEXING_PILOT')) {
+      initialPlace = (await pilotDocument(corpus, Uri.base.path))?.place;
+    }
     if (!store.offline) {
       unawaited(corpus
           .download(corpus.packs(index: true),
@@ -55,7 +61,10 @@ class _StartState extends State<_Start> {
   Widget build(BuildContext context) => FutureBuilder(
       future: future,
       builder: (context, snapshot) {
-        if (snapshot.hasData) return Workspace(corpus: snapshot.requireData);
+        if (snapshot.hasData) {
+          return Workspace(
+              corpus: snapshot.requireData, initialPlace: initialPlace);
+        }
         return Scaffold(
             backgroundColor: const Color(0xfffffdf6),
             body: Center(

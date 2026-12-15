@@ -1,3 +1,4 @@
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -64,6 +65,18 @@ class TestVoice extends ReaderVoice {
   }
 }
 
+class ControlledVoice extends TestVoice {
+  late Completer<bool> pending;
+
+  @override
+  Future<bool> speak(
+      String text, double speed, void Function(int, int) highlight) {
+    attempts.add(text);
+    pending = Completer<bool>();
+    return pending.future;
+  }
+}
+
 class ListeningFixture extends Fixture {
   final bool opening;
   ListeningFixture({this.opening = false});
@@ -116,6 +129,32 @@ class SectionFixture extends ListeningFixture {
   @override
   Future<Branch> at(Place p) async =>
       p.para == 314 ? second : await super.at(p);
+}
+
+class MinimapFixture extends SectionFixture {
+  @override
+  Future<List<Passage>> read(Place p,
+      {String language = '',
+      bool variants = false,
+      int count = 100,
+      bool before = false}) async {
+    if (before) return [];
+    return [
+      for (final (para, length) in [(312, 32), (314, 64)])
+        for (var i = 1; i <= length; i++)
+          Passage(
+              Place(p.book, para, i),
+              'Kathañca pana, bhikkhave, bhikkhu vedanāsu vedanānupassī viharati? ' *
+                  2),
+    ];
+  }
+}
+
+class FlatMinimapFixture extends MinimapFixture {
+  @override
+  Future<List<Branch>> tree(String id) async => [volume, discourse, next];
+  @override
+  Future<Branch> at(Place p) async => discourse;
 }
 
 class MarginFixture extends Fixture {
@@ -231,6 +270,23 @@ class FlowFixture extends Fixture {
               Passage(Place(p.book, doc.place!.para, line),
                   line == 1 ? 'Body of ${doc.ref}' : 'Last line of ${doc.ref}')
       ];
+}
+
+class LongDiscourseFixture extends FlowFixture {
+  final int length;
+  LongDiscourseFixture({this.length = 150});
+  @override
+  Future<List<Passage>> read(Place p,
+      {String language = '',
+      bool variants = false,
+      int count = 100,
+      bool before = false}) async {
+    if (before || p.para != 312) return [];
+    return [
+      for (int line = p.line; line <= length && line < p.line + count; line++)
+        Passage(Place(p.book, 312, line), 'Passage $line'),
+    ];
+  }
 }
 
 class OpeningFixture extends FlowFixture {
@@ -587,6 +643,140 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+      'Portrait clip previews without recording and rejects silent speech',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    mockPlayback(t);
+    const channel = MethodChannel('tpr/reading_clip');
+    final calls = <String>[];
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'frame') {
+        expect((call.arguments as Uint8List).length, 720 * 1280 * 4);
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await t.pumpWidget(MaterialApp(
+        home:
+            Workspace(corpus: ListeningFixture(), voiceFactory: (_) => null)));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder finder) async {
+      await t.tap(finder);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('Listen'));
+    await tap(find.byTooltip('Voice and playback'));
+    await tap(find.text('Record reading clip'));
+    final canvas = find
+        .ancestor(
+            of: find.text('Tipiṭaka Pāḷi Reader'),
+            matching: find.byType(RepaintBoundary))
+        .first;
+    expect(t.getSize(canvas), const Size(360, 640));
+    await capture(t, t.widget(canvas).key! as GlobalKey, 'portrait');
+    expect(calls, isEmpty);
+    await tap(find.text('Record clip'));
+    for (var i = 0; i < 50 && !calls.contains('frame'); i++) {
+      await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump();
+    }
+    await t.pumpAndSettle();
+    expect(calls, ['begin', 'frame']);
+    expect(find.text('Recording stopped'), findsOneWidget);
+    await tap(find.text('Close'));
+    expect(calls.last, 'discard');
+    expect(find.byTooltip('Play'), findsOneWidget);
+  }, skip: !Platform.isMacOS);
+
+  for (final count in [1, 2]) {
+    testWidgets(
+        'Clip ends after $count spoken sentences before further playback',
+        (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize =
+          count == 1 ? const Size(1440, 900) : const Size(320, 640);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final installed = DatabaseHelper.installedLanguages;
+      DatabaseHelper.installedLanguages = ['en'];
+      addTearDown(() => DatabaseHelper.installedLanguages = installed);
+      final session = Session(Prefs.instance);
+      session.current
+        ..layout = Layout.interleaved
+        ..companionLanguage = 'en';
+      await session.flush();
+      session.dispose();
+      Prefs.ttsLanguages = ['pali', 'en'];
+      await Prefs.instance.setString('reader.voice.en', 'qwen');
+      final voices = {
+        for (final pack in VoicePack.values)
+          pack: ControlledVoice()..installed = true
+      };
+      final voice = voices[VoicePack.pali]!;
+      final english = voices[VoicePack.qwen]!;
+      const channel = MethodChannel('tpr/reading_clip');
+      final calls = <String>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return call.method == 'frame' ? true : null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await t.pumpWidget(MaterialApp(
+          home: Workspace(
+              corpus: ListeningFixture(),
+              voiceFactory: (pack) => voices[pack])));
+      await t.pumpAndSettle();
+      Future<void> tap(Finder finder) async {
+        await t.tap(finder);
+        await t.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('Listen'));
+      await tap(find.byTooltip('Voice and playback'));
+      await t.ensureVisible(find.text('Record reading clip'));
+      await tap(find.text('Record reading clip'));
+      voice.attempts.clear();
+      await tap(find.text('Record clip'));
+      Future<void> pumpUntil(bool Function() done) async {
+        for (var i = 0; i < 60 && !done(); i++) {
+          await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await t.pump(const Duration(milliseconds: 30));
+        }
+        expect(done(), isTrue);
+      }
+
+      await pumpUntil(() => voice.attempts.isNotEmpty);
+      await tap(find.text('After this sentence'));
+      await tap(find.text('Undo'));
+      await tap(find
+          .text(count == 1 ? 'After this sentence' : 'After next sentence'));
+      expect(calls, isNot(contains('finish')));
+      voice.pending.complete(true);
+      if (count == 2) {
+        await pumpUntil(() => english.attempts.isNotEmpty);
+        expect(english.attempts.last, 'Thus have I heard.');
+        expect(calls, isNot(contains('finish')));
+        english.pending.complete(true);
+      }
+      await pumpUntil(() => calls.contains('save'));
+      expect(voice.attempts, hasLength(1));
+      expect(english.attempts, hasLength(count - 1));
+      expect(calls.where((c) => c == 'finish'), hasLength(1));
+      await tap(find.text('Discard'));
+    }, skip: !Platform.isMacOS);
+  }
+
   testWidgets('Right click reads from the clicked word in each language',
       (t) async {
     final installed = DatabaseHelper.installedLanguages;
@@ -818,6 +1008,42 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('Space still pauses and resumes after right-clicking a passage',
+      (t) async {
+    mockPlayback(t);
+    Prefs.ttsLanguages = ['pali'];
+    await t.pumpWidget(MaterialApp(
+        home:
+            Workspace(corpus: ListeningFixture(), voiceFactory: (_) => null)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    final text = find
+        .byWidgetPredicate(
+            (w) => w is EditableText && w.controller.text.contains('bhikkhave'))
+        .first;
+    final state = t.state<EditableTextState>(text);
+    final render = state.renderEditable;
+    final box = render
+        .getBoxesForSelection(
+            const TextSelection(baseOffset: 1, extentOffset: 3))
+        .first;
+    await t.tapAt(render.localToGlobal(box.toRect().center),
+        buttons: kSecondaryMouseButton, kind: ui.PointerDeviceKind.mouse);
+    await t.pumpAndSettle();
+    expect(state.widget.focusNode.hasFocus, isTrue);
+    state.hideToolbar();
+    await t.pumpAndSettle();
+    for (final action in ['Play', 'Pause']) {
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pumpAndSettle();
+      expect(find.byTooltip(action), findsOneWidget);
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+  },
+      variant: TargetPlatformVariant(
+          {TargetPlatform.macOS, TargetPlatform.windows}));
 
   testWidgets(
       'Space toggles playback and arrows seek without changing pause state',
@@ -1265,6 +1491,127 @@ void main() {
     expect(next, findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+      'Whole document scrollbar opens at a bookmark and reaches both ends',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1390, 760);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    const book = 'annya_sbs_chants';
+    final rows = corpus.chantPassages(book)!.toList();
+    final middle = rows.length ~/ 2;
+    final session = Session(Prefs.instance);
+    session.tabs[0] = Document(Location(rows[middle].place, 'SBS Chants'));
+    await session.flush();
+    session.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+    await t.pumpAndSettle();
+    final body = find.byType(ScrollablePositionedList).last;
+    final list = t.widget<ScrollablePositionedList>(body);
+    expect(list.initialScrollIndex, middle + 1);
+    expect(list.itemCount, rows.length + 2);
+    final scrollable =
+        find.descendant(of: body, matching: find.byType(Scrollable)).first;
+    final position = t.state<ScrollableState>(scrollable).position;
+    expect(position.extentBefore, greaterThan(10000));
+    expect(position.extentAfter, greaterThan(10000));
+    for (final top in [true, false]) {
+      final track = find.byKey(const ValueKey('document-scrollbar-false'));
+      final drag = await t.startGesture(t.getCenter(track),
+          kind: ui.PointerDeviceKind.mouse);
+      await drag.moveBy(Offset(0, top ? -30 : 30));
+      await t.pump();
+      final rect = t.getRect(track);
+      await drag.moveTo(
+          top ? rect.topCenter : rect.bottomCenter + const Offset(0, 250));
+      await t.pump();
+      await drag.up();
+      await t.pumpAndSettle();
+      final current = t.state<ScrollableState>(scrollable).position;
+      expect(top ? current.extentBefore : current.extentAfter, lessThan(1));
+      if (!top) {
+        final visible = list.itemPositionsNotifier!.itemPositions.value;
+        final last = visible.singleWhere((item) => item.index == rows.length);
+        expect(
+            last.itemTrailingEdge * rect.height, closeTo(rect.height - 12, 1));
+        expect(visible.any((item) => item.itemLeadingEdge <= 0), isTrue);
+      }
+      expect(
+          t.widget<ScrollablePositionedList>(body).itemCount, rows.length + 2);
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+      'Dragging beyond the track pins the next document link to the bottom',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1512, 950);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: LongDiscourseFixture())));
+    await t.pumpAndSettle();
+    final track =
+        t.getRect(find.byKey(const ValueKey('document-scrollbar-false')));
+    final link = find.byKey(const ValueKey('Next document'));
+    final drag =
+        await t.startGesture(track.center, kind: ui.PointerDeviceKind.mouse);
+    await drag.moveBy(const Offset(0, 30));
+    await t.pump();
+    await drag.moveTo(track.bottomCenter + const Offset(0, 400));
+    await t.pump();
+    expect(t.getBottomLeft(link).dy, closeTo(track.bottom - 9, 1));
+    await drag.up();
+    await t.pumpAndSettle();
+    expect(t.getBottomLeft(link).dy, closeTo(track.bottom - 9, 1));
+    expect(
+        find.textContaining('Passage 150', findRichText: true), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Hard minimap drags keep short discourse navigation at the edges',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1512, 950);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: LongDiscourseFixture(length: 34))));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    final rail = find.byKey(const ValueKey('minimap-seek'));
+    final viewport = t.getRect(find.byType(ScrollablePositionedList).first);
+    expect(t.getSize(rail).height, lessThan(viewport.height));
+    for (final top in [false, true]) {
+      final drag = await t.startGesture(t.getCenter(rail),
+          kind: ui.PointerDeviceKind.mouse);
+      await drag.moveTo(t.getCenter(rail) + Offset(0, top ? -1500 : 1500));
+      await t.pump();
+      void checkEdge() {
+        if (top) {
+          expect(
+              t.getTopLeft(find.byKey(const ValueKey('Previous document'))).dy,
+              closeTo(viewport.top + 9, 1));
+        } else {
+          expect(
+              t.getBottomLeft(find.byKey(const ValueKey('Next document'))).dy,
+              closeTo(viewport.bottom - 9, 1));
+        }
+      }
+
+      checkEdge();
+      await drag.up();
+      await t.pumpAndSettle();
+      checkEdge();
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('Reader stops at both edges during a drag on macOS', (t) async {
     t.view.devicePixelRatio = 1;
@@ -1806,6 +2153,67 @@ void main() {
     expect(item('Dedication of Offerings'), findsOneWidget);
     expect(item('Buddh’ādi-āmisa-pūjā'), findsNothing);
     await capture(t, boundary, 'chant-outline');
+    final outline = find.byKey(const ValueKey('outline-scroll'));
+    final body = find.byType(ScrollablePositionedList).first;
+    final offset = t.getTopLeft(item('Dedication of Offerings'));
+    final positions =
+        t.widget<ScrollablePositionedList>(body).itemPositionsNotifier!;
+    final before = positions.itemPositions.value.first;
+    final seek = find.byKey(const ValueKey('minimap-seek'));
+    final start = t.getTopLeft(outline) + const Offset(28, 185);
+    expect(t.getRect(seek).contains(start), isTrue);
+    await t.sendEventToBinding(
+        PointerScrollEvent(position: start, scrollDelta: const Offset(0, 820)));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(item('Dedication of Offerings')).dy,
+        lessThan(offset.dy - 700));
+    expect(positions.itemPositions.value.first.index, before.index);
+    expect(positions.itemPositions.value.first.itemLeadingEdge,
+        before.itemLeadingEdge);
+    await mouse.moveTo(const Offset(1230, 400));
+    await t.pump(const Duration(milliseconds: 150));
+    await t.pumpAndSettle();
+    await mouse.moveTo(t.getTopLeft(rail) + const Offset(6, 12));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(item('Dedication of Offerings')), offset);
+    double location() {
+      final visible = positions.itemPositions.value
+          .where((row) => row.itemTrailingEdge > 0);
+      final first = visible.reduce((a, b) => a.index < b.index ? a : b);
+      return first.index - first.itemLeadingEdge;
+    }
+
+    final initial = location();
+    await mouse.moveTo(start);
+    await mouse.down(start);
+    await t.pumpAndSettle();
+    expect(location(), greaterThan(initial));
+    final pressed = location();
+    await mouse.moveTo(start + const Offset(0, 280));
+    await t.pumpAndSettle();
+    expect(location(), greaterThan(pressed));
+    await mouse.moveTo(start);
+    await t.pumpAndSettle();
+    expect(location(), closeTo(pressed, .01));
+    await mouse.up();
+    await t.pumpAndSettle();
+    expect(location(), closeTo(pressed, .01));
+    // Re-grab without moving the page, then hold at the edge to pan the TOC.
+    await mouse.down(start);
+    await t.pumpAndSettle();
+    expect(location(), closeTo(pressed, .01));
+    final edge = t.getBottomLeft(outline) + const Offset(28, -2);
+    await mouse.moveTo(edge);
+    await t.pump(const Duration(milliseconds: 96));
+    expect(t.getTopLeft(seek).dy, lessThan(t.getTopLeft(outline).dy));
+    await mouse.up();
+    await t.pumpAndSettle();
+    final released = t.getTopLeft(seek);
+    await t.pump(const Duration(milliseconds: 100));
+    expect(t.getTopLeft(seek), released);
+    await t.sendEventToBinding(PointerScrollEvent(
+        position: start, scrollDelta: const Offset(0, -820)));
+    await t.pumpAndSettle();
     await t.tap(item('Homage to the Buddha'));
     await mouse.moveTo(const Offset(1230, 400));
     await t.pumpAndSettle();
@@ -1876,14 +2284,23 @@ void main() {
             t.getBottomLeft(item('Tuesday')).dy,
         lessThan(26));
     await capture(t, boundary, 'daily-open');
+    final reader = find.byType(ScrollablePositionedList).first;
+    final readerState = t.state(reader);
+    final controller =
+        t.widget<ScrollablePositionedList>(reader).itemScrollController;
     final destination = t.getCenter(item('Recollection of the Buddha'));
     await mouse.moveTo(destination);
     await mouse.down(destination);
     await mouse.up();
     await t.pump();
     checkTitle();
+    expect(t.state(reader), same(readerState));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
     await t.pumpAndSettle();
     checkTitle();
+    expect(t.widget<ScrollablePositionedList>(reader).itemScrollController,
+        same(controller));
+    expect(find.byTooltip('Back'), findsOneWidget);
     expect(t.getCenter(item('Recollection of the Buddha')).dy, destination.dy);
     await mouse.moveTo(origin + const Offset(20, 25));
     t.view.physicalSize = const Size(1512, 590);
@@ -1899,6 +2316,156 @@ void main() {
     await t.pumpAndSettle();
     expect(title, findsNothing);
     await mouse.removePointer();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Heading-free minimap seeks and accelerates at both window edges',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 650);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final corpus = FlatMinimapFixture();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    expect(corpus.discourse.children, isEmpty);
+    final rail = find.byKey(const ValueKey('minimap-seek'));
+    final viewport = t.getRect(find.byKey(const ValueKey('outline-scroll')));
+    expect(t.getSize(rail).height, greaterThan(viewport.height + 150));
+    final reader = t.widget<ScrollablePositionedList>(
+        find.byType(ScrollablePositionedList).first);
+    int first() => reader.itemPositionsNotifier!.itemPositions.value
+        .where((item) => item.itemTrailingEdge > 0)
+        .map((item) => item.index)
+        .reduce((a, b) => a < b ? a : b);
+    final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    final initial = first();
+    await mouse.moveTo(viewport.center);
+    await mouse.down(viewport.center);
+    await t.pumpAndSettle();
+    expect(first(), greaterThan(initial));
+    final pressed = first();
+    Future<double> travel(double y) async {
+      final before = t.getTopLeft(rail).dy;
+      await mouse.moveTo(Offset(viewport.center.dx, y));
+      await t.pump(const Duration(milliseconds: 48));
+      await t.pump();
+      return before - t.getTopLeft(rail).dy;
+    }
+
+    final down = await travel(viewport.bottom - 2);
+    expect(down, greaterThan(0));
+    expect(await travel(649), greaterThan(down * 2));
+    expect(first(), greaterThan(pressed));
+    final up = await travel(viewport.top + 2);
+    expect(up, lessThan(0));
+    expect(await travel(1), lessThan(up * 2));
+    await mouse.up();
+    await t.pumpAndSettle();
+    await mouse.removePointer();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Reading layout remembers the minimap without reloading the reader',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1512, 950);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    Future<void> tap(Finder button) async {
+      await t.tap(button);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> open() async {
+      await t
+          .pumpWidget(MaterialApp(home: Workspace(corpus: MinimapFixture())));
+      await t.pumpAndSettle();
+      final close = find.byTooltip('Close library');
+      if (close.evaluate().isNotEmpty) await tap(close);
+    }
+
+    Future<void> toggle() async {
+      await tap(find.byTooltip('Reading layout'));
+      await tap(find.text('Minimap'));
+      await tap(find.text('Return to reading'));
+    }
+
+    final rail = find.byKey(const ValueKey('floating-contents'));
+    await open();
+    expect(rail, findsOneWidget);
+    final reader = find.byType(ScrollablePositionedList).first;
+    final state = t.state(reader);
+    await toggle();
+    expect(rail, findsNothing);
+    expect(find.byKey(const ValueKey('minimap-seek')), findsNothing);
+    expect(t.state(reader), same(state));
+    await t.pumpWidget(const SizedBox.shrink());
+    await open();
+    expect(rail, findsNothing);
+    await toggle();
+    expect(rail, findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Minimap keeps the same scale after 56 passages and follows text reflow',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: MinimapFixture())));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    final rows = find.descendant(
+        of: find.byKey(const ValueKey('floating-contents')),
+        matching: find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.selected != null));
+    double height(int index) => t.getSize(rows.at(index)).height - 12;
+    final initial = height(0);
+    expect(height(1), closeTo(initial * 2, .1));
+    t.view.physicalSize = const Size(1000, 900);
+    await t.pumpAndSettle();
+    expect(height(0), lessThan(initial));
+    expect(height(1), closeTo(height(0) * 2, .1));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Minimap selection follows speech across section boundaries',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    Prefs.ttsLanguages = ['pali'];
+    mockPlayback(t);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: SectionFixture())));
+    await t.pumpAndSettle();
+    Future<void> tap(String tooltip) async {
+      await t.tap(find.byTooltip(tooltip));
+      await t.pumpAndSettle();
+    }
+
+    await tap('Close library');
+    await tap('Listen');
+    final selected = find.descendant(
+        of: find.byKey(const ValueKey('floating-contents')),
+        matching: find.byWidgetPredicate((w) =>
+            w is Semantics &&
+            w.properties.selected == true &&
+            w.properties.label?.contains('Second section') == true));
+    expect(selected, findsNothing);
+    await tap('Next sentence');
+    await tap('Next sentence');
+    expect(selected, findsOneWidget);
+    await t.tap(find.text('Stop'));
+    await t.pumpAndSettle();
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -2382,6 +2949,173 @@ void main() {
     });
   }
 
+  Future<void> findShortcut(WidgetTester t) async {
+    final modifier = Platform.isMacOS
+        ? LogicalKeyboardKey.metaLeft
+        : LogicalKeyboardKey.controlLeft;
+    await t.sendKeyDownEvent(modifier);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await t.sendKeyUpEvent(modifier);
+    await t.pumpAndSettle();
+  }
+
+  testWidgets(
+      'Document find shares the title popup, searches headings and passages, clears and closes',
+      (t) async {
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
+    await t.pumpAndSettle();
+    await findShortcut(t);
+    final field = find.byKey(const ValueKey('document-find'));
+    expect(t.getCenter(find.byKey(const ValueKey('document-find-panel'))),
+        t.getCenter(find.byType(Workspace)));
+    expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    expect(find.text('01'), findsOneWidget);
+    await t.enterText(field, 'vedananupassana');
+    await t.pumpAndSettle();
+    expect(find.text('Section'), findsOneWidget);
+    await findShortcut(t);
+    expect(field, findsOneWidget);
+    expect(
+        t
+            .widget<TextField>(field)
+            .controller!
+            .selection
+            .textInside('vedananupassana'),
+        'vedananupassana');
+    await t.enterText(field, 'kathanca');
+    await t.pumpAndSettle();
+    expect(find.text('1 match'), findsOneWidget);
+    await t.tap(find.byTooltip('Clear search'));
+    await t.pumpAndSettle();
+    expect(find.text('01'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(field, findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Document find searches beyond the continuous window and opens the passage',
+      (t) async {
+    await Prefs.instance.setBool(Session.flowKey, true);
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(corpus: LongDiscourseFixture(length: 310))));
+    await t.pumpAndSettle();
+    await findShortcut(t);
+    final field = find.byKey(const ValueKey('document-find'));
+    await t.enterText(field, 'Passage 309');
+    await t.pumpAndSettle();
+    expect(find.text('1 match'), findsOneWidget);
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pumpAndSettle();
+    expect(field, findsNothing);
+    expect(
+        find.textContaining('Passage 309', findRichText: true), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Document find excludes adjacent discourses in continuous reading',
+      (t) async {
+    await Prefs.instance.setBool(Session.flowKey, true);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: FlowFixture())));
+    await t.pumpAndSettle();
+    await findShortcut(t);
+    final field = find.byKey(const ValueKey('document-find'));
+    await t.enterText(field, 'ITI 23');
+    await t.pumpAndSettle();
+    expect(find.text('No matches in this document.'), findsOneWidget);
+    await t.enterText(field, 'ITI 22');
+    await t.pumpAndSettle();
+    expect(find.text('2 matches'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(field, findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Document find searches English and Pāḷi in a real chanting guide',
+      (t) async {
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    final session = Session(Prefs.instance);
+    session.tabs[0] = Document(
+        Location(const Place('annya_chant_daily', 1), 'Daily Chanting'));
+    await session.flush();
+    session.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+    await t.pumpAndSettle();
+    await findShortcut(t);
+    final field = find.byKey(const ValueKey('document-find'));
+    for (final query in ['Reverence to him', 'namo tassa', 'arahato']) {
+      await t.enterText(field, query);
+      await t.pumpAndSettle();
+      expect(
+          find.textContaining(RegExp(r'^[0-9]+ match(es)?$')), findsOneWidget);
+    }
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Chant hierarchy opens the current chapter and searches folded chapters',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1512, 950);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final corpus = Corpus(null);
+    await t.runAsync(() => corpus.loadChanting());
+    const book = 'annya_chant_dhammayut';
+    final heading = (await corpus.tree(book))
+        .firstWhere((b) => b.label.startsWith('Dhamma-cakkappavattana Sutta'));
+    final session = Session(Prefs.instance)..mode = TprMode.night;
+    session.tabs[0] = Document(Location(heading.place!, heading.label));
+    await session.flush();
+    session.dispose();
+    final boundary = GlobalKey();
+    await t.pumpWidget(RepaintBoundary(
+        key: boundary, child: MaterialApp(home: Workspace(corpus: corpus))));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    await findShortcut(t);
+    final panel = find.byKey(const ValueKey('document-find-panel'));
+    Finder text(String label) =>
+        find.descendant(of: panel, matching: find.text(label));
+    expect(text('Discourses'), findsOneWidget);
+    expect(text('Dhamma-cakkappavattana Sutta'), findsOneWidget);
+    expect(text('The Discourse on Setting the Wheel of Dhamma in Motion'),
+        findsOneWidget);
+    final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(t.getCenter(text('Dhamma-cakkappavattana Sutta')));
+    await t.pumpAndSettle();
+    InkWell row(String title) => t.widget<InkWell>(
+        find.ancestor(of: text(title), matching: find.byType(InkWell)).first);
+    expect(row('39'), same(row('Dhamma-cakkappavattana Sutta')));
+    expect(row('40'), same(row('Anatta-lakkhaṇa Sutta')));
+    expect(row('39').hoverColor, Colors.transparent);
+    expect(row('Anatta-lakkhaṇa Sutta').hoverColor, isNot(Colors.transparent));
+    await capture(t, boundary, 'toc-guide');
+    await mouse.removePointer();
+    await t.tap(find.byTooltip('Collapse Discourses'));
+    await t.pumpAndSettle();
+    expect(text('Dhamma-cakkappavattana Sutta'), findsNothing);
+    await t.enterText(
+        find.byKey(const ValueKey('document-find')), 'cakkappavattana');
+    await t.pumpAndSettle();
+    expect(text('Section'), findsWidgets);
+    await t.tap(find.byTooltip('Clear search'));
+    await t.pumpAndSettle();
+    await t.tap(text('Expand all'));
+    await t.pumpAndSettle();
+    expect(text('Collapse all'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Contents separates headings and jumps within the document',
       (t) async {
     t.view.devicePixelRatio = 1;
@@ -2399,7 +3133,10 @@ void main() {
     final sibling = t.getTopLeft(find.text('Sammādiṭṭhisutta'));
     await t.tap(find.text('Vedanānupassanā').last);
     await t.pumpAndSettle();
+    expect(t.getCenter(find.byKey(const ValueKey('document-find-panel'))),
+        const Offset(720, 450));
     expect(find.byType(Dialog), findsNothing);
+    expect(find.byKey(const ValueKey('document-find')), findsOneWidget);
     expect(find.text('Contents'), findsNothing);
     expect(find.text('01'), findsOneWidget);
     expect(find.text('Sammādiṭṭhisutta'), findsOneWidget);

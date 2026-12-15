@@ -3,6 +3,7 @@ import 'dart:js_interop';
 import 'package:http/http.dart' as http;
 import 'package:web/web.dart' as web;
 import 'eleven.dart';
+import 'clip_audio.dart';
 
 ElevenReader createEleven() => ElevenReader(_BrowserAudio(), http.Client());
 
@@ -12,6 +13,7 @@ class _BrowserAudio implements VoiceAudio {
 
   @override
   void stop() {
+    ClipAudio.stop?.call();
     final done = _done;
     _done = null;
     if (done == null) return;
@@ -24,6 +26,15 @@ class _BrowserAudio implements VoiceAudio {
   @override
   Future<void> play(String url, double rate, void Function(double) tick) async {
     stop();
+    final playClip = ClipAudio.play;
+    if (playClip != null) {
+      try {
+        await playClip(UriData.parse(url).contentAsBytes(), rate, tick);
+      } catch (_) {
+        ClipAudio.failed?.call();
+      }
+      return;
+    }
     final done = _done = Completer<void>();
     final ended = _player.onEnded.listen((_) {
       if (!done.isCompleted) done.complete();

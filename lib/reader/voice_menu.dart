@@ -29,7 +29,7 @@ extension _VoiceMenu on _WorkspaceState {
       if (voice != null && voice.previewing) voice.stop();
     }
 
-    await showGeneralDialog<void>(
+    final record = await showGeneralDialog<bool>(
         context: scaffold.currentContext!,
         barrierDismissible: true,
         barrierLabel: 'Dismiss',
@@ -129,6 +129,14 @@ extension _VoiceMenu on _WorkspaceState {
             }));
     stopPreview();
     if (start != _VoicePage.speed) eleven.stop();
+    if (record == true && mounted && player && lines.isNotEmpty) {
+      final settings = await showDialog<bool>(
+        context: scaffold.currentContext!,
+        barrierDismissible: false,
+        builder: (_) => _ReadingClip(this),
+      );
+      if (settings == true && mounted) voiceSettings();
+    }
   }
 
   Widget _voiceHeader(_VoicePage page, VoidCallback? back, VoidCallback done) {
@@ -452,7 +460,24 @@ extension _VoiceMenu on _WorkspaceState {
               summary('English', englishName, _VoicePage.english)
             ])
           else
-            link(_VoicePage.eleven, 'Explore')
+            link(_VoicePage.eleven, 'Explore'),
+          if (player) ...[
+            const SizedBox(height: 8),
+            rule(),
+            InkWell(
+              onTap: () =>
+                  Navigator.of(scaffold.currentContext!, rootNavigator: true)
+                      .pop(true),
+              child: SizedBox(
+                  height: 52,
+                  child: Row(children: [
+                    Expanded(child: serif('Record reading clip')),
+                    ui('MP4'),
+                    const SizedBox(width: 8),
+                    arrow(),
+                  ])),
+            )
+          ]
         ]);
       case _VoicePage.languages:
         return options([

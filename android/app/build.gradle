@@ -88,3 +88,7 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation "com.antonkarpenko:ffmpeg-kit-min:2.3.0"
+}

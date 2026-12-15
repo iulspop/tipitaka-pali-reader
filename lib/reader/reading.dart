@@ -16,43 +16,52 @@ extension _Reading on _WorkspaceState {
       companionRange = range;
     }
     final range = other ? companionRange : documentRange;
-    const batchSize = 100;
-    final rows = await corpus.read(place,
-        language: language,
-        variants: variants,
-        before: before,
-        count: batchSize);
-    if (range == null || ticket != revision) return rows;
-    final filtered = rows.where((r) {
-      final at = r.place;
-      return range.contains(at) &&
-          (!before ||
-              at.para < place.para ||
-              (at.para == place.para && at.line < place.line));
-    }).toList();
-    if (filtered.isNotEmpty &&
-        (filtered.length != rows.length ||
-            (rows.length < batchSize && range.end == null && !before))) {
-      exhausted[(other, before)] =
-          (before ? filtered.first : filtered.last).place.key;
+    if (range == null || !reset) {
+      final rows = await corpus.read(place,
+          language: language, variants: variants, before: before);
+      return range == null
+          ? rows
+          : rows.where((r) => range.contains(r.place)).toList();
     }
-    // A bookmark near the end can leave less than a viewport to scroll.
-    // Load the preceding batch too, keeping the bookmark as the anchor.
-    if (reset &&
-        lines.isEmpty &&
-        !before &&
-        filtered.isNotEmpty &&
-        exhausted[(other, false)] == filtered.last.place.key &&
-        (place.para > range.start || place.line > 1)) {
-      final earlier = await readPane(place, other,
-          before: true, language: language, variants: variants);
-      if (ticket != revision) return [];
-      if (earlier.isNotEmpty) {
-        prependAnchor[other] = earlier.length + 1;
-        return [...earlier, ...filtered];
+
+    // Give the lazy list both ends of this document before laying it out.
+    // Read outward from the bookmark so aliases resolve through Corpus.read.
+    const batchSize = 256;
+    Future<List<Passage>> collect(bool earlier) async {
+      var cursor = place;
+      final result = <Passage>[];
+      while (ticket == revision) {
+        if (earlier && cursor.para == range.start && cursor.line == 1) break;
+        final batch = await corpus.read(cursor,
+            language: language,
+            variants: variants,
+            before: earlier,
+            count: batchSize);
+        if (ticket != revision || batch.isEmpty) break;
+        final inside = batch.where((row) {
+          final at = row.place;
+          return range.contains(at) &&
+              (!earlier ||
+                  at.para < cursor.para ||
+                  (at.para == cursor.para && at.line < cursor.line));
+        }).toList();
+        result.addAll(earlier ? inside.reversed : inside);
+        if (inside.length < batchSize) break;
+        final edge = result.last.place;
+        cursor = earlier ? edge : Place(edge.book, edge.para, edge.line + 1);
       }
+      return result;
     }
-    return filtered;
+
+    final forward = await collect(false);
+    if (ticket != revision || forward.isEmpty) return [];
+    final preceding = await collect(true);
+    if (ticket != revision) return [];
+    if (preceding.isNotEmpty) prependAnchor[other] = preceding.length + 1;
+    final rows = [...preceding.reversed, ...forward];
+    exhausted[(other, true)] = rows.first.place.key;
+    exhausted[(other, false)] = rows.last.place.key;
+    return rows;
   }
 
   Future<void> loadPair(List<Passage> rows, int ticket) async {
@@ -76,8 +85,14 @@ extension _Reading on _WorkspaceState {
         if (ticket == revision) partners = result;
       } else {
         partners = rows;
-        if (here.layout == Layout.split && prependAnchor[false] != null) {
-          prependAnchor[true] = prependAnchor[false]!;
+        if (here.layout == Layout.split) {
+          if (prependAnchor[false] case final anchor?) {
+            prependAnchor[true] = anchor;
+          }
+          if (documentRange != null && rows.isNotEmpty) {
+            exhausted[(true, true)] = rows.first.place.key;
+            exhausted[(true, false)] = rows.last.place.key;
+          }
         }
       }
       return;
@@ -120,7 +135,7 @@ extension _Reading on _WorkspaceState {
             reset: true, language: loc.companionLanguage, variants: s.variants);
         if (ticket != revision) return;
         partners = result;
-        index = 0;
+        index = (prependAnchor[true] ?? 1) - 1;
         refresh();
       }
       if (secondary.isAttached) secondary.jumpTo(index: index + 1);
@@ -134,7 +149,9 @@ extension _Reading on _WorkspaceState {
       if (ticket != revision) return;
       loc.companion = place;
       partners = rows;
-      if (secondary.isAttached) secondary.jumpTo(index: 1);
+      if (secondary.isAttached) {
+        secondary.jumpTo(index: prependAnchor[true] ?? 1);
+      }
       s.changed();
     }
 
@@ -180,7 +197,6 @@ extension _Reading on _WorkspaceState {
               child: InkWell(
                   onTap: sections,
                   child: Text(section!.label,
-                      key: sectionAnchor,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: p.style('reader/section-desktop', p.action))))));
@@ -208,7 +224,6 @@ extension _Reading on _WorkspaceState {
         TextButton(
             onPressed: sections,
             child: Text(section!.label,
-                key: sectionAnchor,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: p.style('reader/section-mobile', p.action))),
@@ -488,33 +503,31 @@ extension _Reading on _WorkspaceState {
       const SizedBox(height: 6),
       Padding(
           padding: EdgeInsets.symmetric(horizontal: edge),
-          child: Builder(
-              builder: (anchor) => InkWell(
-                  onTap: () => sections(target: doc, anchor: anchor),
-                  hoverColor: Colors.transparent,
-                  child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                              maxWidth: (available - edge * 2) *
-                                  size /
-                                  (compact ? 25 : 36)),
-                          child: Text(
-                              roman
-                                  ? title
-                                  : PaliScript.getScriptOf(
-                                      script: script, romanText: title),
-                              key: const ValueKey('Document title'),
-                              textAlign: TextAlign.center,
-                              style: p
-                                  .style('reader/section-desktop', titleColor)
-                                  .copyWith(
-                                      fontFamily: roman
-                                          ? null
-                                          : FontUtils.getfontName(
-                                              script: script),
-                                      fontSize: size,
-                                      height: 1.4))))))),
+          child: InkWell(
+              onTap: () => sections(target: doc),
+              hoverColor: Colors.transparent,
+              child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                          maxWidth: (available - edge * 2) *
+                              size /
+                              (compact ? 25 : 36)),
+                      child: Text(
+                          roman
+                              ? title
+                              : PaliScript.getScriptOf(
+                                  script: script, romanText: title),
+                          key: const ValueKey('Document title'),
+                          textAlign: TextAlign.center,
+                          style: p
+                              .style('reader/section-desktop', titleColor)
+                              .copyWith(
+                                  fontFamily: roman
+                                      ? null
+                                      : FontUtils.getfontName(script: script),
+                                  fontSize: size,
+                                  height: 1.4)))))),
       if (subtitle.isNotEmpty && subtitle != title)
         Padding(
             padding: EdgeInsets.symmetric(horizontal: edge),
@@ -529,19 +542,74 @@ extension _Reading on _WorkspaceState {
     ]);
   }
 
+  String? get passageFont =>
+      script == Script.roman && !Prefs.instance.containsKey(romanFontNamePref)
+          ? 'Gentium Plus'
+          : FontUtils.getfontName(script: script);
+
+  TextStyle passageStyle(
+      bool heading, bool translated, double available, bool interleaved) {
+    final token = heading
+        ? 'reader/section-mobile'
+        : interleaved
+            ? 'pair/pali'
+            : available >= 600
+                ? 'reader/desktop'
+                : 'reader/mobile';
+    return p.style(token, heading ? p.action : p.ink).copyWith(
+        fontFamily: translated ? 'TPR Serif' : passageFont,
+        fontSize: s.textSize,
+        height: s.lineSpacing);
+  }
+
+  static const alongsideInset = EdgeInsets.only(left: 15, top: 4);
+  TextStyle get alongsideStyle => p
+      .style('pair/translation', p('text/translation'))
+      .copyWith(fontSize: s.textSize * 16 / 21, height: s.lineSpacing);
+
+  String? alongsideText(Passage line) {
+    if (line.englishProse ||
+        (isChantingBook(line.place.book) && line.translation.isEmpty)) {
+      return null;
+    }
+    if (loc.related.isNotEmpty) {
+      return paired[line.place.key]?.map((e) => e.pali).join('\n') ?? '';
+    }
+    if (loc.companionLanguage.isEmpty) return line.pali;
+    return line.translation.isEmpty
+        ? 'Translation unavailable'
+        : line.translation;
+  }
+
+  double passageGap(bool interleaved) => wide && !interleaved ? 24 : 19;
+
+  // The scrollbar and minimap both need a stable anchor after the navigation
+  // link, including on short documents with the platform scrollbar.
+  ({Branch? next, int count, double inset}) paneEnd(bool other) {
+    final items = other ? partners : lines;
+    final next = !other && exhausted[(false, false)] == items.last.place.key
+        ? documentRange?.next
+        : null;
+    return (
+      next: next,
+      count: items.length + (next == null ? 1 : 2),
+      inset: (player && !phone ? 96.0 : 0.0) + (next == null ? 12.0 : 0.0)
+    );
+  }
+
   Widget pane(bool other, double available) {
     final items = other ? partners : lines;
     if (items.isEmpty) return const Center(child: Text('No linked text here.'));
     final inset = readingInset(available);
     final interleaved = !other && loc.layout == Layout.interleaved;
-    final paragraphGap = wide && !interleaved ? 24.0 : 19.0;
+    final paragraphGap = passageGap(interleaved);
     final range = other ? null : documentRange;
     final opening =
         other || loc.layout == Layout.split ? null : openingDocument;
     final edge = available < 620 ? 18.0 : 40.0;
     final previous = !other && hasOpeningLink ? range?.previous : null;
-    final next =
-        exhausted[(false, false)] == items.last.place.key ? range?.next : null;
+    final (:next, :count, inset: bottomInset) = paneEnd(other);
+    final indexed = !continuous && count > 100;
     final content = NotificationListener<ScrollNotification>(
         onNotification: (e) {
           if (e.depth != 0 || e.metrics.axis != Axis.vertical) return false;
@@ -590,13 +658,14 @@ extension _Reading on _WorkspaceState {
                 scrollOffsetController: other ? secondaryPixels : primaryPixels,
                 itemScrollController: other ? secondary : scroll,
                 itemPositionsListener: other ? otherPositions : positions,
-                padding: EdgeInsets.only(
-                    bottom: (player && !phone ? 96.0 : 0.0) +
-                        (next == null ? 12.0 : 0.0)),
+                padding: EdgeInsets.zero,
                 initialScrollIndex: prependAnchor[other] ??
                     (previous == null && opening == null ? 1 : 0),
-                itemCount: items.length + (next == null ? 1 : 2),
+                itemCount: count + 1,
                 itemBuilder: (context, i) {
+                  // An end anchor of known height lets the scrollbar align
+                  // the last page even when it ends with a navigation link.
+                  if (i == count) return SizedBox(height: bottomInset);
                   if (i == 0) {
                     return Column(children: [
                       if (previous != null)
@@ -646,19 +715,8 @@ extension _Reading on _WorkspaceState {
                   final translated =
                       language.isNotEmpty && line.translation.isNotEmpty;
                   final text = translated ? line.translation : line.pali;
-                  final style = p.style(
-                      line.heading
-                          ? 'reader/section-mobile'
-                          : interleaved
-                              ? 'pair/pali'
-                              : available >= 600
-                                  ? 'reader/desktop'
-                                  : 'reader/mobile',
-                      line.heading ? p.action : p.ink);
-                  final font = script == Script.roman &&
-                          !Prefs.instance.containsKey(romanFontNamePref)
-                      ? 'Gentium Plus'
-                      : FontUtils.getfontName(script: script);
+                  final style = passageStyle(
+                      line.heading, translated, available, interleaved);
                   final marks =
                       s.saved.where((m) => m.place.key == line.place.key);
                   final active = player &&
@@ -712,9 +770,7 @@ extension _Reading on _WorkspaceState {
                                                 final heading =
                                                     await corpus.at(line.place);
                                                 if (context.mounted) {
-                                                  sections(
-                                                      target: heading,
-                                                      anchor: context);
+                                                  sections(target: heading);
                                                 }
                                               },
                                               child: Text(text,
@@ -736,14 +792,11 @@ extension _Reading on _WorkspaceState {
                                       : script,
                                   style: style.copyWith(
                                       color:
-                                          active && playing ? p.action : null,
-                                      fontFamily:
-                                          translated ? 'TPR Serif' : font,
-                                      fontSize: s.textSize,
-                                      height: s.lineSpacing),
-                                  selected: word != null && occurrence == line.place.key
-                                      ? occurrenceStart
-                                      : -1,
+                                          active && playing ? p.action : null),
+                                  selected:
+                                      word != null && occurrence == line.place.key
+                                          ? occurrenceStart
+                                          : -1,
                                   marks: marks.where((m) =>
                                       m.language ==
                                       (translated ? language : "")),
@@ -779,24 +832,12 @@ extension _Reading on _WorkspaceState {
                                   onHover: translated ? null : previewWord,
                                   onLeave: hidePreview,
                                   onSelection: (value, start) => selection(line, value, start, language: translated ? language : '')),
-                            if (interleaved &&
-                                !line.englishProse &&
-                                (!isChantingBook(line.place.book) ||
-                                    line.translation.isNotEmpty))
+                            if ((interleaved ? alongsideText(line) : null)
+                                case final String secondaryText)
                               Padding(
-                                  padding:
-                                      const EdgeInsets.only(left: 15, top: 4),
+                                  padding: alongsideInset,
                                   child: _Line(
-                                      text: loc.related.isEmpty
-                                          ? (loc.companionLanguage.isEmpty
-                                              ? line.pali
-                                              : line.translation.isEmpty
-                                                  ? 'Translation unavailable'
-                                                  : line.translation)
-                                          : paired[line.place.key]
-                                                  ?.map((e) => e.pali)
-                                                  .join('\n') ??
-                                              '',
+                                      text: secondaryText,
                                       selected: -1,
                                       marks: marks.where((m) =>
                                           loc.related.isEmpty &&
@@ -813,8 +854,7 @@ extension _Reading on _WorkspaceState {
                                           : (v, _) => define(v),
                                       onRead: loc.related.isNotEmpty ||
                                               line.chantMetadata ||
-                                              (loc.companionLanguage
-                                                      .isNotEmpty &&
+                                              (loc.companionLanguage.isNotEmpty &&
                                                   line.translation.isEmpty)
                                           ? null
                                           : (start) =>
@@ -822,7 +862,7 @@ extension _Reading on _WorkspaceState {
                                       onHover: loc.companionLanguage.isNotEmpty ? null : previewWord,
                                       onLeave: hidePreview,
                                       speaking: active && activeVoice == (loc.companionLanguage.isEmpty ? TtsPlan.pali : loc.companionLanguage) ? (offset, end) : null,
-                                      style: p.style('pair/translation', p('text/translation')).copyWith(fontSize: s.textSize * 16 / 21, height: s.lineSpacing))),
+                                      style: alongsideStyle)),
                             for (final m
                                 in marks.where((m) => m.note.isNotEmpty))
                               Align(
@@ -840,8 +880,28 @@ extension _Reading on _WorkspaceState {
                       : Column(key: anchorKey, children: [header, body]);
                 })));
     return ScrollConfiguration(
-        behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
-        child: content);
+        behavior: ScrollConfiguration.of(context)
+            .copyWith(overscroll: false, scrollbars: indexed ? false : null),
+        child: !indexed
+            ? content
+            : Stack(fit: StackFit.expand, children: [
+                content,
+                Positioned(
+                    top: 0,
+                    bottom: 0,
+                    right: 0,
+                    child: _DocumentScrollbar(
+                      key: ValueKey('document-scrollbar-$other'),
+                      count: count,
+                      bottomInset: bottomInset,
+                      color: p.muted,
+                      positions: other ? otherPositions : positions,
+                      controller: other ? secondary : scroll,
+                      onSeek: () {
+                        if (player) follow = false;
+                      },
+                    )),
+              ]));
   }
 }
 

@@ -1,3 +1,4 @@
+import 'clip_audio.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ffi' show Abi;
@@ -270,6 +271,9 @@ class _ClipPlayback {
         if (!done.isCompleted) done.complete();
       });
       await audio.resume();
+      if (!done.isCompleted && ClipAudio.failed != null) {
+        unawaited(ClipAudio.append(clip.bytes, extension, rate));
+      }
       if (rate != 1 && !done.isCompleted) await audio.setPlaybackRate(rate);
       await done.future
           .timeout(Duration(milliseconds: (duration / rate).ceil() + 5000));

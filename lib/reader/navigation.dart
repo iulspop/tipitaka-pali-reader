@@ -398,13 +398,9 @@ extension _Navigation on _WorkspaceState {
           Tool('More', 'More', more)
         ])
       ]);
-  void sections({Branch? target, BuildContext? anchor}) {
+  void sections({Branch? target}) {
     if (section == null) return;
     final ctx = scaffold.currentContext!;
-    final box = (anchor ?? sectionAnchor.currentContext)?.findRenderObject()
-        as RenderBox?;
-    final origin = box?.localToGlobal(Offset(0, box.size.height + 8)) ??
-        const Offset(16, 80);
     Widget outline(BuildContext c) => Material(
         color: p.page,
         elevation: 8,
@@ -420,23 +416,25 @@ extension _Navigation on _WorkspaceState {
           useSafeArea: true,
           backgroundColor: Colors.transparent,
           builder: (c) => FractionallySizedBox(
-              heightFactor: .72, child: SafeArea(child: outline(c))));
+              heightFactor: .82,
+              child: Padding(
+                  padding: EdgeInsets.only(
+                      bottom: MediaQuery.viewInsetsOf(c).bottom),
+                  child: SafeArea(child: outline(c)))));
       return;
     }
     showDialog<void>(
         context: ctx,
         barrierColor: Colors.transparent,
         useSafeArea: false,
-        builder: (c) {
-          final size = MediaQuery.sizeOf(c);
-          final x = origin.dx.clamp(12.0, math.max(12.0, size.width - 396));
-          final y = math.min(origin.dy, math.max(12.0, size.height - 320));
-          return Padding(
-              padding: EdgeInsets.fromLTRB(x.toDouble(), y, 12, 12),
-              child: Align(
-                  alignment: Alignment.topLeft,
-                  child: SizedBox(width: 384, height: 510, child: outline(c))));
-        });
+        builder: (c) => Padding(
+            padding: const EdgeInsets.all(12),
+            child: Center(
+                child: SizedBox(
+                    key: const ValueKey('document-find-panel'),
+                    width: 480,
+                    height: 600,
+                    child: outline(c)))));
   }
 
   // 01C · Tab actions and group name (43:14850, 43:14822).

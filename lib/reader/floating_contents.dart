@@ -26,8 +26,13 @@ List<_Section> _outline(Branch document) {
   return entries;
 }
 
-int _activeSection(List<_Section> entries, Branch current) => entries
-    .lastIndexWhere((e) => e.$1.place!.para <= (current.place?.para ?? -1));
+int _activeSection(List<_Section> entries, Place? at) => at == null
+    ? -1
+    : entries.lastIndexWhere((e) {
+        final start = e.$1.place!;
+        return start.para < at.para ||
+            start.para == at.para && start.line <= at.line;
+      });
 
 extension _Contents on _WorkspaceState {
   Branch outlineDocument(Branch current) =>
@@ -36,10 +41,110 @@ extension _Contents on _WorkspaceState {
           ? current
           : current.parent!);
 
+  Future<void> jumpToSection(Branch item, [Place? passage]) async {
+    final place = passage ?? item.place!;
+    final target = _linkTarget();
+    if (target != _TabTarget.current) {
+      openLibraryLink(place, item.title, target, source: loc.librarySource);
+      return;
+    }
+    final request = ++sectionRequest;
+    final ticket = revision;
+    bool current() =>
+        mounted && ticket == revision && request == sectionRequest;
+    final spoken = track?.index[place.key];
+    if (player && spoken != null) {
+      await _seek(spoken, alignment: 0);
+      return;
+    }
+
+    final next = loc.copy()
+      ..place = place
+      ..progress = 0
+      ..title = item.libraryEntry.title;
+    try {
+      var index = lines.indexWhere((row) => row.place.key == place.key);
+      // In continuous mode the destination can lie outside the current
+      // window. Keep the old page visible until the replacement is ready.
+      List<Passage>? replacement;
+      if (index < 0 && continuous) {
+        replacement = await readPane(place, false,
+            language: _speechLanguage, variants: s.variants);
+        if (!current()) return;
+        if (replacement.isNotEmpty) {
+          index = 0;
+          if (next.layout == Layout.interleaved && next.related.isNotEmpty) {
+            await loadPair(replacement, ticket);
+            if (!current()) return;
+          }
+        }
+      }
+      if (index < 0 || !scroll.isAttached) {
+        pendingSection = item;
+        openLibraryLink(place, item.title, target, source: loc.librarySource);
+        return;
+      }
+
+      var companionIndex = -1;
+      List<Passage>? companionRows;
+      if (next.layout == Layout.split) {
+        final companion = next.related.isEmpty
+            ? place
+            : (await corpus.links(place, next.related)).firstOrNull?.place ??
+                await corpus.linkedHeading(place, next.related);
+        if (!current()) return;
+        if (companion != null) {
+          companionIndex =
+              partners.indexWhere((row) => row.place.key == companion.key);
+          if (companionIndex < 0) {
+            companionRows = await readPane(companion, true,
+                reset: true,
+                language: next.companionLanguage,
+                variants: s.variants);
+            if (!current()) return;
+            if (companionRows.isNotEmpty) {
+              companionIndex = (prependAnchor[true] ?? 1) - 1;
+            }
+          }
+          if (companionIndex >= 0) {
+            next.companion = companion;
+            next.companionProgress = 0;
+          }
+        }
+      }
+      if (player) stop();
+      clearWord();
+      if (replacement != null) {
+        lines = replacement;
+        prependAnchor.remove(false);
+        identifyOpening(item);
+      } else {
+        scroll.jumpTo(index: index + 1);
+      }
+      if (companionIndex >= 0) {
+        if (companionRows != null) {
+          partners = companionRows;
+        } else if (secondary.isAttached) {
+          secondary.jumpTo(index: companionIndex + 1);
+        }
+      }
+      section = item;
+      // Record the jump in the tab trail without triggering reload() in update().
+      displayed = next;
+      s.open(next);
+    } catch (_) {
+      if (current()) message('Could not open this section.');
+    }
+  }
+
   Widget floatingContents(Branch current) {
     final document = outlineDocument(current);
     final entries = _outline(document);
-    if (entries.isEmpty) return const SizedBox.shrink();
+    if (lines.isEmpty) return const SizedBox.shrink();
+    // A flat document gets one continuous preview, without inventing a TOC
+    // entry for the library or the speech controls.
+    final flat = entries.isEmpty;
+    if (flat) entries.add((document, 0));
     return LayoutBuilder(builder: (context, box) {
       final split = loc.layout == Layout.split;
       final size = box.maxWidth - 44;
@@ -47,8 +152,8 @@ extension _Contents on _WorkspaceState {
           ? size * loc.fraction.clamp(320 / size, 1 - 320 / size)
           : box.maxWidth;
       final margin = readingInset(available);
-      final left = math.min(32.0, margin * .25);
-      final top = hasOpeningLink || split ? 78.0 : 36.0;
+      final left = math.min(23.0, margin * .2);
+      final top = hasOpeningLink || split ? 68.0 : 12.0;
       if (box.maxHeight < top + 160) return const SizedBox.shrink();
       return Align(
           alignment: Alignment.topLeft,
@@ -58,25 +163,112 @@ extension _Contents on _WorkspaceState {
               child: _FloatingContents(
                   key: contentsKey,
                   gutter: margin - left,
+                  layoutKey: (
+                    available,
+                    margin,
+                    s.textSize,
+                    s.lineSpacing,
+                    s.chant,
+                    loc.layout,
+                    loc.language,
+                    loc.companionLanguage,
+                    loc.related,
+                    script,
+                    passageFont,
+                    inlineChants,
+                    wide,
+                    MediaQuery.textScalerOf(context)
+                  ),
+                  measure: (rows, rail) {
+                    final preview = _MiniLayout(
+                        rail,
+                        available - margin * 2 - 8,
+                        MediaQuery.textScalerOf(context));
+                    final interleaved = loc.layout == Layout.interleaved;
+                    for (final row in rows) {
+                      final translated =
+                          (row.englishProse || loc.language.isNotEmpty) &&
+                              row.translation.isNotEmpty;
+                      final text = translated ? row.translation : row.pali;
+                      final note = row.chantNote && row.translation.isEmpty;
+                      final heading = inlineChants && row.heading;
+                      final rowTop = preview.height;
+                      if (heading) preview.space(16);
+                      preview.add(
+                          text,
+                          note
+                              ? p.style('ui/label', p.muted)
+                              : heading
+                                  ? p.style('reader/section-desktop', p.action)
+                                  : passageStyle(row.heading, translated,
+                                      available, interleaved),
+                          script: translated || heading || note
+                              ? Script.roman
+                              : script,
+                          center: !heading &&
+                              !note &&
+                              (s.chant ||
+                                  (!wide &&
+                                      !split &&
+                                      text.trim().endsWith('?'))),
+                          heading: row.heading);
+                      final second = interleaved ? alongsideText(row) : null;
+                      if (second != null) {
+                        preview.add(second, alongsideStyle,
+                            secondary: true,
+                            script: loc.companionLanguage.isEmpty
+                                ? script
+                                : Script.roman);
+                      }
+                      preview.space(passageGap(interleaved));
+                      preview.bounds[row.place.key] = (rowTop, preview.height);
+                    }
+                    return preview;
+                  },
                   paper: p,
                   names: names,
                   document: document,
                   entries: entries,
-                  active: _activeSection(entries, current),
-                  railWidth: (margin - left - 4).clamp(10.0, 40.0),
-                  visit: (item) {
-                    final target = _linkTarget();
-                    final index = track?.index[item.place!.key];
-                    if (player &&
-                        index != null &&
-                        target == _TabTarget.current) {
-                      _seek(index, alignment: 0);
-                      return;
+                  active: flat
+                      ? 0
+                      : _activeSection(
+                          entries,
+                          player && follow && speaking < lines.length
+                              ? lines[speaking].place
+                              : current.place),
+                  passages: !flat && isChantingBook(loc.place.book)
+                      ? corpus.chantPassages(loc.place.book) ?? lines
+                      : lines,
+                  reading: lines,
+                  positions: positions,
+                  railWidth: (margin - left - 6).clamp(10.0, 78.0),
+                  readerHeight: box.maxHeight,
+                  seek: (index, alignment, edge) {
+                    if (!scroll.isAttached) return;
+                    sectionRequest++;
+                    if (player) follow = false;
+                    final end = paneEnd(false);
+                    final visible = positions.itemPositions.value;
+                    final start =
+                        visible.where((row) => row.index == 0).firstOrNull;
+                    final last = visible
+                        .where((row) => row.index == end.count - 1)
+                        .firstOrNull;
+                    final limit =
+                        (1 - end.inset / box.maxHeight).clamp(0.0, 1.0);
+                    // Keep a document shorter than one page pinned to the top.
+                    final fits = start != null &&
+                        last != null &&
+                        last.itemTrailingEdge - start.itemLeadingEdge <= limit;
+                    if (fits || edge == AxisDirection.up) {
+                      scroll.jumpTo(index: 0);
+                    } else if (edge == AxisDirection.down) {
+                      scroll.jumpTo(index: end.count, alignment: limit);
+                    } else {
+                      scroll.jumpTo(index: index + 1, alignment: alignment);
                     }
-                    if (target == _TabTarget.current) pendingSection = item;
-                    openLibraryLink(item.place!, item.title, target,
-                        source: loc.librarySource);
-                  })));
+                  },
+                  visit: jumpToSection)));
     });
   }
 }
@@ -86,9 +278,17 @@ class _FloatingContents extends StatefulWidget {
   final LibraryNames names;
   final Branch document;
   final List<_Section> entries;
+  bool get flat => identical(entries.first.$1, document);
+  final Iterable<Passage> passages;
+  final List<Passage> reading;
+  final ItemPositionsListener positions;
+  final Record layoutKey;
+  final _MiniLayout Function(List<Passage>, double) measure;
   final int active;
   final double railWidth, gutter;
-  final ValueChanged<Branch> visit;
+  final double readerHeight;
+  final void Function(int index, double alignment, AxisDirection? edge) seek;
+  final void Function(Branch, [Place?]) visit;
   const _FloatingContents(
       {super.key,
       required this.paper,
@@ -96,8 +296,15 @@ class _FloatingContents extends StatefulWidget {
       required this.document,
       required this.entries,
       required this.active,
+      required this.layoutKey,
+      required this.measure,
+      required this.passages,
+      required this.reading,
+      required this.positions,
       required this.gutter,
       required this.railWidth,
+      required this.readerHeight,
+      required this.seek,
       required this.visit});
   @override
   State<_FloatingContents> createState() => _FloatingContentsState();
@@ -105,55 +312,315 @@ class _FloatingContents extends StatefulWidget {
 
 class _FloatingContentsState extends State<_FloatingContents>
     with SingleTickerProviderStateMixin {
-  late final fade = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 155),
-      reverseDuration: const Duration(milliseconds: 110));
+  late final AnimationController fade;
   final scroll = ScrollController(keepScrollOffset: false);
   final currentRow = GlobalKey();
   Timer? enter;
   bool hovering = false;
 
   bool open = false;
-  final expanded = <Branch>{};
-  Branch? get active =>
-      widget.active < 0 ? null : widget.entries[widget.active].$1;
-
-  // The resting marks and open outline represent the same rows. A closed
-  // chapter occupies just one position, however many chants it contains.
-  List<_Section> visibleRows(Iterable<Branch> parents) {
-    final rows = <_Section>[];
-    int? hiddenBelow;
-    for (final entry in widget.entries) {
-      final (node, depth) = entry;
-      if (hiddenBelow != null && depth > hiddenBelow) continue;
-      rows.add(entry);
-      hiddenBelow = parents.contains(node) ? null : depth;
-    }
-    return rows;
+  Timer? leave;
+  late List<_MiniLayout> previews;
+  late Map<String, int> readingIndex;
+  void indexReading() {
+    readingIndex = {
+      for (var i = 0; i < widget.reading.length; i++)
+        widget.reading[i].place.key: i
+    };
   }
 
-  void reveal() {
-    expanded.clear();
-    expanded.addAll((active ?? widget.entries.first.$1).path);
+  late int chapters;
+  late List<int> chapterNumbers;
+
+  @override
+  void initState() {
+    super.initState();
+    fade = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 155),
+        reverseDuration: const Duration(milliseconds: 110));
+    indexReading();
+    indexText();
+    widget.positions.itemPositions.addListener(trackViewport);
+    followCurrent(instant: true);
+  }
+
+  void indexText() {
+    final entries = widget.entries;
+    chapters = 0;
+    chapterNumbers = [
+      for (final entry in entries) entry.$2 == 0 ? ++chapters : 0
+    ];
+    if (widget.flat) {
+      previews = [widget.measure(widget.reading, widget.railWidth)];
+      return;
+    }
+    final samples = List.generate(entries.length, (_) => <Passage>[]);
+    var i = -1;
+    for (final row in widget.passages) {
+      final at = row.place;
+      if (at.book != entries.first.$1.place!.book) continue;
+      while (i + 1 < entries.length) {
+        final next = entries[i + 1].$1.place!;
+        if (next.para > at.para ||
+            next.para == at.para && next.line > at.line) {
+          break;
+        }
+        i++;
+      }
+      if (i >= 0) samples[i].add(row);
+    }
+    previews = [
+      for (final rows in samples) widget.measure(rows, widget.railWidth)
+    ];
+  }
+
+  bool numbered(int i) =>
+      chapterNumbers[i] > 0 &&
+      widget.railWidth >= 52 &&
+      i + 1 < previews.length &&
+      widget.entries[i + 1].$2 > 0;
+
+  double previewTop(int i) => numbered(i) ? 24 : 6;
+
+  double rowHeight(int i) {
+    final group = i + 1 < previews.length &&
+        widget.entries[i + 1].$2 > widget.entries[i].$2;
+    return math.max(
+        group ? 52.0 : 48.0, previews[i].height + previewTop(i) + 6);
+  }
+
+  int? pointer;
+  double grip = .5;
+  Timer? edgeTimer;
+  double edgeStep = 0;
+  double pointerY = 0;
+  (Branch, Place?)? unloaded;
+
+  void finishSeek({bool cancel = false}) {
+    final pending = unloaded;
+    unloaded = null;
+    if (!cancel && pending != null) widget.visit(pending.$1, pending.$2);
+  }
+
+  // Keep the gesture on one surface even when the selected row changes.
+  void scrub({bool start = false}) {
+    if (!scroll.hasClients) return;
+    final extent = scroll.position.viewportDimension;
+    var y = scroll.offset + pointerY.clamp(0.0, extent);
+    var i = 0;
+    while (i + 1 < previews.length && y >= rowHeight(i)) {
+      y -= rowHeight(i++);
+    }
+    final preview = previews[i];
+    y = (y - previewTop(i)).clamp(0.0, preview.height);
+    final scale = preview.scale * widget.readerHeight;
+    if (scale <= 0) return;
+    if (start) {
+      grip = .5;
+      final window = i == widget.active
+          ? preview.viewport(widget.positions, widget.reading)
+          : null;
+      if (window != null && y >= window.$1 && y <= window.$2) {
+        grip = (y - window.$1) / scale;
+        return;
+      }
+    }
+    // Reverse the same per-passage bounds used to paint the gold window.
+    // In continuous mode, defer fetching an unloaded passage until release.
+    final node = widget.entries[i].$1;
+    unloaded = (node, null);
+    for (final entry in preview.bounds.entries) {
+      final (top, bottom) = entry.value;
+      if (y > bottom) continue;
+      final index = readingIndex[entry.key];
+      if (index == null) {
+        unloaded = (node, Place.parse(entry.key));
+        return;
+      }
+      unloaded = null;
+      // Clamp the whole gold window, not just the pointer. Only text
+      // contributes to the reader height, so skip gaps between TOC rows.
+      final before = grip * scale;
+      final after = scale - before;
+      var above = y, below = preview.height - y;
+      for (var j = i - 1; j >= 0 && above <= before; j--) {
+        above += previews[j].height;
+      }
+      for (var j = i + 1; j < previews.length && below <= after; j++) {
+        below += previews[j].height;
+      }
+      AxisDirection? edge;
+      if (above <= before || (i == 0 && y == 0)) {
+        edge = AxisDirection.up;
+      } else if (below <= after ||
+          (i == previews.length - 1 && y == preview.height)) {
+        edge = AxisDirection.down;
+      }
+      widget.seek(index, grip - (y - top) / scale, edge);
+      return;
+    }
+  }
+
+  void movePointer(double y, double screenY, {bool start = false}) {
+    pointerY = y;
+    scrub(start: start);
+    if (start || !scroll.hasClients) return;
+    final height = scroll.position.viewportDimension;
+    final up = y < height / 2;
+    final distance = up ? y : height - y;
+    const zone = 36.0;
+    if (distance >= zone) {
+      edgeTimer?.cancel();
+      return;
+    }
+
+    // Ramp gently within the rail. Beyond it, use the remaining distance
+    // to the window edge, including the toolbar above or player below.
+    final outside = math.max(0.0, -distance);
+    final remaining =
+        up ? screenY : MediaQuery.sizeOf(context).height - screenY;
+    final boost = outside / math.max(1.0, outside + remaining);
+    final speed = 600 * (1 - distance / zone).clamp(0.0, 1.0) +
+        1800 * boost.clamp(0.0, 1.0);
+    const interval = Duration(milliseconds: 16);
+    edgeStep = (up ? -speed : speed) * interval.inMilliseconds / 1000;
+    // Pointer events can arrive faster than frames. Keep the clock running.
+    if (edgeTimer?.isActive ?? false) return;
+    edgeTimer = Timer.periodic(interval, (timer) {
+      if (!scroll.hasClients) return timer.cancel();
+      final next = (scroll.offset + edgeStep)
+          .clamp(0.0, scroll.position.maxScrollExtent);
+      if (next == scroll.offset) return timer.cancel();
+      scroll.jumpTo(next);
+      scrub();
+    });
+  }
+
+  void release(PointerEvent event) {
+    if (event.pointer != pointer) return;
+    edgeTimer?.cancel();
+    setState(() => pointer = null);
+    finishSeek(cancel: event is PointerCancelEvent);
+    if (!hovering) close();
+  }
+
+  Widget railInput() => MouseRegion(
+      cursor: pointer == null
+          ? SystemMouseCursors.grab
+          : SystemMouseCursors.grabbing,
+      child: Listener(
+          key: const ValueKey('minimap-seek'),
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            if (pointer != null ||
+                e.buttons != kPrimaryButton ||
+                e.kind == ui.PointerDeviceKind.touch) {
+              return;
+            }
+            show();
+            setState(() => pointer = e.pointer);
+            movePointer(e.localPosition.dy - scroll.offset, e.position.dy,
+                start: true);
+          },
+          onPointerMove: (e) {
+            if (e.pointer == pointer) {
+              movePointer(pointerY + e.localDelta.dy, e.position.dy);
+            }
+          },
+          onPointerUp: release,
+          onPointerCancel: release,
+          child: GestureDetector(
+            supportedDevices: const {ui.PointerDeviceKind.touch},
+            onTapUp: (event) {
+              if (!open) return show();
+              pointerY = event.localPosition.dy - scroll.offset;
+              scrub(start: true);
+              finishSeek();
+              close();
+            },
+          )));
+
+  void trackViewport() {
+    if (open || widget.active < 0 || !scroll.hasClients) return;
+    if (previews[widget.active].height > scroll.position.viewportDimension) {
+      followCurrent();
+    }
+  }
+
+  void followCurrent({bool instant = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || open || !scroll.hasClients) return;
+      final target = currentRow.currentContext?.findRenderObject();
+      if (target == null) return;
+      final position = scroll.position;
+      final y = (target as RenderBox)
+          .localToGlobal(Offset.zero,
+              ancestor: position.context.storageContext.findRenderObject())
+          .dy;
+      final extent = position.viewportDimension;
+      if (target.size.height > extent && widget.active >= 0) {
+        final range =
+            previews[widget.active].viewport(widget.positions, widget.reading);
+        if (range == null) return;
+        final top = y + previewTop(widget.active) + range.$1;
+        final bottom = top + range.$2 - range.$1;
+        if (top >= 0 && bottom <= extent) return;
+        final offset = (position.pixels + top - extent * .32)
+            .clamp(position.minScrollExtent, position.maxScrollExtent);
+        if (instant) {
+          scroll.jumpTo(offset);
+        } else {
+          scroll.animateTo(offset,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic);
+        }
+        return;
+      }
+      if (y >= 0 && y + target.size.height <= extent) {
+        return;
+      }
+      position.ensureVisible(target,
+          alignment: .32,
+          duration: instant ? Duration.zero : const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic);
+    });
   }
 
   @override
   void didUpdateWidget(_FloatingContents oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.document != widget.document) {
+    if (oldWidget.reading != widget.reading) indexReading();
+    if (oldWidget.positions != widget.positions) {
+      oldWidget.positions.itemPositions.removeListener(trackViewport);
+      widget.positions.itemPositions.addListener(trackViewport);
+    }
+    final changed = oldWidget.document.place?.key != widget.document.place?.key;
+    if (changed ||
+        oldWidget.flat != widget.flat ||
+        oldWidget.passages != widget.passages ||
+        widget.layoutKey != oldWidget.layoutKey ||
+        widget.railWidth != oldWidget.railWidth ||
+        widget.entries.length != previews.length) {
+      indexText();
+    }
+    if (changed) {
+      edgeTimer?.cancel();
+      pointer = null;
+      unloaded = null;
       close();
-    } else if (oldWidget.active != widget.active && open && active != null) {
-      // Do not move the list under the cursor when a heading is selected.
-      expanded.addAll(active!.path.skipWhile((n) => n != widget.document));
+    }
+    if (changed || oldWidget.active != widget.active) {
+      followCurrent(instant: changed);
     }
   }
 
-  Timer? leave;
   @override
   void dispose() {
+    edgeTimer?.cancel();
     leave?.cancel();
     enter?.cancel();
+    widget.positions.itemPositions.removeListener(trackViewport);
     scroll.dispose();
     fade.dispose();
     super.dispose();
@@ -163,29 +630,16 @@ class _FloatingContentsState extends State<_FloatingContents>
     leave?.cancel();
     enter?.cancel();
     if (open) return;
-    setState(() {
-      reveal();
-      open = true;
-    });
+    setState(() => open = true);
     fade.forward();
-    // Measure the real wrapped row heights once, while the panel is still
-    // transparent. Never recenter it while someone browses other chapters.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !open || !scroll.hasClients) return;
-      final target = currentRow.currentContext?.findRenderObject();
-      if (target != null) {
-        scroll.position.ensureVisible(target, alignment: .36);
-      } else {
-        scroll.jumpTo(0);
-      }
-    });
   }
 
   void close() {
     enter?.cancel();
     leave?.cancel();
-    if (!open) return;
+    if (!open || pointer != null) return;
     setState(() => open = false);
+    followCurrent();
     fade.reverse().then((_) {
       if (mounted && !open) setState(() {});
     });
@@ -223,183 +677,295 @@ class _FloatingContentsState extends State<_FloatingContents>
                 }
                 return KeyEventResult.ignored;
               },
-              child: Stack(alignment: Alignment.topLeft, children: [
-                IgnorePointer(
-                    ignoring: open,
-                    child: FadeTransition(
-                        opacity: Tween<double>(begin: 1, end: 0)
-                            .chain(CurveTween(curve: Curves.easeOutCubic))
-                            .animate(fade),
-                        child: Semantics(
-                            label: 'Table of contents',
-                            button: true,
-                            child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: show,
-                                child: rail())))),
-                if (open || !fade.isDismissed)
-                  IgnorePointer(
-                      ignoring: !open,
-                      child: AnimatedBuilder(
-                          animation: fade,
-                          child: panel(),
-                          builder: (context, child) {
-                            final t = Curves.easeOutCubic.transform(fade.value);
-                            return Opacity(
-                                opacity: t,
-                                child: Transform.translate(
-                                    offset: Offset(-5 * (1 - t), 0),
-                                    transformHitTests: false,
-                                    child: child));
-                          })),
-              ]))));
-
-  Widget rail() => LayoutBuilder(builder: (context, box) {
-        final entries = visibleRows((active ?? widget.entries.first.$1).path);
-        final index = entries.indexWhere((entry) => entry.$1 == active);
-        final count = math.min(entries.length, (box.maxHeight / 17).floor());
-        final start = (index - count ~/ 2).clamp(0, entries.length - count);
-        return SizedBox(
-            width: widget.railWidth,
-            child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (var i = start; i < start + count; i++)
-                    SizedBox(
-                        height: 17,
-                        child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: FractionallySizedBox(
-                                widthFactor: i == index
-                                    ? .88
-                                    : entries[i].$2 == 0
-                                        ? .55
-                                        : .29,
-                                child: Container(
-                                    height: i == index ? 2.5 : 1.5,
-                                    color: i == index
-                                        ? widget.paper('mark/current')
-                                        : widget.paper.rule))))
-                ]));
-      });
+              child: panel())));
 
   Widget panel() {
     final p = widget.paper;
-    final visible = visibleRows(expanded);
-    final index = visible.indexWhere((e) => e.$1 == active);
-    final overlay = widget.gutter < 232;
+    final labels = !widget.flat && (open || !fade.isDismissed);
+    final overlay = widget.gutter < 265;
     return Material(
-        clipBehavior: Clip.hardEdge,
-        elevation: overlay ? 6 : 0,
-        shadowColor: Colors.black38,
-        color: p.page,
+        color: labels && overlay ? p.page : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.hardEdge,
         child: SizedBox(
-            width: overlay ? 288 : math.min(286, widget.gutter),
-            child: Padding(
-                padding: overlay
-                    ? const EdgeInsets.all(14)
-                    : const EdgeInsets.only(right: 14),
-                child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(widget.names.branch(widget.document),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: p.style('library/title', p.action).copyWith(
-                              fontFamily: 'Gentium Plus',
-                              fontStyle: FontStyle.italic,
-                              fontSize: 25)),
-                      Divider(height: 22, color: p.rule),
-                      Flexible(
-                          child: ClipRect(
-                              child: SingleChildScrollView(
-                                  key: const ValueKey('outline-scroll'),
-                                  controller: scroll,
-                                  physics: const ClampingScrollPhysics(),
-                                  primary: false,
-                                  child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        for (final (i, entry)
-                                            in visible.indexed) ...[
-                                          if (i > 0 &&
-                                              entry.$2 == 0 &&
-                                              visible[i - 1].$2 > 0)
-                                            Divider(height: 18, color: p.rule),
-                                          KeyedSubtree(
-                                              key: ObjectKey(entry.$1),
-                                              child: row(entry, i == index)),
-                                        ]
-                                      ]))))
-                    ]))));
+            width: labels
+                ? (overlay ? 304 : math.min(widget.gutter, 316))
+                : widget.railWidth,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              SizedBox(
+                  height: widget.flat ? 0 : 28,
+                  child: labels
+                      ? FadeTransition(
+                          opacity: fade,
+                          child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Text(widget.names.branch(widget.document),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: p
+                                      .style('library/branch', p.muted)
+                                      .copyWith(fontSize: 13))))
+                      : null),
+              Flexible(
+                  child: NotificationListener<ScrollMetricsNotification>(
+                      onNotification: (_) {
+                        if (!open) followCurrent();
+                        return false;
+                      },
+                      child: ScrollConfiguration(
+                          behavior: ScrollConfiguration.of(context)
+                              .copyWith(scrollbars: false),
+                          child: SingleChildScrollView(
+                              key: const ValueKey('outline-scroll'),
+                              controller: scroll,
+                              primary: false,
+                              physics: const ClampingScrollPhysics(),
+                              child: Stack(children: [
+                                Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      for (var i = 0;
+                                          i < widget.entries.length;
+                                          i++)
+                                        row(i, labels),
+                                    ]),
+                                Positioned(
+                                    left: 0,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: widget.railWidth,
+                                    child: railInput()),
+                              ]))))),
+            ])));
   }
 
-  Widget row(_Section entry, bool selected) {
-    final (node, depth) = entry;
+  Widget row(int i, bool labels) {
+    final (node, depth) = widget.entries[i];
     final p = widget.paper;
-    final group =
-        node.children.any((b) => !b.isLibraryDocument && b.place != null);
-    final accent = selected || (group && expanded.contains(node));
+    final selected = i == math.max(widget.active, 0);
+    final group = i + 1 < previews.length && widget.entries[i + 1].$2 > depth;
+    final preview = previews[i];
+    final showCounter = numbered(i);
+    final height = rowHeight(i);
+    final accent = selected || group;
+    final title = libraryLabel(widget.names.branch(node));
+    String number(int n) => n.toString().padLeft(2, '0');
     return Semantics(
         key: selected ? currentRow : null,
         selected: selected,
-        child: Padding(
-            padding: EdgeInsets.only(
-                left: math.min(math.max(0, depth - 1) * 12.0, 72.0)),
-            child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 40),
-                child: Row(children: [
-                  if (group)
-                    InkWell(
-                        onTap: () => setState(() {
-                              if (!expanded.remove(node)) expanded.add(node);
-                            }),
-                        child: SizedBox(
-                            width: 23,
-                            height: 40,
-                            child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: RotatedBox(
-                                    quarterTurns:
-                                        expanded.contains(node) ? 1 : 0,
-                                    child: Glyph('Forward',
-                                        color: p.action, size: 13)))))
-                  else
-                    SizedBox(
-                        width: 32,
-                        child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Container(
-                                width: selected ? 24 : 12,
-                                height: selected ? 2 : 1,
-                                color: selected ? p('mark/current') : p.rule))),
-                  Expanded(
-                      child: InkWell(
-                          onTap: () {
-                            if (!hovering) close();
-                            widget.visit(node);
-                          },
-                          child: Container(
-                              constraints: const BoxConstraints(minHeight: 40),
-                              alignment: Alignment.centerLeft,
-                              padding: const EdgeInsets.symmetric(vertical: 6),
-                              child: Text(
-                                  libraryLabel(widget.names.branch(node)),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: p
-                                      .style('library/branch',
-                                          accent ? p.action : p.muted)
-                                      .copyWith(
-                                          fontFamily: 'Gentium Plus',
-                                          height: 1.2,
-                                          fontSize: group ? 19 : 17,
-                                          fontStyle: accent
-                                              ? FontStyle.italic
-                                              : FontStyle.normal)))))
-                ]))));
+        button: true,
+        label: labels ? null : 'Table of contents, $title',
+        child: InkWell(
+            canRequestFocus: open,
+            onTap: () {
+              if (!open) return show();
+              if (!hovering) close();
+              widget.visit(node);
+            },
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            hoverColor: p.action.withValues(alpha: .06),
+            borderRadius: BorderRadius.circular(6),
+            child: SizedBox(
+                height: height,
+                child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                          width: widget.railWidth,
+                          height: height,
+                          child: RepaintBoundary(
+                              child: CustomPaint(
+                                  painter: _MiniText(
+                                      p,
+                                      preview,
+                                      selected,
+                                      widget.positions,
+                                      widget.reading,
+                                      previewTop(i)),
+                                  child: showCounter
+                                      ? Align(
+                                          alignment: Alignment.topCenter,
+                                          child: Text(
+                                              '${number(chapterNumbers[i])}   /   ${number(chapters)}',
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: selected
+                                                      ? p.action
+                                                      : p.muted)))
+                                      : null))),
+                      if (labels)
+                        Expanded(
+                            child: FadeTransition(
+                                opacity: fade,
+                                child: Padding(
+                                    padding: EdgeInsets.only(
+                                        top: group ? 9 : 0, right: 6),
+                                    child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          SizedBox(
+                                              width: 16,
+                                              child: group
+                                                  ? null
+                                                  : Divider(
+                                                      height: 21,
+                                                      color: selected
+                                                          ? p.action
+                                                          : p.rule)),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                              child: Text(title,
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: p
+                                                      .style(
+                                                          'library/branch',
+                                                          accent
+                                                              ? p.action
+                                                              : p.ink)
+                                                      .copyWith(
+                                                          fontFamily:
+                                                              'Gentium Plus',
+                                                          height: 1.18,
+                                                          fontSize: 16,
+                                                          fontStyle: accent
+                                                              ? FontStyle.italic
+                                                              : FontStyle
+                                                                  .normal))),
+                                        ])))),
+                    ]))));
   }
+}
+
+// Lay out at reader size, then scale both axes together. Store only the word
+// silhouettes and vertical bounds, so scrolling never needs to shape text.
+class _MiniLayout {
+  final double width, scale, inset;
+  final TextScaler scaler;
+  final primary = Path(), secondaryInk = Path(), headings = Path();
+  final bounds = <String, (double, double)>{};
+  double height = 0;
+  static final words = RegExp(r'\S+');
+
+  _MiniLayout(double rail, this.width, this.scaler)
+      : inset = math.min(7.0, rail * .12),
+        scale = (rail - 2 * math.min(7.0, rail * .12)) / width;
+
+  void space(double pixels) => height += pixels * scale;
+
+  void add(String raw, TextStyle style,
+      {required Script script,
+      bool heading = false,
+      bool secondary = false,
+      bool center = false}) {
+    final text = script == Script.roman
+        ? raw
+        : PaliScript.getScriptOf(script: script, romanText: raw);
+    final indent = secondary ? _Reading.alongsideInset.left : 0.0;
+    if (secondary) space(_Reading.alongsideInset.top);
+    final maxWidth = math.max(1.0, width - indent);
+    final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+        textAlign: center ? TextAlign.center : TextAlign.start)
+      ..layout(minWidth: maxWidth, maxWidth: maxWidth);
+    final ink = secondary
+        ? secondaryInk
+        : heading
+            ? headings
+            : primary;
+    for (final word in words.allMatches(text)) {
+      for (final box in painter.getBoxesForSelection(
+          TextSelection(baseOffset: word.start, extentOffset: word.end))) {
+        final rect = box.toRect();
+        if (rect.isEmpty) continue;
+        ink.addRect(Rect.fromLTWH(
+            inset + (indent + rect.left) * scale,
+            height + (rect.top + rect.height * .28) * scale,
+            rect.width * scale,
+            rect.height * scale * .44));
+      }
+    }
+    space(painter.height);
+    painter.dispose();
+  }
+
+  (double, double)? viewport(
+      ItemPositionsListener positions, List<Passage> reading) {
+    double? first, last;
+    for (final item in positions.itemPositions.value) {
+      if (item.index <= 0 || item.index > reading.length) continue;
+      final range = bounds[reading[item.index - 1].place.key];
+      final span = item.itemTrailingEdge - item.itemLeadingEdge;
+      if (range == null || span <= 0) continue;
+      double at(double edge) =>
+          range.$1 +
+          (range.$2 - range.$1) *
+              ((edge - item.itemLeadingEdge) / span).clamp(0.0, 1.0);
+      first = math.min(first ?? height, at(0));
+      last = math.max(last ?? 0, at(1));
+    }
+    return first == null ? null : (first, last!);
+  }
+}
+
+class _MiniText extends CustomPainter {
+  final Paper paper;
+  final _MiniLayout preview;
+  final List<Passage> reading;
+  final bool current;
+  final double topInset;
+  final ItemPositionsListener positions;
+  _MiniText(this.paper, this.preview, this.current, this.positions,
+      this.reading, this.topInset)
+      : super(repaint: current ? positions.itemPositions : null);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint();
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(0, topInset);
+    Rect? highlight;
+    if (current) {
+      final range = preview.viewport(positions, reading);
+      final top = range?.$1 ?? 0.0;
+      highlight =
+          Rect.fromLTRB(0, top, size.width, math.max(top + 3, range?.$2 ?? 12));
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(highlight, const Radius.circular(2)),
+          paint..color = paper.action.withValues(alpha: .16));
+      canvas.drawRect(Rect.fromLTWH(0, top, 2, highlight.height),
+          paint..color = paper.action);
+    }
+    void draw(Color color) {
+      canvas.drawPath(
+          preview.headings, paint..color = color.withValues(alpha: .85));
+      canvas.drawPath(
+          preview.primary, paint..color = color.withValues(alpha: .65));
+      canvas.drawPath(
+          preview.secondaryInk, paint..color = color.withValues(alpha: .43));
+    }
+
+    draw(paper.muted);
+    if (highlight != null) {
+      canvas.clipRect(highlight);
+      draw(paper.action);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_MiniText old) =>
+      old.topInset != topInset ||
+      old.current != current ||
+      old.paper != paper ||
+      old.preview != preview ||
+      old.positions != positions ||
+      old.reading != reading;
 }

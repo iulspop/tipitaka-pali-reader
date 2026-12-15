@@ -402,6 +402,8 @@ extension _LayoutMenu on _WorkspaceState {
             : loc.layout;
     bool choosing = false;
     var continuous = s.continuousFlow;
+    var minimap = s.showMinimap;
+    final initial = (primary, second, target, mode, continuous);
     String name(String lang) => lang.isEmpty ? 'Pāḷi' : languageName(lang);
     readerMenu(
         'Reading layout',
@@ -510,6 +512,9 @@ extension _LayoutMenu on _WorkspaceState {
                       'One at a time', !continuous, () => continuous = false),
                   segment('Continuous', continuous, () => continuous = true)
                 ]),
+                if (!phone)
+                  menuRow(c, 'Minimap', () => change(() => minimap = !minimap),
+                      selected: minimap, value: minimap ? 'On' : 'Off'),
                 if (langs.isEmpty && corpus is! CloudCorpus)
                   menuRow(c, 'Download a translation', downloads,
                       icon: 'Download', dismiss: true),
@@ -522,6 +527,16 @@ extension _LayoutMenu on _WorkspaceState {
                           'ePitaka.org AI translation (2026), using Myanmar Nissaya data from Wikipali.org. Check the Pāḷi where it matters.',
                           style: paper.style('ui/label', paper.muted))),
                 menuAction(c, 'Return to reading', () {
+                  if (minimap != s.showMinimap) {
+                    s.showMinimap = minimap;
+                    if (!preferSplit &&
+                        initial ==
+                            (primary, second, target, mode, continuous)) {
+                      Navigator.pop(c);
+                      refresh();
+                      return;
+                    }
+                  }
                   s.continuousFlow = continuous;
                   s.setReadingLayout(ReadingLayout(
                       paired

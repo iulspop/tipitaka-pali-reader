@@ -510,7 +510,7 @@ extension _ReaderTools on _WorkspaceState {
     play();
   }
 
-  Future<void> play() async {
+  Future<void> play({bool Function()? stopAfterSentence}) async {
     if (lines.isEmpty) return;
     if (!player) {
       speaking = lines
@@ -648,6 +648,11 @@ extension _ReaderTools on _WorkspaceState {
             }
           }
           if (!local) {
+            // Direct platform speech has no audio buffer to include in a movie.
+            if (ClipAudio.failed != null) {
+              ClipAudio.failed!();
+              return;
+            }
             if (previous != lang) {
               if (previous == null) await speech.awaitSpeakCompletion(true);
               final voice = TtsPlan.voiceFor(lang);
@@ -670,6 +675,10 @@ extension _ReaderTools on _WorkspaceState {
             if (!mounted || id != speechId) return;
             if (result != 1) throw StateError('Speech unavailable');
           }
+          // Count only completed narration, before advancing to a translation
+          // or another passage. Headings and empty translations never count.
+          if (!mounted || id != speechId) return;
+          if (stopAfterSentence?.call() == true) return;
           heard = true;
         }
         offset = end = 0;

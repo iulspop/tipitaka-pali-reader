@@ -286,6 +286,9 @@ class Corpus {
       _db ?? (throw StateError('No local database for this corpus'));
   final _guides = <String, _Guide>{};
 
+  // The outline can sample already decoded guides without loading more pages.
+  Iterable<Passage>? chantPassages(String book) => _guides[book]?.rows;
+
   Future<void> loadChanting() async {
     if (_guides.isNotEmpty) return;
     _guides.addAll(await _loadGuides());

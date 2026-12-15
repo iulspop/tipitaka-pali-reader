@@ -198,6 +198,18 @@ private final class ReaderTabMenu: NSObject, NSMenuItemValidation {
   private func install() {
     guard !installed, let main = NSApp.mainMenu else { return }
     installed = true
+    // Route the existing Edit > Find > Find… item to the active reader.
+    for menu in main.items.compactMap({ $0.submenu }) {
+      for submenu in menu.items.compactMap({ $0.submenu }) {
+        if let find = submenu.items.first(where: {
+          $0.keyEquivalent == "f" && $0.keyEquivalentModifierMask == .command
+        }) {
+          find.target = self
+          find.action = #selector(dispatch(_:))
+          find.representedObject = "find"
+        }
+      }
+    }
     let menu = NSMenu(title: "Tab")
     func add(_ title: String, _ action: String, _ key: String,
              _ flags: NSEvent.ModifierFlags = [.command]) {
@@ -272,6 +284,7 @@ private final class ReaderSystemAudio {
 }
 
 private func registerSystemAudio(_ controller: FlutterViewController) {
+  registerReadingClip(controller.engine.binaryMessenger)
   let renderer = ReaderSystemAudio()
   let stream = ReaderAudioStream()
   let channel = FlutterMethodChannel(name: "tpr/system_audio",
