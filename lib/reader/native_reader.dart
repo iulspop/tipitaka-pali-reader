@@ -13,6 +13,17 @@ bool get localSearchReady => DatabaseHelper.sentenceSearchAvailable;
 
 void syncBrowserTheme(Color page) {}
 
+class BrowserMenuAction extends StatelessWidget {
+  final Widget child;
+  const BrowserMenuAction(
+      {super.key,
+      required String label,
+      required VoidCallback onPressed,
+      required this.child});
+  @override
+  Widget build(BuildContext context) => child;
+}
+
 class ReaderHome extends StatefulWidget {
   final WidgetBuilder fallback;
   const ReaderHome({required this.fallback, super.key});

@@ -1288,21 +1288,24 @@ class _LineState extends State<_Line> {
               // Selection handles can win the tap gesture on iOS.
               // Listen for a release inside the button as well as the
               // accessible button action, and dispatch only once.
-              Builder(
-                  builder: (button) => Listener(
-                      behavior: HitTestBehavior.opaque,
-                      onPointerUp: (event) {
-                        if (event.kind == ui.PointerDeviceKind.touch &&
-                            button.mounted &&
-                            button.size!.contains(event.localPosition)) {
-                          items.first.onPressed?.call();
-                        }
-                      },
-                      child: TextButton(
-                          onPressed: items.first.onPressed,
-                          style: TextButton.styleFrom(
-                              minimumSize: const Size(48, 48)),
-                          child: const Text('Read from here')))),
+              BrowserMenuAction(
+                  label: 'Read from here',
+                  onPressed: items.first.onPressed!,
+                  child: Builder(
+                      builder: (button) => Listener(
+                          behavior: HitTestBehavior.opaque,
+                          onPointerUp: (event) {
+                            if (event.kind == ui.PointerDeviceKind.touch &&
+                                button.mounted &&
+                                button.size!.contains(event.localPosition)) {
+                              items.first.onPressed?.call();
+                            }
+                          },
+                          child: TextButton(
+                              onPressed: items.first.onPressed,
+                              style: TextButton.styleFrom(
+                                  minimumSize: const Size(48, 48)),
+                              child: const Text('Read from here'))))),
               for (final item in items.skip(1))
                 TextButton(
                     onPressed: item.onPressed,

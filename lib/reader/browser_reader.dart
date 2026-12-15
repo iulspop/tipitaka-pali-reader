@@ -1,3 +1,4 @@
+import 'dart:js_interop';
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
@@ -22,4 +23,46 @@ void syncBrowserTheme(Color page) {
       (web.HTMLMetaElement()..name = 'theme-color');
   theme.setAttribute('content', color);
   if (!theme.isConnected) document.head?.appendChild(theme);
+}
+
+// Keep Flutter's menu layout, but let Safari deliver the user's activation
+// directly to a button, including the gesture needed to unlock web audio.
+class BrowserMenuAction extends StatefulWidget {
+  final Widget child;
+  final String label;
+  final VoidCallback onPressed;
+  const BrowserMenuAction(
+      {super.key,
+      required this.label,
+      required this.onPressed,
+      required this.child});
+
+  @override
+  State<BrowserMenuAction> createState() => _BrowserMenuActionState();
+}
+
+class _BrowserMenuActionState extends State<BrowserMenuAction> {
+  @override
+  Widget build(BuildContext context) => Stack(children: [
+        widget.child,
+        Positioned.fill(
+            child: HtmlElementView.fromTagName(
+          tagName: 'button',
+          isVisible: false,
+          onElementCreated: (element) {
+            final button = element as web.HTMLButtonElement;
+            button.type = 'button';
+            button.setAttribute('aria-label', widget.label);
+            button.style.cssText =
+                'width:100%;height:100%;border:0;background:transparent;'
+                'padding:0;appearance:none;touch-action:manipulation;cursor:pointer;';
+            // Preserve the focused selection until the click is dispatched.
+            button.onmousedown =
+                ((web.Event event) => event.preventDefault()).toJS;
+            button.onclick = ((web.Event event) {
+              if (mounted) widget.onPressed();
+            }).toJS;
+          },
+        )),
+      ]);
 }
