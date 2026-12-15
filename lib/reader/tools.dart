@@ -507,6 +507,8 @@ extension _ReaderTools on _WorkspaceState {
     speaking = index;
     offset = end = start;
     player = true;
+    immersive = false;
+    resetFollow();
     play();
   }
 
@@ -533,7 +535,8 @@ extension _ReaderTools on _WorkspaceState {
       }
     }
     clearWord();
-    player = playing = follow = true;
+    if (!player) resetFollow();
+    player = playing = true;
     final id = ++speechId;
     refresh();
     try {
@@ -641,6 +644,7 @@ extension _ReaderTools on _WorkspaceState {
           }
           refresh();
           if (follow &&
+              !userScrolling &&
               scroll.isAttached &&
               !positions.itemPositions.value.any((i) =>
                   i.index == speaking + 1 &&
@@ -797,7 +801,7 @@ extension _ReaderTools on _WorkspaceState {
             }
           }
           speaking++;
-          if (speaking == lines.length && follow) {
+          if (speaking == lines.length) {
             final edge = lines.last.place;
             final rows = await readPane(
                 Place(edge.book, edge.para, edge.line + 1), false,
@@ -817,7 +821,7 @@ extension _ReaderTools on _WorkspaceState {
               speaking = 0;
               refresh();
               await WidgetsBinding.instance.endOfFrame;
-              if (mounted && id == speechId && scroll.isAttached) {
+              if (mounted && id == speechId && follow && scroll.isAttached) {
                 scroll.jumpTo(index: 1);
               }
             }
@@ -865,13 +869,20 @@ extension _ReaderTools on _WorkspaceState {
                 playing ? pause : play,
                 color: p.inverse),
             Tool('Next', 'Next sentence', () => skip(1), color: p.inverse),
-            Tooltip(
-                message: 'Voice and playback',
-                child: TextButton(
-                    onPressed: () =>
-                        _voiceMenu(_VoicePage.playback, anchored: false),
-                    child: Text(_label(_rate),
-                        style: p.style('ui/body', p.gold)))),
+            locateButton(),
+            Flexible(
+                child: Tooltip(
+                    message: 'Voice and playback',
+                    child: TextButton(
+                        style: TextButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            padding: EdgeInsets.zero),
+                        onPressed: () =>
+                            _voiceMenu(_VoicePage.playback, anchored: false),
+                        child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(_label(_rate),
+                                style: p.style('ui/body', p.gold)))))),
             Tool('Stop', 'Stop', stop, color: p.inverse)
           ]),
           if (preparingGeorge)
@@ -882,10 +893,7 @@ extension _ReaderTools on _WorkspaceState {
                 color: p.gold,
                 backgroundColor: p.tabs),
           TextButton(
-              onPressed: () {
-                follow = true;
-                if (scroll.isAttached) scroll.jumpTo(index: speaking + 1);
-              },
+              onPressed: locatePlayback,
               child: Text(loc.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

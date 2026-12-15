@@ -229,7 +229,6 @@ extension _Reading on _WorkspaceState {
                 style: p.style('reader/section-mobile', p.action))),
       if (!wide &&
           !immersive &&
-          !condensed &&
           !split &&
           !s.hint &&
           flowTitles.isEmpty &&
@@ -644,27 +643,27 @@ extension _Reading on _WorkspaceState {
               e.metrics.extentAfter < e.metrics.viewportDimension) {
             extendPane(other, false);
           }
-          if (e is! UserScrollNotification) return false;
-          if (player) follow = false;
-          if (phone &&
-              !other &&
-              !player &&
-              e.direction != ScrollDirection.idle) {
-            final next = e.direction == ScrollDirection.reverse;
-            if (next != condensed) {
-              condensed = next;
-              refresh();
+          if (!other &&
+              player &&
+              follow &&
+              e is ScrollUpdateNotification &&
+              (userScrolling || e.dragDetails != null)) {
+            manualTravel += delta;
+            if (manualTravel.abs() >= e.metrics.viewportDimension * .25) {
+              detachPlayback();
             }
           }
+          if (e is! UserScrollNotification) return false;
+          if (!other) userScrolling = e.direction != ScrollDirection.idle;
           return false;
         },
         child: GestureDetector(
-            onTap: () {
+            onTapUp: (tap) {
+              final x = tap.localPosition.dx;
               if (word != null) {
                 clearWord();
-              } else {
+              } else if (!phone || x <= 28 || x >= available - 28) {
                 immersive = !immersive;
-                condensed = false;
                 refresh();
               }
             },
@@ -917,9 +916,7 @@ extension _Reading on _WorkspaceState {
                       color: p.muted,
                       positions: other ? otherPositions : positions,
                       controller: other ? secondary : scroll,
-                      onSeek: () {
-                        if (player) follow = false;
-                      },
+                      onSeek: detachPlayback,
                     )),
               ]));
   }
@@ -993,6 +990,42 @@ class _LineState extends State<_Line> {
 
     visit(context.findRenderObject()!);
     return editable;
+  }
+
+  // A paragraph can be taller than the viewport. Use the shaped glyph
+  // bounds to find the spoken line once the list has mounted that paragraph.
+  void revealSpokenWord(TextSelection range) {
+    final reader = context.findAncestorStateOfType<_WorkspaceState>();
+    if (reader == null || (!reader.follow && !reader.locatingWord)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !reader.mounted ||
+          !reader.player ||
+          widget.speaking == null) {
+        return;
+      }
+      final locate = reader.locatingWord;
+      if (!locate &&
+          (!reader.follow || !reader.playing || reader.userScrolling)) {
+        return;
+      }
+      final render = editableRender;
+      final viewport = Scrollable.of(context);
+      final box = viewport.context.findRenderObject() as RenderBox?;
+      if (render == null || box == null || !render.hasSize || !box.hasSize) {
+        return;
+      }
+      final glyph = render.getBoxesForSelection(range).firstOrNull;
+      if (glyph == null) return;
+      final y = render.localToGlobal(glyph.toRect().center, ancestor: box).dy;
+      final pos = viewport.position;
+      final height = pos.viewportDimension;
+      reader.locatingWord = false;
+      if (!locate && y > 12 && y < height - (reader.phone ? 20 : 90)) return;
+      final target = (pos.pixels + y - height * .32)
+          .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      if ((target - pos.pixels).abs() > 1) pos.jumpTo(target);
+    });
   }
 
   void enter(String raw, String display, int start, Offset pointer) {
@@ -1158,14 +1191,19 @@ class _LineState extends State<_Line> {
                               baseOffset: r.$1, extentOffset: r.$2))
                           .any((box) => box.toRect().contains(local))))
               .firstOrNull;
+          final read = widget.onRead;
           final items = [
-            if (hit != null && widget.onRead != null)
+            if (hit != null && read != null)
               ContextMenuButtonItem(
                   label: 'Read from here',
                   onPressed: () {
-                    state.hideToolbar();
-                    state.widget.focusNode.unfocus();
-                    widget.onRead!(hit.$3);
+                    // Start playback within the tap, before focus changes
+                    // can dispose the selection overlay on mobile browsers.
+                    read(hit.$3);
+                    if (state.mounted) {
+                      state.hideToolbar();
+                      state.widget.focusNode.unfocus();
+                    }
                   }),
             ...state.contextMenuButtonItems,
             if (!selection.isCollapsed)
@@ -1188,12 +1226,31 @@ class _LineState extends State<_Line> {
                         selection.start);
                   })
           ];
+          if (point == null &&
+              MediaQuery.sizeOf(c).width < 600 &&
+              hit != null &&
+              read != null) {
+            final anchors = state.contextMenuAnchors;
+            return TextSelectionToolbar(
+                anchorAbove: anchors.primaryAnchor,
+                anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
+                children: [
+                  for (final item in items)
+                    TextButton(
+                        onPressed: item.onPressed,
+                        style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48)),
+                        child: Text(AdaptiveTextSelectionToolbar.getButtonLabel(
+                            c, item)))
+                ]);
+          }
           if (point == null) {
             return AdaptiveTextSelectionToolbar.buttonItems(
                 anchors: state.contextMenuAnchors, buttonItems: items);
           }
           return _PassageMenu(point, items, p);
         }));
+    if (spokenRange != null) revealSpokenWord(spokenRange);
     final line = _LineMarker(
         inset: MediaQuery.sizeOf(context).width < 600 ? 7 : 17,
         selection: spokenRange,

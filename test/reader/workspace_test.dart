@@ -1,3 +1,4 @@
+import 'package:tipitaka_pali/reader/speech_map.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -909,6 +910,68 @@ void main() {
       await tap(find.text('Discard'));
     }, skip: !Platform.isMacOS);
   }
+
+  testWidgets(
+      'Mobile read from here shows playback and follows only when requested',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 540);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final (spoken, _) = mockPlayback(t);
+    Prefs.ttsLanguages = ['pali'];
+    await t.pumpWidget(MaterialApp(
+        home:
+            Workspace(corpus: ListeningFixture(), voiceFactory: (_) => null)));
+    await t.pumpAndSettle();
+    Future<void> side(double x) async {
+      await t.tapAt(Offset(x, 245));
+      await t.pumpAndSettle();
+    }
+
+    await side(6);
+    expect(find.byTooltip('Listen'), findsNothing);
+    await side(314);
+    expect(find.byTooltip('Listen'), findsOneWidget);
+    await side(6);
+    final text = find
+        .byWidgetPredicate(
+            (w) => w is EditableText && w.controller.text.contains('pana,'))
+        .first;
+    final render = t.state<EditableTextState>(text).renderEditable;
+    final start = t.widget<EditableText>(text).controller.text.indexOf('pana');
+    final glyph = render
+        .getBoxesForSelection(
+            TextSelection(baseOffset: start, extentOffset: start + 4))
+        .first;
+    await t.longPressAt(render.localToGlobal(glyph.toRect().center));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Read from here'));
+    await t.pumpAndSettle();
+    expect(spoken.single,
+        startsWith(SpeechMap('pana,', start: 0, pali: true).text));
+    expect(find.byTooltip('Locate playback'), findsOneWidget);
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
+    await t.dragFrom(const Offset(150, 310), const Offset(0, -175));
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.location_searching), findsOneWidget);
+    await t.tap(find.byTooltip('Locate playback'));
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
+    await t.tap(find.byTooltip('Voice and playback'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Follow playback'));
+    await t.pumpAndSettle();
+    expect(Prefs.instance.getBool('reader.followPlayback'), isFalse);
+    await t.tap(find.text('Done'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Locate playback'));
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.location_searching), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  },
+      variant:
+          TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('Right click reads from the clicked word in each language',
       (t) async {

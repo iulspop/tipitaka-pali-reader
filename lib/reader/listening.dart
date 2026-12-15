@@ -158,7 +158,7 @@ extension _Listening on _WorkspaceState {
       () => mounted && id == speechId);
 
   Future<void> _moveTo(_Track target, int index, int id,
-      {double alignment = .25}) async {
+      {double? alignment}) async {
     final row = target.rows[index];
     final changingDocument = target != track;
     var i = changingDocument
@@ -201,11 +201,14 @@ extension _Listening on _WorkspaceState {
     final first = RegExp(r'[\p{L}\p{M}]+', unicode: true).firstMatch(text);
     offset = first?.start ?? 0;
     end = first?.end ?? 0;
-    follow = true;
+    if (alignment != null) resetFollow();
     refresh();
     await WidgetsBinding.instance.endOfFrame;
-    if (mounted && speechId == id && scroll.isAttached) {
-      scroll.jumpTo(index: speaking + 1, alignment: alignment);
+    if (mounted &&
+        speechId == id &&
+        scroll.isAttached &&
+        (follow || alignment != null)) {
+      scroll.jumpTo(index: speaking + 1, alignment: alignment ?? .25);
     }
   }
 
@@ -380,6 +383,21 @@ extension _Listening on _WorkspaceState {
     });
   }
 
+  void locatePlayback() {
+    if (!player || !scroll.isAttached || speaking >= lines.length) return;
+    resetFollow();
+    locatingWord = true;
+    scroll.jumpTo(index: speaking + 1, alignment: .25);
+    refresh();
+  }
+
+  Widget locateButton() => IconButton(
+      tooltip: 'Locate playback',
+      onPressed: locatePlayback,
+      constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+      icon: Icon(follow ? Icons.my_location : Icons.location_searching,
+          size: 20, color: follow ? p.inverse : p.gold));
+
   Widget _desktopPlayer() {
     final count = track?.rows.length ?? 0;
     final at = _position;
@@ -491,6 +509,7 @@ extension _Listening on _WorkspaceState {
                       style: p
                           .style('ui/body', p.inverse)
                           .copyWith(fontSize: 15))),
+              locateButton(),
               SizedBox.square(
                   dimension: 44,
                   child: Tool('More', 'Voice and playback',

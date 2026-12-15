@@ -445,6 +445,16 @@ extension _VoiceMenu on _WorkspaceState {
               Prefs.instance.remove(Narrator.preference(language));
             }));
 
+    Widget followOption() => SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: serif('Follow playback'),
+        value: s.followPlayback,
+        onChanged: (enabled) => change(() {
+              s.followPlayback = enabled;
+              if (enabled && player) locatePlayback();
+              refresh();
+            }));
+
     if (managedAudio &&
         (page == _VoicePage.playback || page == _VoicePage.voices)) {
       void choose(bool george) => change(() {
@@ -455,6 +465,7 @@ extension _VoiceMenu on _WorkspaceState {
         if ((lang.isEmpty || lang == 'en') && !offlineSpeech)
           option('George', cloudGeorge, () => choose(true)),
         option('Device voice', !cloudGeorge, () => choose(false)),
+        followOption(),
         rule(),
         if (choices.length > 1) link(_VoicePage.languages, read),
         link(
@@ -491,6 +502,7 @@ extension _VoiceMenu on _WorkspaceState {
       case _VoicePage.playback:
         return column([
           link(_VoicePage.languages, read),
+          followOption(),
           link(
               _VoicePage.ending,
               switch (ending) {

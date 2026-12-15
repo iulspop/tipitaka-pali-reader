@@ -207,7 +207,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   int filterRequest = 0;
   int? savedTreeIndex;
   final treePositions = ItemPositionsListener.create();
-  bool condensed = false;
   int revision = 0;
   Location? displayed;
   List<Passage> lines = [], partners = [];
@@ -314,7 +313,25 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   _Track? track;
   double? seekPreview;
   _Ending ending = _Ending.stop;
-  bool playing = false, player = false, follow = true;
+  bool playing = false, player = false;
+  bool _detached = false;
+  bool get follow => s.followPlayback && !_detached;
+  double manualTravel = 0;
+  bool userScrolling = false;
+  bool locatingWord = false;
+  void detachPlayback() {
+    if (!player || !follow) return;
+    _detached = true;
+    refresh();
+  }
+
+  void resetFollow() {
+    _detached = false;
+    locatingWord = false;
+    manualTravel = 0;
+    userScrolling = false;
+  }
+
   bool pausedForLookup = false;
   int spokenPart = 0;
   String? activeVoice;
@@ -546,7 +563,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     word = null;
     error = null;
     immersive = false;
-    condensed = false;
     displayed = loc;
     section =
         pendingSection?.place?.key == loc.place.key ? pendingSection : null;
@@ -814,8 +830,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                     definition(ctx, false),
                                   if (phone && player && !immersive)
                                     miniPlayer(),
-                                  if (phone && !immersive && !condensed)
-                                    footer(),
+                                  if (phone && !immersive) footer(),
                                 ]))))))));
   }
 }

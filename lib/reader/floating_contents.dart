@@ -246,7 +246,7 @@ extension _Contents on _WorkspaceState {
                   seek: (index, alignment, edge) {
                     if (!scroll.isAttached) return;
                     sectionRequest++;
-                    if (player) follow = false;
+                    detachPlayback();
                     final end = paneEnd(false);
                     final visible = positions.itemPositions.value;
                     final start =

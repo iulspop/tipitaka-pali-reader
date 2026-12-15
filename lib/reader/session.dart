@@ -212,6 +212,10 @@ class Session extends ChangeNotifier {
   bool get translatedTree => prefs.getBool('reader.library.translated') ?? true;
   set translatedTree(bool value) =>
       prefs.setBool('reader.library.translated', value);
+  bool get followPlayback => prefs.getBool('reader.followPlayback') ?? true;
+  set followPlayback(bool value) =>
+      prefs.setBool('reader.followPlayback', value);
+
   static const minimapKey = 'reader.showMinimap';
   bool get showMinimap => prefs.getBool(minimapKey) ?? true;
   set showMinimap(bool value) => prefs.setBool(minimapKey, value);
