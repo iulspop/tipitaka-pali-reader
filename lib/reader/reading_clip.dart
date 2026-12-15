@@ -31,6 +31,7 @@ class _ReadingClipState extends State<_ReadingClip> {
   bool closed = false;
   late Passage row;
   late String title;
+  String sectionTitle = '';
   late String language;
   int from = 0, to = 0;
   int seconds = 0;
@@ -51,8 +52,7 @@ class _ReadingClipState extends State<_ReadingClip> {
   void initState() {
     super.initState();
     row = reader.lines[reader.speaking.clamp(0, reader.lines.length - 1)];
-    final document = reader.section?.libraryEntry;
-    title = document == null ? reader.loc.title : reader.names.title(document);
+    updateTitles();
     if (kIsWeb &&
         reader.spokenLanguages
             .any((lang) => reader.narratorFor(lang) == null)) {
@@ -70,6 +70,22 @@ class _ReadingClipState extends State<_ReadingClip> {
     language = reader.activeVoice ?? reader.spokenLanguages.first;
     from = reader.offset;
     to = reader.end;
+  }
+
+  void updateTitles() {
+    final track = reader.track;
+    final playing = track != null && track.index.containsKey(row.place.key);
+    final document = playing ? track.document : reader.section?.libraryEntry;
+    title = document == null ? reader.loc.title : reader.names.title(document);
+    sectionTitle = '';
+    if (document == null) return;
+    final outline = playing ? track.outline : _outline(document);
+    final index = _activeSection(outline, row.place);
+    if (index < 0) return;
+    final heading = reader.names.branch(outline[index].$1).trim();
+    if (heading != reader.names.branch(document).trim() && heading != title) {
+      sectionTitle = heading;
+    }
   }
 
   void detach() {
@@ -135,7 +151,10 @@ class _ReadingClipState extends State<_ReadingClip> {
       return;
     }
     setState(() {
-      row = current;
+      if (row != current) {
+        row = current;
+        updateTitles();
+      }
       from = reader.offset;
       to = reader.end;
       language = lang;
@@ -288,13 +307,19 @@ class _ReadingClipState extends State<_ReadingClip> {
                 child: Padding(
                     padding: const EdgeInsets.fromLTRB(26, 38, 26, 28),
                     child: Column(children: [
-                      Text(title,
-                          textAlign: TextAlign.center,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: paper
-                              .style('reader/section-mobile', paper.action)
-                              .copyWith(fontSize: 24, height: 1.18)),
+                      for (final label in [
+                        title,
+                        if (sectionTitle.isNotEmpty) sectionTitle
+                      ]) ...[
+                        if (label != title) const SizedBox(height: 8),
+                        Text(label,
+                            textAlign: TextAlign.center,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: paper
+                                .style('reader/section-mobile', paper.action)
+                                .copyWith(fontSize: 24, height: 1.18)),
+                      ],
                       const SizedBox(height: 22),
                       reader.leafDivider(0),
                       Expanded(

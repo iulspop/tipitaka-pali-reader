@@ -7,10 +7,13 @@ class _Track {
   final Branch? next;
   final Map<String, int> index;
   final Set<int> starts = {};
-  _Track(this.rows, this.next, Branch document)
-      : index = {for (var i = 0; i < rows.length; i++) rows[i].place.key: i} {
+  final Branch document;
+  final List<_Section> outline;
+  _Track(this.rows, this.next, this.document)
+      : outline = _outline(document),
+        index = {for (var i = 0; i < rows.length; i++) rows[i].place.key: i} {
     var i = 0;
-    for (final (heading, _) in _outline(document)) {
+    for (final (heading, _) in outline) {
       while (i < rows.length && rows[i].place.para < heading.place!.para) {
         i++;
       }

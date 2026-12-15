@@ -681,6 +681,11 @@ void main() {
             matching: find.byType(RepaintBoundary))
         .first;
     expect(t.getSize(canvas), const Size(360, 640));
+    final documentTitle = t.widget<Text>(find.descendant(
+        of: canvas, matching: find.textContaining('MN 10')));
+    final sectionTitle = t.widget<Text>(find.descendant(
+        of: canvas, matching: find.text('Vedanānupassanā')));
+    expect(sectionTitle.style, documentTitle.style);
     await capture(t, t.widget(canvas).key! as GlobalKey, 'portrait');
     expect(calls, isEmpty);
     await tap(find.text('Record clip'));
