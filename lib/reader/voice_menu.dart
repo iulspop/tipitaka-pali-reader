@@ -549,9 +549,7 @@ extension _VoiceMenu on _WorkspaceState {
       case _VoicePage.ending:
         return options([
           for (final mode in _Ending.values)
-            if ((mode != _Ending.section ||
-                    (track?.starts.isNotEmpty ?? false)) &&
-                (mode != _Ending.next || !_guide))
+            if (supportsEnding(mode))
               option(
                   switch (mode) {
                     _Ending.stop => 'Stop',
@@ -562,7 +560,8 @@ extension _VoiceMenu on _WorkspaceState {
                   },
                   ending == mode,
                   () => change(() {
-                        ending = mode;
+                        s.prefs.setString(
+                            _WorkspaceState.playbackModeKey, mode.name);
                         refresh();
                       }))
         ]);

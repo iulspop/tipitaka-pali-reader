@@ -161,7 +161,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   bool library = true, immersive = false;
-  ({_LineState owner, String word, VoidCallback read})? mobileSelection;
   late Paper p;
   double width = 0;
   bool get phone => width < 600;
@@ -313,7 +312,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final playerAnchor = GlobalKey();
   _Track? track;
   double? seekPreview;
-  _Ending ending = _Ending.stop;
+  static const playbackModeKey = 'reader.playbackMode';
+
+  bool supportsEnding(_Ending mode) => switch (mode) {
+        _Ending.section => track?.starts.isNotEmpty ?? false,
+        _Ending.next => !isChantingBook(
+            track?.rows.firstOrNull?.place.book ?? loc.place.book),
+        _ => true,
+      };
+
+  // A document without sections must not erase the user's repeat preference.
+  _Ending get ending {
+    final saved = s.prefs.getString(playbackModeKey);
+    final mode = _Ending.values.asNameMap()[saved] ?? _Ending.stop;
+    return supportsEnding(mode) ? mode : _Ending.stop;
+  }
+
   bool playing = false, player = false;
   bool _detached = false;
   bool get follow => s.followPlayback && !_detached;
@@ -564,7 +578,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     word = null;
     error = null;
     immersive = false;
-    mobileSelection = null;
     displayed = loc;
     section =
         pendingSection?.place?.key == loc.place.key ? pendingSection : null;
@@ -832,9 +845,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                     definition(ctx, false),
                                   if (phone && player && !immersive)
                                     miniPlayer(),
-                                  if (phone &&
-                                      (!immersive || mobileSelection != null))
-                                    footer(),
+                                  if (phone && !immersive) footer(),
                                 ]))))))));
   }
 }

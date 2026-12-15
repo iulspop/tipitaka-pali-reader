@@ -1049,15 +1049,12 @@ void main() {
         .first;
     await t.longPressAt(render.localToGlobal(glyph.toRect().center));
     await t.pumpAndSettle();
-    final action = find.text('Read from here');
-    expect(t.getCenter(action).dy, greaterThan(480));
-    await t.tap(find.byTooltip('Dismiss selection'));
-    await t.pumpAndSettle();
-    expect(action, findsNothing);
-    expect(spoken, isEmpty);
-    await t.longPressAt(render.localToGlobal(glyph.toRect().center));
-    await t.pumpAndSettle();
-    await t.tap(action);
+    final touch =
+        await t.startGesture(t.getCenter(find.text('Read from here')));
+    // Moving beyond tap slop while still inside the button cancels a
+    // normal TextButton tap. The selection command should still work once.
+    await touch.moveBy(const Offset(24, 0));
+    await touch.up();
     await t.pumpAndSettle();
     expect(find.text('Read from here'), findsNothing);
     expect(spoken.single,
@@ -2838,6 +2835,39 @@ void main() {
     expect(selected, findsOneWidget);
     await t.tap(find.text('Stop'));
     await t.pumpAndSettle();
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Playback mode survives reopening and unsupported documents',
+      (t) async {
+    Prefs.ttsLanguages = ['pali'];
+    mockPlayback(t);
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> openMenu(Corpus corpus) async {
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpWidget(MaterialApp(home: Workspace(corpus: corpus)));
+      await t.pumpAndSettle();
+      await tap(find.byTooltip('Listen'));
+      await tap(find.byTooltip('Voice and playback'));
+    }
+
+    await openMenu(SectionFixture());
+    await tap(find.text('Playback mode'));
+    await tap(find.text('Repeat this section'));
+    await tap(find.text('Done'));
+    await openMenu(FlatMinimapFixture());
+    expect(find.text('Repeat section'), findsNothing);
+    await openMenu(SectionFixture());
+    expect(find.text('Repeat section'), findsOneWidget);
+    await tap(find.text('Playback mode'));
+    await tap(find.text('Stop').last);
+    await tap(find.text('Done'));
+    await openMenu(SectionFixture());
+    expect(find.text('Repeat section'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
 

@@ -978,38 +978,12 @@ class _LineState extends State<_Line> {
   Offset? secondaryPoint;
   bool touching = false;
   TextSpan? heldSpan;
-  late final selectionFocus = FocusNode()..addListener(onSelectionFocus);
-  _WorkspaceState? selectionReader;
-
-  void onSelectionFocus() {
-    if (!selectionFocus.hasFocus) clearSelection();
-  }
-
-  void clearSelection() {
-    final reader = selectionReader;
-    selectionReader = null;
-    if (reader != null && reader.mobileSelection?.owner == this) {
-      reader.mobileSelection = null;
-      reader.refresh();
-    }
-  }
-
-  void dismissSelection() {
-    if (!mounted) return;
-    heldSpan = null;
-    ContextMenuController.removeAny();
-    selectionFocus.unfocus();
-    clearSelection();
-  }
 
   @override
   void didUpdateWidget(_Line oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.text != oldWidget.text || widget.script != oldWidget.script) {
       heldSpan = null;
-      if (selectionReader != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => clearSelection());
-      }
     }
   }
 
@@ -1085,10 +1059,6 @@ class _LineState extends State<_Line> {
 
   @override
   void dispose() {
-    selectionFocus.dispose();
-    if (selectionReader != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => clearSelection());
-    }
     for (final tap in taps) {
       tap.dispose();
     }
@@ -1224,42 +1194,13 @@ class _LineState extends State<_Line> {
               from: event.position, cause: SelectionChangedCause.tap);
         },
         child: SelectableText.rich(span,
-            focusNode: selectionFocus,
             onSelectionChanged: (selection, cause) {
-              final reader = context.findAncestorStateOfType<_WorkspaceState>();
-              final read = widget.onRead;
-              if (reader != null &&
-                  reader.phone &&
-                  secondaryPoint == null &&
-                  read != null) {
-                final hit = ranges
-                    .where(
-                        (r) => r.$1 < selection.end && r.$2 > selection.start)
-                    .firstOrNull;
-                if (!selection.isValid ||
-                    selection.isCollapsed ||
-                    hit == null) {
-                  clearSelection();
-                } else {
-                  selectionReader = reader;
-                  reader.mobileSelection = (
-                    owner: this,
-                    word: text.substring(hit.$3, hit.$4),
-                    read: () {
-                      if (!mounted || reader.mobileSelection?.owner != this) {
-                        return;
-                      }
-                      dismissSelection();
-                      read(hit.$3);
-                    }
-                  );
-                  reader.refresh();
-                }
-              }
               if (heldSpan != null &&
                   !selection.isCollapsed &&
                   cause == SelectionChangedCause.longPress) {
-                reader?.detachPlayback();
+                context
+                    .findAncestorStateOfType<_WorkspaceState>()
+                    ?.detachPlayback();
               }
             },
             selectionColor:
@@ -1289,9 +1230,7 @@ class _LineState extends State<_Line> {
               final read = widget.onRead;
               var started = false;
               final items = [
-                if (hit != null &&
-                    read != null &&
-                    (point != null || MediaQuery.sizeOf(c).width >= 600))
+                if (hit != null && read != null)
                   ContextMenuButtonItem(
                       label: 'Read from here',
                       onPressed: () {
@@ -1326,6 +1265,45 @@ class _LineState extends State<_Line> {
                             selection.start);
                       })
               ];
+              if (point == null &&
+                  MediaQuery.sizeOf(c).width < 600 &&
+                  hit != null &&
+                  read != null) {
+                final anchors = state.contextMenuAnchors;
+                return TextSelectionToolbar(
+                    anchorAbove: anchors.primaryAnchor,
+                    anchorBelow:
+                        anchors.secondaryAnchor ?? anchors.primaryAnchor,
+                    children: [
+                      // Selection handles can win the tap gesture on iOS.
+                      // Listen for a release inside the button as well as the
+                      // accessible button action, and dispatch only once.
+                      Builder(
+                          builder: (button) => Listener(
+                              behavior: HitTestBehavior.opaque,
+                              onPointerUp: (event) {
+                                if (event.kind == ui.PointerDeviceKind.touch &&
+                                    button.mounted &&
+                                    button.size!
+                                        .contains(event.localPosition)) {
+                                  items.first.onPressed?.call();
+                                }
+                              },
+                              child: TextButton(
+                                  onPressed: items.first.onPressed,
+                                  style: TextButton.styleFrom(
+                                      minimumSize: const Size(48, 48)),
+                                  child: const Text('Read from here')))),
+                      for (final item in items.skip(1))
+                        TextButton(
+                            onPressed: item.onPressed,
+                            style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48)),
+                            child: Text(
+                                AdaptiveTextSelectionToolbar.getButtonLabel(
+                                    c, item)))
+                    ]);
+              }
               if (point == null) {
                 return AdaptiveTextSelectionToolbar.buttonItems(
                     anchors: state.contextMenuAnchors, buttonItems: items);

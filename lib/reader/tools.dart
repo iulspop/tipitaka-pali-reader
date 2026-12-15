@@ -554,11 +554,6 @@ extension _ReaderTools on _WorkspaceState {
           return;
         }
         track = nextTrack;
-        if ((ending == _Ending.section && nextTrack.starts.isEmpty) ||
-            (ending == _Ending.next &&
-                isChantingBook(lines[speaking].place.book))) {
-          ending = _Ending.stop;
-        }
         refresh();
       }
 

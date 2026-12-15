@@ -1,6 +1,7 @@
 """Build the portable reader in isolation, omitting native database assets."""
 from pathlib import Path
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -37,7 +38,29 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     js = worker.read_text()
     if 'const CORE = [' not in js:
         raise SystemExit('Review Flutter offline bootstrap after SDK change')
-    worker.write_text(js.replace('const CORE = [', 'const CORE = ["./", "assets/assets/chanting.json.gz", ', 1))
+    # An existing Flutter worker serves bootstrap and main cache-first, even
+    # on a page refresh. Give each release fresh URLs and precache those exact
+    # requests so the same build also starts offline.
+    def versioned(name):
+        digest = hashlib.sha256((site / name).read_bytes()).hexdigest()[:16]
+        return f'{name}?v={digest}'
+
+    def update_reference(file, prefix, name):
+        path = site / file
+        source = path.read_text()
+        reference = f'{prefix}"{name}"'
+        if source.count(reference) != 1:
+            raise SystemExit(f'Review {file} after Flutter SDK change')
+        url = versioned(name)
+        path.write_text(source.replace(reference, f'{prefix}"{url}"'))
+        return url
+
+    main = update_reference('flutter_bootstrap.js', '"mainJsPath":', 'main.dart.js')
+    bootstrap = update_reference('index.html', 'src=', 'flutter_bootstrap.js')
+    before, core = js.split('const CORE = [', 1)
+    core = core.replace('"main.dart.js"', f'"{main}"', 1)
+    core = core.replace('"flutter_bootstrap.js"', f'"{bootstrap}"', 1)
+    worker.write_text(before + 'const CORE = ["./", "assets/assets/chanting.json.gz", ' + core)
     dest = site / 'content'
     dest.mkdir()
     manifest = (content / 'manifest.json').read_text()
