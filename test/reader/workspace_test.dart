@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tipitaka_pali/reader/eleven.dart';
+import 'package:tipitaka_pali/reader/cloud_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
 import 'package:tipitaka_pali/reader/session.dart';
@@ -132,6 +133,9 @@ class SectionFixture extends ListeningFixture {
 }
 
 class MinimapFixture extends SectionFixture {
+  MinimapFixture({this.firstLength = 32});
+  final int firstLength;
+
   @override
   Future<List<Passage>> read(Place p,
       {String language = '',
@@ -140,7 +144,7 @@ class MinimapFixture extends SectionFixture {
       bool before = false}) async {
     if (before) return [];
     return [
-      for (final (para, length) in [(312, 32), (314, 64)])
+      for (final (para, length) in [(312, firstLength), (314, 64)])
         for (var i = 1; i <= length; i++)
           Passage(
               Place(p.book, para, i),
@@ -243,6 +247,8 @@ class TabFixture extends Fixture {
 }
 
 class FlowFixture extends Fixture {
+  FlowFixture({this.rowCount = 2});
+  final int rowCount;
   late final docs = [
     for (int i = 21; i <= 23; i++)
       Branch(['Pasannacittasuttaṃ', 'Mettasuttaṃ', 'Ubhayatthasuttaṃ'][i - 21],
@@ -263,7 +269,7 @@ class FlowFixture extends Fixture {
           bool before = false}) async =>
       [
         for (final doc in docs)
-          for (int line = 1; line <= 2; line++)
+          for (int line = 1; line <= rowCount; line++)
             if ((doc.place!.para < p.para ||
                     (doc.place!.para == p.para && p.line > line)) ==
                 before)
@@ -643,6 +649,128 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final managed in [true, false]) {
+    testWidgets(
+        managed
+            ? 'Managed George records both languages without credentials'
+            : 'George generates one bilingual Creative take before starting the movie',
+        (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1440, 900);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      mockPlayback(t);
+      final installed = DatabaseHelper.installedLanguages;
+      DatabaseHelper.installedLanguages = ['en'];
+      addTearDown(() => DatabaseHelper.installedLanguages = installed);
+      final session = Session(Prefs.instance);
+      session.current
+        ..layout = Layout.interleaved
+        ..companionLanguage = 'en';
+      await session.flush();
+      session.dispose();
+      final audio = TestOnlineAudio();
+      final sent = <http.Request>[];
+      final reply = Completer<http.Response>();
+      final engine = ElevenReader(audio, MockClient((r) {
+        sent.add(r);
+        return reply.future;
+      }));
+      if (!managed) engine.connect('personal');
+      const channel = MethodChannel('tpr/reading_clip');
+      final calls = <String>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return call.method == 'frame' ? true : null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await t.pumpWidget(MaterialApp(
+          home: Workspace(
+              audioUrl: managed ? 'https://audio.test' : '',
+              corpus: ListeningFixture(),
+              voiceFactory: (_) => null,
+              elevenFactory: () => engine)));
+      await t.pumpAndSettle();
+      Future<void> tap(Finder finder) async {
+        await t.ensureVisible(finder);
+        await t.tap(finder);
+        await t.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('More'));
+      await tap(find.text('Voice and speed'));
+      if (managed) {
+        expect(find.text('ElevenLabs'), findsNothing);
+        expect(find.text('George'), findsOneWidget);
+        await tap(find.text('Device voice'));
+        expect(find.text('Record reading clip'), findsNothing);
+        await tap(find.text('George'));
+        await tap(find.text('Read aloud'));
+        await tap(find.text('Pāḷi and English'));
+        await tap(find.byKey(const ValueKey('Voice back')));
+      } else {
+        await tap(find.text('Use George for Pāḷi and English'));
+      }
+      await tap(find.text('Record reading clip'));
+      expect(sent, isEmpty);
+      await tap(find.text('Record clip'));
+      expect(calls, isEmpty);
+      expect(find.textContaining('Generating George'), findsWidgets);
+      final request = sent.single;
+      if (managed) {
+        expect(request.headers.containsKey('xi-api-key'), isFalse);
+        expect(request.body, isEmpty);
+        expect(request.url.toString(),
+            matches(r'^https://audio.test/v1/[a-f0-9]{64}/0$'));
+        final (rows, _, _) = await narrationRows(ListeningFixture(),
+            const Place('M-i', 313), 'en', false, () => true);
+        final text = AudioPlan(rows).groups.first.text;
+        final header =
+            utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
+        reply.complete(http.Response.bytes([
+          ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+          ...header,
+          ...Uint8List(480 * text.length)
+        ], 200));
+      } else {
+        expect(request.headers['xi-api-key'], 'personal');
+        expect(request.url.path, '/v1/text-to-dialogue/with-timestamps');
+        final body = jsonDecode(request.body);
+        expect(body['settings']['stability'], 0);
+        expect(body['model_id'], 'eleven_v4');
+        expect(body['seed'], 42);
+        expect(body.containsKey('language_code'), isFalse);
+        expect(body['inputs'].single['voice_id'], Narrator.george.id);
+        final text = body['inputs'].single['text'] as String;
+        expect(text.split('\n\n'), [
+          startsWith('Kathañca'),
+          'Thus have I heard.',
+          startsWith('Idha'),
+          'Thus have I heard.'
+        ]);
+        reply.complete(http.Response.bytes(
+            utf8.encode(jsonEncode({
+              'audio_base64': base64Encode(Uint8List(480 * text.length)),
+              'alignment': {
+                'characters': text.split(''),
+                'character_start_times_seconds':
+                    List.generate(text.length, (i) => i * .01)
+              }
+            })),
+            200));
+      }
+      for (var i = 0; i < 100 && !calls.contains('save'); i++) {
+        await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(audio.plays, 4);
+      expect(sent, hasLength(1));
+      expect(calls, containsAllInOrder(['begin', 'frame', 'finish', 'save']));
+      await t.pumpWidget(const SizedBox.shrink());
+    }, skip: !Platform.isMacOS);
+  }
   testWidgets(
       'Portrait clip previews without recording and rejects silent speech',
       (t) async {
@@ -681,10 +809,10 @@ void main() {
             matching: find.byType(RepaintBoundary))
         .first;
     expect(t.getSize(canvas), const Size(360, 640));
-    final documentTitle = t.widget<Text>(find.descendant(
-        of: canvas, matching: find.textContaining('MN 10')));
-    final sectionTitle = t.widget<Text>(find.descendant(
-        of: canvas, matching: find.text('Vedanānupassanā')));
+    final documentTitle = t.widget<Text>(
+        find.descendant(of: canvas, matching: find.textContaining('MN 10')));
+    final sectionTitle = t.widget<Text>(
+        find.descendant(of: canvas, matching: find.text('Vedanānupassanā')));
     expect(sectionTitle.style, documentTitle.style);
     await capture(t, t.widget(canvas).key! as GlobalKey, 'portrait');
     expect(calls, isEmpty);
@@ -1461,6 +1589,17 @@ void main() {
     final prev = find.byKey(const ValueKey('Previous document'));
     final next = find.byKey(const ValueKey('Next document'));
     for (final (link, number) in [(prev, 21), (next, 23)]) {
+      final shortcut = Platform.isMacOS ? '⌥' : 'Alt+';
+      final hint = number == 21
+          ? 'Previous document  $shortcut↑'
+          : 'Next document  $shortcut↓';
+      final mouse = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+      await mouse.addPointer(location: t.getCenter(link));
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      expect(find.text(hint), findsOneWidget);
+      await mouse.removePointer();
+      await t.pumpAndSettle();
       final title = find.descendant(
           of: link,
           matching: find
@@ -1477,6 +1616,14 @@ void main() {
     expect(prev, findsNothing);
     await tap(next);
     expect(body(22), findsWidgets);
+    final passage = find
+        .byWidgetPredicate((w) =>
+            w is EditableText && w.controller.text.contains('Body of ITI 22'))
+        .first;
+    final state = t.state<EditableTextState>(passage);
+    state.widget.focusNode.requestFocus();
+    await t.pumpAndSettle();
+    expect(state.widget.focusNode.hasFocus, isTrue);
     await move(LogicalKeyboardKey.arrowDown);
     expect(body(23), findsWidgets);
     expect(next, findsNothing);
@@ -1494,6 +1641,29 @@ void main() {
     await tap(find.text('Return to reading'));
     expect(body(23), findsNothing);
     expect(next, findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Document shortcuts follow the visible text in continuous mode',
+      (t) async {
+    await Prefs.instance.setBool(Session.flowKey, true);
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: FlowFixture(rowCount: 18))));
+    await t.pumpAndSettle();
+    Finder body(int number) =>
+        find.textContaining('Body of ITI $number', findRichText: true);
+    expect(body(22), findsWidgets);
+    for (final (key, number) in [
+      (LogicalKeyboardKey.arrowDown, 23),
+      (LogicalKeyboardKey.arrowUp, 22),
+    ]) {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(key);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await t.pumpAndSettle();
+      expect(body(number), findsWidgets);
+      expect(body(number - 1), findsNothing);
+    }
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1578,6 +1748,27 @@ void main() {
         find.textContaining('Passage 150', findRichText: true), findsWidgets);
     await t.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Short suttas only need a minimap when the viewport shrinks',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1512, 950);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: LongDiscourseFixture(length: 14))));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close library'));
+    await t.pumpAndSettle();
+    final rail = find.byKey(const ValueKey('floating-contents'));
+    expect(rail, findsNothing);
+    t.view.physicalSize = const Size(1512, 500);
+    await t.pumpAndSettle();
+    expect(rail, findsOneWidget);
+    t.view.physicalSize = const Size(1512, 950);
+    await t.pumpAndSettle();
+    expect(rail, findsNothing);
+  });
 
   testWidgets('Hard minimap drags keep short discourse navigation at the edges',
       (t) async {
@@ -2450,7 +2641,8 @@ void main() {
     addTearDown(t.view.resetDevicePixelRatio);
     Prefs.ttsLanguages = ['pali'];
     mockPlayback(t);
-    await t.pumpWidget(MaterialApp(home: Workspace(corpus: SectionFixture())));
+    await t.pumpWidget(
+        MaterialApp(home: Workspace(corpus: MinimapFixture(firstLength: 2))));
     await t.pumpAndSettle();
     Future<void> tap(String tooltip) async {
       await t.tap(find.byTooltip(tooltip));

@@ -125,14 +125,19 @@ extension _TabKeys on _WorkspaceState {
         (key == LogicalKeyboardKey.arrowUp ||
             key == LogicalKeyboardKey.arrowDown)) {
       final focus = FocusManager.instance.primaryFocus?.context;
-      if (focus?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      // A passage can retain read-only text focus after a context click.
+      final field = focus?.findAncestorWidgetOfExactType<EditableText>();
+      if (field?.readOnly == false || lines.isEmpty || section == null) {
         return KeyEventResult.ignored;
       }
-      final target = key == LogicalKeyboardKey.arrowUp
-          ? documentRange?.previous
-          : documentRange?.next;
-      if (target == null) return KeyEventResult.ignored;
-      goDocument(target);
+      final next = key == LogicalKeyboardKey.arrowDown;
+      if (continuous) {
+        unawaited(moveInFlow(next));
+      } else {
+        final target = next ? documentRange?.next : documentRange?.previous;
+        if (target == null) return KeyEventResult.ignored;
+        goDocument(target);
+      }
       return KeyEventResult.handled;
     }
     VoidCallback? action;

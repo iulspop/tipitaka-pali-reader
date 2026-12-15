@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'dart:io' show Platform;
 import 'cloud_corpus.dart';
+import 'cloud_audio.dart';
 import 'reflections.dart';
 import 'offline_packs.dart';
 import 'dart:math' as math;
@@ -78,13 +79,18 @@ final pendingReaderLink =
 List<String> readerLanguages(Corpus corpus) =>
     corpus is CloudCorpus ? corpus.languages : installedReaderLanguages;
 
+const readerAudioUrl = String.fromEnvironment('TPR_AUDIO_URL',
+    defaultValue: 'https://tpr-audio.polyanova.workers.dev');
+
 class Workspace extends StatefulWidget {
+  final String audioUrl;
   final Corpus corpus;
   final Place? initialPlace;
   final ReaderVoice? Function(VoicePack) voiceFactory;
   final ElevenReader Function() elevenFactory;
   const Workspace(
       {required this.corpus,
+      this.audioUrl = '',
       this.initialPlace,
       this.voiceFactory = createLocalVoice,
       this.elevenFactory = createEleven,
@@ -264,6 +270,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final speech = FlutterTts();
   late final systemSpeech = createSystemSpeech(speech);
   late final eleven = widget.elevenFactory();
+  late final cloudAudio = CloudAudio(widget.audioUrl, eleven.client);
+  bool get managedAudio => widget.audioUrl.isNotEmpty;
+  bool get cloudGeorge =>
+      managedAudio &&
+      !offlineSpeech &&
+      (_speechLanguage.isEmpty || _speechLanguage == 'en') &&
+      (Prefs.instance.getBool('reader.george') ?? true);
   bool get offlineSpeech =>
       corpus is CloudCorpus && (corpus as CloudCorpus).store.offline;
   bool get reciting => s.chant || isChantingBook(loc.place.book);
@@ -272,6 +285,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   // A shared legacy preset cannot tell us which language may be sent online.
   // Require a separate choice for each language, keeping the local fallback.
   Narrator? narratorFor(String language) {
+    if (managedAudio) {
+      return cloudGeorge && (language == TtsPlan.pali || language == 'en')
+          ? Narrator.george
+          : null;
+    }
     if (!elevenAvailable || (language != TtsPlan.pali && language != 'en')) {
       return null;
     }
@@ -281,7 +299,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   late final Map<VoicePack, ReaderVoice> localVoices;
   String? lastNarrator;
+  int? preparingSpeech;
+  bool get preparingGeorge => playing && preparingSpeech == speechId;
   VoicePack? installedPack(String language) {
+    if (managedAudio) return null;
     final saved = Prefs.instance.getString('reader.voice.$language');
     final installed = localVoices.keys
         .where((v) => v.language == language && localVoices[v]!.installed);

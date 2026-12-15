@@ -1,0 +1,165 @@
+// Keep George's entire bilingual performance in one provider call. The v4
+// response can be tens of MB of JSON. Peel off its base64 string as it
+// arrives, retaining only the small alignment object and one PCM block.
+const blockSize = 1536 * 1024;
+const encoded = (blockSize / 3) * 4;
+export const recipe = {
+  model_id: "eleven_v4",
+  seed: 42,
+  settings: { stability: 0 },
+  voice_id: "JBFqnCBsd6RMkjVDRZzb",
+  format: "pcm_24000",
+  revision: 1,
+};
+
+export class NarrationError extends Error {}
+
+export async function generate(env, key, text) {
+  const { model_id, seed, settings, voice_id, format } = recipe;
+  const result = await fetch(
+    "https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=" +
+      format,
+    {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(600000),
+      headers: {
+        "xi-api-key": env.ELEVENLABS_API_KEY,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model_id,
+        seed,
+        settings,
+        inputs: [{ voice_id, text }],
+      }),
+    },
+  );
+  if (!result.ok) {
+    const details = (await result.json().catch(() => null))?.detail;
+    // Never persist provider messages, which may include account data.
+    const known = [
+      "missing_permissions",
+      "invalid_api_key",
+      "quota_exceeded",
+      "too_many_concurrent_requests",
+      "voice_not_found",
+      "model_not_found",
+    ];
+    const status = known.includes(details?.status) ? details.status : "unknown";
+    const permission =
+      status === "missing_permissions"
+        ? ["text_to_speech", "text_to_dialogue"].find((scope) =>
+            details?.message?.includes(scope),
+          )
+        : undefined;
+    throw new NarrationError(
+      ["provider", result.status, status, permission].filter(Boolean).join("_"),
+    );
+  }
+  return storeTake(env.AUDIO, key, text, result.body);
+}
+
+export async function storeTake(bucket, key, text, body) {
+  const prefix = key + "/" + crypto.randomUUID();
+  let metadata = "",
+    audio = "",
+    state = "before",
+    size = 0;
+  async function flush(length) {
+    const decoded = Uint8Array.fromBase64(audio.slice(0, length));
+    audio = audio.slice(length);
+    if (size + decoded.length > 64 * 1024 * 1024)
+      throw Error("Audio too large");
+    await bucket.put(prefix + "/" + size / blockSize, decoded);
+    size += decoded.length;
+  }
+  const decoder = new TextDecoder();
+  for await (const bytes of body) {
+    let part = decoder.decode(bytes, { stream: true });
+    if (state === "before") {
+      metadata += part;
+      const match = /"audio_base64"\s*:\s*"/.exec(metadata);
+      if (match) {
+        const at = match.index + match[0].length;
+        part = metadata.slice(at);
+        metadata = metadata.slice(0, at);
+        state = "audio";
+      }
+    } else if (state === "after") metadata += part;
+    if (state === "audio") {
+      const end = part.indexOf('"');
+      audio += end < 0 ? part : part.slice(0, end);
+      while (audio.length >= encoded) await flush(encoded);
+      if (end >= 0) {
+        if (audio.length) await flush(audio.length);
+        metadata += part.slice(end);
+        state = "after";
+      }
+    }
+    if (metadata.length > 3000000) throw Error("Alignment too large");
+  }
+  const { characters, character_start_times_seconds: times } =
+    JSON.parse(metadata).alignment;
+  if (
+    state !== "after" ||
+    !size ||
+    size % 2 ||
+    characters.join("") !== text ||
+    characters.length !== times.length ||
+    times.some(
+      (t, i) =>
+        !Number.isFinite(t) ||
+        t < 0 ||
+        t < times[i - 1] ||
+        t * 48000 > size + 4800,
+    )
+  ) {
+    throw new NarrationError("incomplete_alignment");
+  }
+  // Use UTF-16 offsets, matching Flutter and JS even for supplementary characters.
+  const starts = characters.flatMap((c, i) => Array(c.length).fill(times[i]));
+  const take = { prefix, size, starts };
+  await bucket.put(key, JSON.stringify(take));
+  return take;
+}
+
+// Return just this passage group, cut between the two newline timestamps.
+// The first four bytes give the length of the timing JSON, followed by PCM.
+export async function segment(bucket, take, start, length) {
+  const { prefix, size, starts } = take;
+  const cut = (i) => Math.round((starts[i] + starts[i - 2]) * 12000) * 2;
+  const left = start ? cut(start) : 0;
+  const right =
+    start + length === starts.length ? size : cut(start + length + 2);
+  if (!(left >= 0 && right > left && right <= size))
+    throw Error("Invalid boundaries");
+  const times = starts
+    .slice(start, start + length)
+    .map((t) => t - left / 48000);
+  const header = new TextEncoder().encode(JSON.stringify(times));
+  const count = new DataView(new ArrayBuffer(4));
+  count.setUint32(0, header.length);
+  let offset = left;
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(count.buffer));
+        controller.enqueue(header);
+      },
+      async pull(controller) {
+        const index = Math.floor(offset / blockSize);
+        const length = Math.min(
+          right - offset,
+          blockSize - (offset % blockSize),
+        );
+        const part = await bucket.get(prefix + "/" + index, {
+          range: { offset: offset % blockSize, length },
+        });
+        controller.enqueue(new Uint8Array(await part.arrayBuffer()));
+        offset += length;
+        if (offset === right) controller.close();
+      },
+    }),
+  );
+}

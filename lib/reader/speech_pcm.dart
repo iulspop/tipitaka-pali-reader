@@ -30,6 +30,9 @@ class SpeechPcm {
         Uint8List.sublistView(bytes, first * 2, last * 2), first / hz);
   }
 
+  SpeechPcm slice(int start, int end) =>
+      SpeechPcm._(Uint8List.sublistView(bytes, start * 2, end * 2), 0);
+
   Uint8List wav() {
     final data = ByteData(44 + bytes.length);
     data.setUint32(0, 0x52494646);

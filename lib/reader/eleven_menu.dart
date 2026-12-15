@@ -148,6 +148,10 @@ class _ElevenMenuState extends State<_ElevenMenu> {
                                     Glyph('Check', color: p.action, size: 17)
                                 ])))))
               ]),
+            if (language != null)
+              Text(
+                  'George uses credits for up to 10,000 characters at once. Select George for both languages to narrate them together.',
+                  style: label),
             if (language == 'en')
               Text(
                   'English uses the stock or custom voice. Pronunciation presets apply to Pāḷi only.',
@@ -172,7 +176,7 @@ class _ElevenMenuState extends State<_ElevenMenu> {
           if (language == null && engine.connected) ...[
             const SizedBox(height: 6),
             Text(
-                'Choose a voice separately for Pāḷi and English under Voice and speed. Previews and up to two upcoming sentences use credits for the languages you select.',
+                'Choose a voice separately for Pāḷi and English under Voice and speed. George generates up to 10,000 characters at once. Other voices prepare up to two sentences ahead. Previews also use credits.',
                 style: label),
             Row(children: [
               Expanded(child: Text('Enabled for this session', style: action)),

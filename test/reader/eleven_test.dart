@@ -206,7 +206,7 @@ void main() {
               pali: pali, chanting: chant, rate: 1, highlight: (_, __) {});
         }
       }
-      expect(ids, List.filled(4, voice.id));
+      expect(ids, List.filled(voice == Narrator.george ? 2 : 4, voice.id));
       ids.clear();
     }
   });
@@ -220,7 +220,7 @@ void main() {
     }))
       ..connect('test-only');
     addTearDown(reader.dispose);
-    final options = Narrator.values;
+    final options = Narrator.values.where((v) => v != Narrator.george);
     expect(options.map((v) => v.label),
         ['Anirban', 'Mitali', 'Nuwan', 'Dilani', 'Somchai', 'Mali']);
     expect(options, hasLength(6));
@@ -275,6 +275,35 @@ void main() {
     reader.disconnect();
     expect(reader.custom(Narrator.thaiFemale), isNull);
   });
+  test('George resumes an in-flight paid take without a second request',
+      () async {
+    final response = Completer<http.Response>();
+    var calls = 0;
+    final engine = ElevenReader(Audio(), MockClient((_) {
+      calls++;
+      return response.future;
+    }))
+      ..connect('test');
+    addTearDown(engine.dispose);
+    final batch = GeorgeBatch([(0, 'Dhamma'), (1, 'Truth')]);
+    final first = engine.generateGeorge(batch);
+    engine.stop();
+    final resumed = engine.generateGeorge(batch);
+    response.complete(http.Response(
+        jsonEncode({
+          'audio_base64': base64Encode(List.filled(48000, 0)),
+          'alignment': {
+            'characters': batch.text.split(''),
+            'character_start_times_seconds':
+                List.generate(batch.text.length, (i) => i * .06)
+          }
+        }),
+        200));
+    expect(await first, isNull);
+    expect((await resumed)?.bounds.length, 2);
+    expect(calls, 1);
+  });
+
   test('stopping discards late audio', () async {
     final audio = Audio();
     final pending = Completer<http.Response>();

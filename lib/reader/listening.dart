@@ -4,6 +4,36 @@ enum _Ending { stop, section, repeat, next }
 
 class _Track {
   final List<Passage> rows;
+  late final audioPlan = AudioPlan(rows);
+  GeorgeBatch? george;
+  String? georgeMode;
+
+  GeorgeBatch narration(int position, List<String> languages, _Ending ending) {
+    final mode = '${languages.join(",")}:${ending == _Ending.section}';
+    final cached = george;
+    if (cached != null && mode == georgeMode && cached.contains(position)) {
+      return cached;
+    }
+    Iterable<(int, String)> passages() sync* {
+      for (var i = position; i < rows.length * languages.length; i++) {
+        final row = i ~/ languages.length;
+        if (i != position &&
+            i % languages.length == 0 &&
+            ending == _Ending.section &&
+            loopStart(row) != null) {
+          break;
+        }
+        yield (
+          i,
+          rows[row].speechText(languages[i % languages.length] == TtsPlan.pali)
+        );
+      }
+    }
+
+    georgeMode = mode;
+    return george = GeorgeBatch(passages());
+  }
+
   final Branch? next;
   final Map<String, int> index;
   final Set<int> starts = {};
@@ -59,52 +89,59 @@ class _Track {
   // numbered discourse. Exclude that heading from the current recording.
   static Future<_Track> load(Corpus corpus, Place at, String language,
       bool variants, bool Function() current) async {
-    final tree = await corpus.tree(at.book);
-    final here = tree.lastWhere((b) => b.place!.para <= at.para,
-        orElse: () => tree.first);
-    // A volume's catalog entry can start after its invocation and title.
-    // Include the preface through the first discourse only when starting
-    // there. A direct start in the discourse should still repeat just it.
-    final opening = at.para < tree.first.place!.para;
-    final doc = opening
-        ? tree.firstWhere((b) => b.isLibraryDocument, orElse: () => tree.first)
-        : here.libraryEntry;
-    final rest = tree.where((b) => b.place!.para > doc.place!.para);
-    final boundary = rest
-        .where((b) => b.isLibraryDocument || b.level <= doc.level)
-        .firstOrNull;
-    var next = rest.where((b) => b.isLibraryDocument).firstOrNull;
-    // Only cross volumes inside the same collection.
-    final volume = tree.first;
-    final collection = volume.parent;
-    if (next == null &&
-        collection != null &&
-        collection.label.endsWith('Nikāya')) {
-      final volumes = collection.children;
-      final i = volumes.indexOf(volume);
-      if (i >= 0 && i + 1 < volumes.length && volumes[i + 1].place != null) {
-        final following = await corpus.tree(volumes[i + 1].place!.book);
-        next = following.where((b) => b.isLibraryDocument).firstOrNull;
-      }
-    }
-    final result = <Passage>[];
-    var cursor = opening ? Place(at.book, math.min(1, at.para)) : doc.place!;
-    while (current()) {
-      final batch = await corpus.read(cursor,
-          language: language, variants: variants, count: 160);
-      if (batch.isEmpty) break;
-      for (final row in batch) {
-        if (boundary != null && row.place.para >= boundary.place!.para) {
-          return _Track(result, next, doc);
-        }
-        result.add(row);
-      }
-      if (batch.length < 160) break;
-      final edge = batch.last.place;
-      cursor = Place(edge.book, edge.para, edge.line + 1);
-    }
-    return _Track(result, next, doc);
+    final (rows, next, doc) =
+        await narrationRows(corpus, at, language, variants, current);
+    return _Track(rows, next, doc);
   }
+}
+
+Future<(List<Passage>, Branch?, Branch)> narrationRows(Corpus corpus, Place at,
+    String language, bool variants, bool Function() current) async {
+  final tree = await corpus.tree(at.book);
+  final here =
+      tree.lastWhere((b) => b.place!.para <= at.para, orElse: () => tree.first);
+  // A volume's catalog entry can start after its invocation and title.
+  // Include the preface through the first discourse only when starting
+  // there. A direct start in the discourse should still repeat just it.
+  final opening = at.para < tree.first.place!.para;
+  final doc = opening
+      ? tree.firstWhere((b) => b.isLibraryDocument, orElse: () => tree.first)
+      : here.libraryEntry;
+  final rest = tree.where((b) => b.place!.para > doc.place!.para);
+  final boundary = rest
+      .where((b) => b.isLibraryDocument || b.level <= doc.level)
+      .firstOrNull;
+  var next = rest.where((b) => b.isLibraryDocument).firstOrNull;
+  // Only cross volumes inside the same collection.
+  final volume = tree.first;
+  final collection = volume.parent;
+  if (next == null &&
+      collection != null &&
+      collection.label.endsWith('Nikāya')) {
+    final volumes = collection.children;
+    final i = volumes.indexOf(volume);
+    if (i >= 0 && i + 1 < volumes.length && volumes[i + 1].place != null) {
+      final following = await corpus.tree(volumes[i + 1].place!.book);
+      next = following.where((b) => b.isLibraryDocument).firstOrNull;
+    }
+  }
+  final result = <Passage>[];
+  var cursor = opening ? Place(at.book, math.min(1, at.para)) : doc.place!;
+  while (current()) {
+    final batch = await corpus.read(cursor,
+        language: language, variants: variants, count: 160);
+    if (batch.isEmpty) break;
+    for (final row in batch) {
+      if (boundary != null && row.place.para >= boundary.place!.para) {
+        return (result, next, doc);
+      }
+      result.add(row);
+    }
+    if (batch.length < 160) break;
+    final edge = batch.last.place;
+    cursor = Place(edge.book, edge.para, edge.line + 1);
+  }
+  return (result, next, doc);
 }
 
 extension _Listening on _WorkspaceState {
@@ -113,8 +150,12 @@ extension _Listening on _WorkspaceState {
   int get _position => speaking < lines.length
       ? track?.index[lines[speaking].place.key] ?? 0
       : 0;
-  Future<_Track> _loadTrack(Place start, int id) => _Track.load(corpus, start,
-      _speechLanguage, s.variants, () => mounted && id == speechId);
+  Future<_Track> _loadTrack(Place start, int id) => _Track.load(
+      corpus,
+      start,
+      cloudGeorge ? 'en' : _speechLanguage,
+      s.variants,
+      () => mounted && id == speechId);
 
   Future<void> _moveTo(_Track target, int index, int id,
       {double alignment = .25}) async {
@@ -382,61 +423,64 @@ extension _Listening on _WorkspaceState {
               step(true),
               const SizedBox(width: 10),
               Expanded(
-                  child: Semantics(
-                      label: 'Seek in current text',
-                      value: '${(fraction * 100).round()}%',
-                      increasedValue: enabled
-                          ? '${((at + 1) * 100 / count).round()}%'
-                          : null,
-                      decreasedValue: enabled
-                          ? '${(math.max(0, at - 1) * 100 / count).round()}%'
-                          : null,
-                      onIncrease: enabled && at + 1 < count
-                          ? () => _seek(at + 1)
-                          : null,
-                      onDecrease:
-                          enabled && at > 0 ? () => _seek(at - 1) : null,
-                      child: LayoutBuilder(builder: (c, b) {
-                        int index(double x) => (x / b.maxWidth * count)
-                            .floor()
-                            .clamp(0, math.max(0, count - 1));
-                        return MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                                key: const ValueKey('Seek waveform'),
-                                behavior: HitTestBehavior.opaque,
-                                onTapUp: enabled
-                                    ? (e) => _seek(index(e.localPosition.dx))
-                                    : null,
-                                onHorizontalDragUpdate: enabled
-                                    ? (e) {
-                                        seekPreview =
-                                            (e.localPosition.dx / b.maxWidth)
+                  child: preparingGeorge
+                      ? _GeorgeWait(color: p.inverse)
+                      : Semantics(
+                          label: 'Seek in current text',
+                          value: '${(fraction * 100).round()}%',
+                          increasedValue: enabled
+                              ? '${((at + 1) * 100 / count).round()}%'
+                              : null,
+                          decreasedValue: enabled
+                              ? '${(math.max(0, at - 1) * 100 / count).round()}%'
+                              : null,
+                          onIncrease: enabled && at + 1 < count
+                              ? () => _seek(at + 1)
+                              : null,
+                          onDecrease:
+                              enabled && at > 0 ? () => _seek(at - 1) : null,
+                          child: LayoutBuilder(builder: (c, b) {
+                            int index(double x) => (x / b.maxWidth * count)
+                                .floor()
+                                .clamp(0, math.max(0, count - 1));
+                            return MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                    key: const ValueKey('Seek waveform'),
+                                    behavior: HitTestBehavior.opaque,
+                                    onTapUp: enabled
+                                        ? (e) =>
+                                            _seek(index(e.localPosition.dx))
+                                        : null,
+                                    onHorizontalDragUpdate: enabled
+                                        ? (e) {
+                                            seekPreview = (e.localPosition.dx /
+                                                    b.maxWidth)
                                                 .clamp(0, 1);
-                                        refresh();
-                                      }
-                                    : null,
-                                onHorizontalDragCancel: () {
-                                  seekPreview = null;
-                                  refresh();
-                                },
-                                onHorizontalDragEnd: enabled
-                                    ? (_) {
-                                        final value = seekPreview;
-                                        seekPreview = null;
-                                        if (value != null) {
-                                          _seek(index(value * b.maxWidth));
-                                        }
-                                      }
-                                    : null,
-                                child: CustomPaint(
-                                    size: Size(b.maxWidth, 48),
-                                    painter: _Wave(
-                                        track,
-                                        seekPreview ?? fraction,
-                                        p.gold,
-                                        p.inverse))));
-                      }))),
+                                            refresh();
+                                          }
+                                        : null,
+                                    onHorizontalDragCancel: () {
+                                      seekPreview = null;
+                                      refresh();
+                                    },
+                                    onHorizontalDragEnd: enabled
+                                        ? (_) {
+                                            final value = seekPreview;
+                                            seekPreview = null;
+                                            if (value != null) {
+                                              _seek(index(value * b.maxWidth));
+                                            }
+                                          }
+                                        : null,
+                                    child: CustomPaint(
+                                        size: Size(b.maxWidth, 48),
+                                        painter: _Wave(
+                                            track,
+                                            seekPreview ?? fraction,
+                                            p.gold,
+                                            p.inverse))));
+                          }))),
               const SizedBox(width: 10),
               TextButton(
                   onPressed: () => _voiceMenu(_VoicePage.speed),
@@ -508,4 +552,41 @@ class _Wave extends CustomPainter {
       old.fraction != fraction ||
       old.gold != gold ||
       old.ink != ink;
+}
+
+class _GeorgeWait extends StatefulWidget {
+  const _GeorgeWait({required this.color});
+  final Color color;
+
+  @override
+  State<_GeorgeWait> createState() => _GeorgeWaitState();
+}
+
+class _GeorgeWaitState extends State<_GeorgeWait> {
+  final clock = Stopwatch();
+  late final Timer timer;
+
+  @override
+  void initState() {
+    super.initState();
+    clock.start();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final elapsed = clock.elapsed.inSeconds;
+    return FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+            'Generating George’s narration · ${elapsed ~/ 60}:${(elapsed % 60).toString().padLeft(2, '0')}\nLong texts can take several minutes.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: widget.color, fontSize: 13, height: 1.35)));
+  }
 }

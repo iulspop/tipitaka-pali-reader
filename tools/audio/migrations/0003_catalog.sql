@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS catalog (
+  id TEXT PRIMARY KEY,
+  archive TEXT NOT NULL,
+  offset INTEGER NOT NULL,
+  size INTEGER NOT NULL
+);

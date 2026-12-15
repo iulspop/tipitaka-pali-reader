@@ -115,18 +115,34 @@ class _ReadingClipState extends State<_ReadingClip> {
   Future<void> start() async {
     setState(() => phase = _ClipPhase.starting);
     try {
-      await recorder.begin();
-      if (!mounted || closed) return;
-      await capture();
-      if (!mounted || closed || phase != _ClipPhase.starting) return;
-      recorder.listen();
-      ClipAudio.failed = () =>
-          fail('This voice could not be recorded. Try a different voice.');
-      clock.start();
-      setState(() => phase = _ClipPhase.recording);
-      timer = Timer.periodic(const Duration(milliseconds: 60), (_) => tick());
-      await reader.play(stopAfterSentence: sentenceEnded);
+      Future<void> begin() async {
+        if (!mounted || closed) return;
+        await recorder.begin();
+        if (!mounted || closed) return;
+        await capture();
+        if (!mounted || closed || phase != _ClipPhase.starting) return;
+        recorder.listen();
+        ClipAudio.failed = () =>
+            fail('This voice could not be recorded. Try a different voice.');
+        clock.start();
+        setState(() => phase = _ClipPhase.recording);
+        timer = Timer.periodic(const Duration(milliseconds: 60), (_) => tick());
+      }
+
+      if (reader.usesGeorge) {
+        await reader.play(
+            stopAfterSentence: sentenceEnded, beforeNarration: begin);
+      } else {
+        await begin();
+        if (!mounted || closed || !recording) return;
+        await reader.play(stopAfterSentence: sentenceEnded);
+      }
+      if (mounted && !closed && phase == _ClipPhase.starting) {
+        fail('No narration available at this position.');
+      }
       if (mounted && !closed && recording) await finish(smooth: true);
+    } on ElevenError catch (e) {
+      fail(e.message);
     } catch (e) {
       fail(e is PlatformException
           ? e.message ?? 'Recording failed.'
@@ -354,7 +370,8 @@ class _ReadingClipState extends State<_ReadingClip> {
       _ClipPhase.recording => 'Finish now · $time',
       _ClipPhase.ending => 'Finishing…',
       _ClipPhase.ready => 'Save MP4',
-      _ClipPhase.starting => 'Starting…',
+      _ClipPhase.starting =>
+        reader.usesGeorge ? 'Preparing George…' : 'Starting…',
       _ClipPhase.encoding => 'Creating MP4…',
       _ClipPhase.saving => 'Saving…',
       _ClipPhase.error => 'Recording stopped',
@@ -413,10 +430,18 @@ class _ReadingClipState extends State<_ReadingClip> {
                                         child: const Text('Undo')),
                                   ]
                                 ]))
+                          else if (phase == _ClipPhase.starting &&
+                              reader.usesGeorge)
+                            _GeorgeWait(color: p.muted)
                           else
                             Text(
                                 error ??
-                                    'Portrait MP4  ·  720 × 1280  ·  Narration only',
+                                    (reader.usesGeorge &&
+                                            phase == _ClipPhase.preview
+                                        ? reader.managedAudio
+                                            ? 'George · Creative · Portrait MP4'
+                                            : 'George · Creative · Up to 10,000 characters using your ElevenLabs credits'
+                                        : 'Portrait MP4  ·  720 × 1280  ·  Narration only'),
                                 style: p
                                     .style('ui/label', p.muted)
                                     .copyWith(fontSize: 13),

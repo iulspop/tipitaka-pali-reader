@@ -393,6 +393,21 @@ extension _Reading on _WorkspaceState {
     }
   }
 
+  // Continuous reading has no fixed range. Resolve from the visible passage
+  // without restricting the list to a single document.
+  Future<void> moveInFlow(bool next) async {
+    final ticket = revision;
+    final at = loc.place;
+    bool current() => mounted && ticket == revision && loc.place.key == at.key;
+    try {
+      final range = await DocumentRange.resolve(corpus, at);
+      final target = next ? range.next : range.previous;
+      if (current() && target != null) goDocument(target);
+    } catch (_) {
+      if (current()) message('Could not load the adjacent document.');
+    }
+  }
+
   void goDocument(Branch target) {
     open(target.place!, language: loc.language, standalone: loc.standalone);
   }
@@ -449,26 +464,31 @@ extension _Reading on _WorkspaceState {
                 button: true,
                 label: '$direction document',
                 hint: shortcut,
-                child: InkWell(
-                    key: ValueKey('$direction document'),
-                    onTap: () => goDocument(target),
-                    hoverColor: Colors.transparent,
-                    focusColor: p.selected,
-                    child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 46),
-                        child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          if (!next) ...[arrow, const SizedBox(width: 12)],
-                          if (target.ref.isNotEmpty) ...[
-                            Text(displayCitation(target.ref), style: label),
-                            const SizedBox(width: 10)
-                          ],
-                          Flexible(
-                              child: Text(libraryLabel(target.label),
-                                  style: label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis)),
-                          if (next) ...[const SizedBox(width: 12), arrow]
-                        ]))))));
+                child: Tooltip(
+                    message: '$direction document  $shortcut',
+                    excludeFromSemantics: true,
+                    preferBelow: !next,
+                    child: InkWell(
+                        key: ValueKey('$direction document'),
+                        onTap: () => goDocument(target),
+                        hoverColor: Colors.transparent,
+                        focusColor: p.selected,
+                        child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 46),
+                            child:
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                              if (!next) ...[arrow, const SizedBox(width: 12)],
+                              if (target.ref.isNotEmpty) ...[
+                                Text(displayCitation(target.ref), style: label),
+                                const SizedBox(width: 10)
+                              ],
+                              Flexible(
+                                  child: Text(libraryLabel(target.label),
+                                      style: label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis)),
+                              if (next) ...[const SizedBox(width: 12), arrow]
+                            ])))))));
   }
 
   Widget illuminatedTitle(

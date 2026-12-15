@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SN 22.59 · Listen blind</title>
+<link rel="stylesheet" href="/lab.css">
+<style>
+main{max-width:740px;margin:6vh auto;padding:0 20px}
+h1{font:normal 38px Gentium;margin:8px 0} p{color:var(--muted)}
+audio{width:100%;margin:10px 0}audio[hidden]{display:none}
+#lines{overflow:auto;max-height:41vh;border-block:1px solid var(--line);margin:18px 0;scroll-padding:20px}
+#lines button{display:block;background:none;text-align:left;border:none;padding:5px 14px;font:21px/1.35 Gentium;width:100%;color:var(--green)}
+#lines button:nth-child(even){font-style:italic;font-size:19px;color:#81502c;margin-bottom:10px}
+#lines button.active{background:#ebe0c7}
+#lines button:hover{background:#e4e8de}
+nav{display:flex;gap:12px;flex-wrap:wrap;align-items:center}nav button{margin-left:auto}
+</style>
+<main>
+<div class="eyebrow">SN 22.59 &nbsp; / &nbsp; George · Creative</div>
+<h1>Anattalakkhaṇasuttaṃ</h1>
+<p>Switch takes to hear the same line from its beginning. Select any line to listen.</p>
+<div class="toggle"><button id="A" class="active" aria-pressed="true">Take A</button><button id="B" aria-pressed="false">Take B</button></div>
+<audio id="audioA" preload="metadata" controls src="/sn2259/A.mp3"></audio>
+<audio id="audioB" preload="metadata" controls hidden src="/sn2259/B.mp3"></audio>
+<div id="lines"></div>
+<nav><a href="/sn2259/languages">One recording · Three modes</a><a href="/sn2259/A.mp3" download="SN22.59-A.mp3">Download A</a><a href="/sn2259/B.mp3" download="SN22.59-B.mp3">Download B</a><a href="/sn2259/joint.txt" download="SN22.59.txt">Transcript</a><button id="reveal">Reveal methods</button></nav>
+<p id="answer" hidden></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+fetch('/sn2259/study.json').then(r=>r.json()).then(({items,lines})=>{
+  let current='A', index=0;
+  const player=()=> $('audio'+current);
+  function show(i){
+    const rows=$('lines').children;
+    rows[index].classList.remove('active');
+    index=i;
+    rows[i].classList.add('active');
+    const area=$('lines');
+    area.scrollTop+=rows[i].getBoundingClientRect().top-area.getBoundingClientRect().top-area.clientHeight*.32;
+  }
+  function seek(i,play){
+    player().currentTime=items[current].starts[i];
+    show(i);
+    if(play)player().play().catch(error=>{if(error.name!=='AbortError')throw error});
+  }
+  lines.forEach((line,i)=>{
+    const row=document.createElement('button');
+    row.textContent=line;
+    row.onclick=()=>seek(i,true);
+    $('lines').append(row);
+  });
+  show(0);
+  for(const key of ['A','B']){
+    $('audio'+key).ontimeupdate=()=>{
+      if(key!==current)return;
+      const i=Math.max(0,items[key].starts.findLastIndex(t=>t<=player().currentTime+.005));
+      if(i!==index)show(i);
+    };
+    $(key).onclick=()=>{
+      const playing=!player().paused;
+      player().pause();
+      player().hidden=true;
+      $(current).classList.remove('active');
+      $(current).setAttribute('aria-pressed','false');
+      current=key;
+      player().hidden=false;
+      $(key).classList.add('active');
+      $(key).setAttribute('aria-pressed','true');
+      seek(index,playing);
+    };
+  }
+  $('reveal').onclick=()=>{
+    $('answer').textContent=['A','B'].map(k=>'Take '+k+(items[k].kind==='joint'?' was generated in one bilingual pass.':' interleaves separately recorded Pāḷi and English.')).join(' ');
+    $('answer').hidden=!$('answer').hidden;
+    $('reveal').textContent=$('answer').hidden?'Reveal methods':'Hide methods';
+  };
+});
+</script></html>

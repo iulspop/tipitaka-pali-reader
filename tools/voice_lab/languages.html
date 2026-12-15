@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SN 22.59 · Languages</title>
+<link rel="stylesheet" href="/lab.css">
+<style>
+main{max-width:740px;margin:6vh auto;padding:0 20px}
+h1{font:normal 38px Gentium;margin:8px 0} p{color:var(--muted)}
+audio{width:100%;margin:10px 0}audio[hidden]{display:none}
+#lines{overflow:auto;max-height:41vh;border-block:1px solid var(--line);margin:18px 0;scroll-padding:20px}
+#lines button[hidden]{display:none}#lines button{display:block;background:none;text-align:left;border:none;padding:5px 14px;font:21px/1.35 Gentium;width:100%;color:var(--green)}
+#lines button.en{font-style:italic;font-size:19px;color:#81502c;margin-bottom:10px}
+#lines button.active{background:#ebe0c7}
+#lines button:hover{background:#e4e8de}
+nav{display:flex;gap:12px;flex-wrap:wrap;align-items:center}nav button{margin-left:auto}
+</style>
+<main>
+<div class="eyebrow">SN 22.59 &nbsp; / &nbsp; George · Creative</div>
+<h1>Anattalakkhaṇasuttaṃ</h1>
+<p>One bilingual recording. Switch languages to replay the same passage, or choose a line below.</p>
+<div class="toggle"><button id="pi">Pāḷi</button><button id="both">Both</button><button id="en">English</button></div>
+<audio controls preload="metadata"></audio>
+<div id="lines"></div>
+<nav><a id="download">Download MP3</a><a href="/sn2259">Blind comparison</a></nav>
+</main>
+<script>
+const $=id=>document.getElementById(id), player=document.querySelector('audio');
+fetch('/sn2259/tracks.json').then(r=>r.json()).then(data=>{
+  const modes=['both','pi','en'];
+  let current, line=0, starts, ids, ticket=0;
+  function highlight(id){
+    const active=$('line'+id);
+    $('line'+line).classList.remove('active');
+    line=id;
+    active.classList.add('active');
+    const area=$('lines');
+    area.scrollTop+=active.getBoundingClientRect().top-area.getBoundingClientRect().top-area.clientHeight*.32;
+  }
+  function play(){
+    player.play().catch(e=>{if(e.name!=='AbortError')throw e});
+  }
+  data.lines.forEach((text,i)=>{
+    const row=document.createElement('button');
+    row.className=i%2?'en':'pi';
+    row.id='line'+i;
+    row.textContent=text;
+    row.onclick=()=>{highlight(i);player.currentTime=starts[ids.indexOf(i)];play()};
+    $('lines').append(row);
+  });
+  function select(mode){
+    if(current===mode)return;
+    const playing=!player.paused;
+    player.pause();
+    current=mode;
+    const token=++ticket;
+    for(const key of modes){
+      $(key).classList.toggle('active',key===mode);
+      $(key).setAttribute('aria-pressed',key===mode);
+    }
+    ids=data.lines.map((_,i)=>i).filter(i=>mode==='both'||i%2===Number(mode==='en'));
+    for(const [i,row] of Array.from($('lines').children).entries())row.hidden=!ids.includes(i);
+    let t=0;
+    starts=mode==='both'?data.both:data[mode].map(([a,b])=>{const start=t;t+=(b-a+26)/100;return start});
+    const target=Math.floor(line/2)*(mode==='both'?2:1);
+    highlight(ids[target]);
+    player.ontimeupdate=null;
+    player.onloadedmetadata=()=>{
+      if(token!==ticket)return;
+      player.currentTime=starts[ids.indexOf(line)];
+      player.ontimeupdate=()=>{
+        if(token!==ticket)return;
+        const id=ids[Math.max(0,starts.findLastIndex(t=>t<=player.currentTime+.005))];
+        if(id!==line)highlight(id);
+      };
+    };
+    player.src='/sn2259/'+mode+'.mp3';
+    $('download').href=player.src;
+    $('download').download='SN22.59-George-'+mode+'.mp3';
+    if(playing)play();
+  }
+  modes.forEach(key=>$(key).onclick=()=>select(key));
+  select(modes.includes(location.hash.slice(1))?location.hash.slice(1):'pi');
+});
+</script></html>

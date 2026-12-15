@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../utils/pali_script.dart';
 import '../utils/pali_script_converter.dart';
 import 'speech_map.dart';
 import 'speech_pcm.dart';
 
+part 'george.dart';
+
 enum ChantAccent {
+  roman('auto', Script.roman),
   bengali('bn', Script.bengali),
   sinhala('si', Script.sinhala),
   thai('th', Script.thai);
@@ -16,6 +20,7 @@ enum ChantAccent {
   final Script script;
 
   String word(String source) {
+    if (this == roman) return source;
     final text = PaliScript.getScriptOf(
         script: script, romanText: source.toLowerCase().replaceAll('ṁ', 'ṃ'));
     // The display converter distinguishes v with Assamese ৰ.
@@ -26,6 +31,8 @@ enum ChantAccent {
 }
 
 enum Narrator {
+  george('George', 'British · Creative · v4', ChantAccent.roman, 'George',
+      'JBFqnCBsd6RMkjVDRZzb'),
   bengaliMale('Anirban', 'Bengali · Male', ChantAccent.bengali, 'Brian',
       'nPczCjzI2devNBz1zQrb'),
   bengaliFemale('Mitali', 'Bengali · Female', ChantAccent.bengali, 'Lily',
@@ -44,6 +51,10 @@ enum Narrator {
   final ChantAccent accent;
   final String label, description, stockName, id;
   static String preference(String language) => 'reader.eleven.voice.$language';
+}
+
+abstract interface class GestureAudio {
+  void unlock();
 }
 
 abstract interface class VoiceAudio {
@@ -74,6 +85,10 @@ class ElevenReader {
   Map<String, String?>? _previewUrls;
   Completer<void>? _cancel;
   final _clips = <_ClipKey, Map>{};
+  // A paid long-form take belongs to the key session. Pausing playback
+  // cancels the listener, but a resume can still join the same generation.
+  final _takes = <_ClipKey, Future<Map?>>{};
+  Completer<void> _session = Completer<void>();
   final _pending = <_ClipKey, Future<Map?>>{};
   int _turn = 0;
   final _custom = <Narrator, String>{};
@@ -149,6 +164,9 @@ class ElevenReader {
 
   void disconnect() {
     stop();
+    _session.complete();
+    _session = Completer<void>();
+    _takes.clear();
     _key = '';
     _size = 0;
     _clips.clear();
@@ -221,6 +239,7 @@ class ElevenReader {
 
   Future<Map?> _generate(_ClipKey key, Completer<void> cancel) async {
     final (voiceId, language, chanting, text) = key;
+    final george = language == 'auto';
     final pali = language != 'en';
     final request = http.AbortableRequest(
         'POST',
@@ -239,11 +258,18 @@ class ElevenReader {
       ..body = jsonEncode(pali
           ? {
               'model_id': 'eleven_v4',
-              'language_code': language,
+              if (!george) 'language_code': language,
+              if (george) 'seed': 42,
               'inputs': [
                 {'voice_id': voiceId, 'text': text}
               ],
-              'settings': {'stability': chanting ? 1.0 : .5}
+              'settings': {
+                'stability': george
+                    ? 0
+                    : chanting
+                        ? 1.0
+                        : .5
+              }
             }
           : {
               'model_id': 'eleven_multilingual_v2',
@@ -254,7 +280,8 @@ class ElevenReader {
                 'speed': chanting ? .81 : .97
               }
             });
-    final clip = await _request(request).timeout(const Duration(seconds: 45),
+    final clip = await _request(request).timeout(
+        george ? const Duration(minutes: 10) : const Duration(seconds: 45),
         onTimeout: () => throw const ElevenError(
             'ElevenLabs timed out. Try a shorter passage.'));
     if (cancel.isCompleted) return null;
@@ -272,7 +299,7 @@ class ElevenReader {
     clip['pcm'] = pcm;
     _clips[key] = clip;
     _size += pcm.bytes.buffer.lengthInBytes;
-    while (_size > 16000000 || _clips.length > 128) {
+    while ((_size > 64000000 && _clips.length > 1) || _clips.length > 128) {
       _size -= (_clips.remove(_clips.keys.first)!['pcm'] as SpeechPcm)
           .bytes
           .buffer
@@ -290,6 +317,7 @@ class ElevenReader {
     for (final sample in upcoming.take(2)) {
       if (turn != _turn || cancel.isCompleted) return;
       final voice = sample.voice;
+      if (voice == Narrator.george) continue;
       final text =
           SpeechMap(sample.text, pali: sample.pali, paliWord: voice.accent.word)
               .text;
@@ -323,8 +351,12 @@ class ElevenReader {
     if (map.text.trim().isEmpty) return;
     final key = (
       _custom[voice] ?? voice.id,
-      pali ? voice.accent.code : 'en',
-      chanting,
+      voice == Narrator.george
+          ? 'auto'
+          : pali
+              ? voice.accent.code
+              : 'en',
+      voice != Narrator.george && chanting,
       map.text
     );
     final clip = await _clip(key, cancel);
@@ -336,7 +368,8 @@ class ElevenReader {
     var index = 0, offset = 0;
     (int, int)? last;
     final pcm = clip['pcm'] as SpeechPcm;
-    final pace = pali && chanting ? rate * .81 : rate;
+    final pace =
+        voice != Narrator.george && pali && chanting ? rate * .81 : rate;
     void tick(double elapsed) {
       final time = elapsed + pcm.leadingSeconds;
       if (cancel.isCompleted || times == null || chars == null) return;

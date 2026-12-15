@@ -129,7 +129,16 @@ extension _VoiceMenu on _WorkspaceState {
             }));
     stopPreview();
     if (start != _VoicePage.speed) eleven.stop();
-    if (record == true && mounted && player && lines.isNotEmpty) {
+    if (record == true && mounted && lines.isNotEmpty) {
+      if (!player) {
+        speaking = lines
+            .indexWhere((r) => r.place.key == loc.place.key)
+            .clamp(0, lines.length - 1);
+        spokenPart = offset = end = 0;
+        activeVoice = spokenLanguages.first;
+        player = true;
+        refresh();
+      }
       final settings = await showDialog<bool>(
         context: scaffold.currentContext!,
         barrierDismissible: false,
@@ -436,6 +445,46 @@ extension _VoiceMenu on _WorkspaceState {
               Prefs.instance.remove(Narrator.preference(language));
             }));
 
+    if (managedAudio &&
+        (page == _VoicePage.playback || page == _VoicePage.voices)) {
+      void choose(bool george) => change(() {
+            Prefs.instance.setBool('reader.george', george);
+            refresh();
+          });
+      return column([
+        if ((lang.isEmpty || lang == 'en') && !offlineSpeech)
+          option('George', cloudGeorge, () => choose(true)),
+        option('Device voice', !cloudGeorge, () => choose(false)),
+        rule(),
+        if (choices.length > 1) link(_VoicePage.languages, read),
+        link(
+            _VoicePage.speed,
+            languages.length > 1 && s.speed != Prefs.ttsSpeed
+                ? '${_label(s.speed)} · ${_label(Prefs.ttsSpeed)}'
+                : _label(languages.first == TtsPlan.pali
+                    ? s.speed
+                    : Prefs.ttsSpeed)),
+        link(
+            _VoicePage.ending,
+            switch (ending) {
+              _Ending.stop => 'Stop',
+              _Ending.section => 'Repeat section',
+              _Ending.repeat => 'Repeat',
+              _Ending.next => 'Continue'
+            }),
+        if (!cloudGeorge && languages.contains(TtsPlan.pali))
+          link(_VoicePage.fallback, fallback),
+        if (cloudGeorge && lines.isNotEmpty) ...[
+          rule(),
+          TextButton(
+              onPressed: () =>
+                  Navigator.of(scaffold.currentContext!, rootNavigator: true)
+                      .pop(true),
+              child: const Text('Record reading clip')),
+        ],
+        const SizedBox(height: 8)
+      ]);
+    }
     switch (page) {
       case _VoicePage.eleven:
         return _ElevenMenu(reader: this);
@@ -549,6 +598,27 @@ extension _VoiceMenu on _WorkspaceState {
             link(_VoicePage.fallback, fallback),
             rule(),
           ],
+          if (elevenAvailable &&
+              lang == 'en' &&
+              (paliCloud != Narrator.george ||
+                  englishCloud != Narrator.george ||
+                  read != 'Both'))
+            TextButton(
+                onPressed: () {
+                  eleven.stop();
+                  for (final language in [TtsPlan.pali, 'en']) {
+                    Prefs.instance.setString(
+                        Narrator.preference(language), Narrator.george.name);
+                  }
+                  select('Both');
+                },
+                child: const Text('Use George for Pāḷi and English')),
+          if (usesGeorge && lines.isNotEmpty)
+            FilledButton(
+                onPressed: () =>
+                    Navigator.of(scaffold.currentContext!, rootNavigator: true)
+                        .pop(true),
+                child: const Text('Record reading clip')),
           link(
               _VoicePage.eleven,
               offlineSpeech

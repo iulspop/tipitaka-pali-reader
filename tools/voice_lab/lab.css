@@ -1,0 +1,44 @@
+@font-face{font-family:Inter;src:url(/Inter.ttf)}@font-face{font-family:Gentium;src:url(/GentiumPlus-Regular.ttf)}@font-face{font-family:Gentium;font-style:italic;src:url(/GentiumPlus-Italic.ttf)}
+*{box-sizing:border-box}body{margin:0;background:#f6f3eb;color:#2b332c;font:14px/1.5 Inter,sans-serif;--muted:#6f7168;--line:#dfdcd1;--green:#214d41;--gold:#98512c}
+.wrap{max-width:1290px;padding:0 36px;margin:auto}.bar,.actions,.links{display:flex;align-items:center;justify-content:space-between;gap:12px}.actions,.links{justify-content:flex-start;flex-wrap:wrap}
+header{background:#193b34;color:#fff9e9;padding:15px 0}.brand{font:23px Gentium;display:flex;align-items:center;gap:12px}.brand svg{color:#f6c287}
+button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+button{cursor:pointer;font-size:13px;font-weight:500;transition:background .15s}button:hover{background:#eeeade}button:disabled{opacity:.48;cursor:default}header button{background:transparent;border-color:#537169}header button:hover{background:#34554c}
+h1,h2{font:normal 56px/1.1 Gentium;margin:5px 0 0}h2{font-size:30px;margin:0}.intro{margin:32px 0 24px}.eyebrow{text-transform:uppercase;letter-spacing:.15em;font-size:11px;font-weight:650;color:var(--gold)}.text{background:none;border:none;color:var(--gold);padding:5px;font-size:12px}
+.layout{display:grid;grid-template-columns:1.25fr 2fr;gap:20px}#cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+section,dialog{border:1px solid var(--line);background:#fffef9;border-radius:16px;padding:23px;min-width:0;box-shadow:0 4px 16px #392d1505}
+.source{display:flex;flex-direction:column}.source h2{margin:13px 0 4px;overflow-wrap:anywhere}#subtitle{font:italic 18px Gentium;color:var(--muted)}
+.small,.foot{font-size:12px;color:var(--muted)}#passage{margin:7px 0 10px;flex:1;min-height:290px;font:20px/1.48 Gentium;resize:vertical;background:#faf8f1;padding:14px}.source p{margin-bottom:0}
+label{display:block;font-size:12px;font-weight:550;margin:14px 0 5px}input,textarea,select{display:block;font-size:14px;font-weight:400;width:100%;margin-top:5px}textarea{resize:vertical}input:focus,textarea:focus,select:focus{outline:2px solid #a36c3e;outline-offset:1px}
+.toggle{display:flex;background:#edeee7;border-radius:9px;padding:4px;margin:18px 0}.toggle button{width:50%;background:none;border:none;color:#626960}.toggle .active{background:#fff;color:#173e33;box-shadow:0 1px 4px #0002}
+.description{min-height:43px;padding:2px 0 5px}.preview,.primary,.winner{width:100%}.preview,.winner{color:var(--green);background:transparent}.direction{height:76px}.settings .bar label{width:49%}.primary{background:var(--green);color:white;border:none;padding:13px 8px;margin:14px 0 6px}.primary:hover{background:#306855}.cost{text-align:center}.player{border-top:1px solid var(--line);margin:15px 0 10px;padding-top:12px}.status{margin-bottom:8px}.links{margin-top:8px}a{color:var(--gold);font-size:12px}audio{width:100%;height:38px;display:block}
+.foot{padding:20px 0 40px}dialog{width:min(560px,95vw);color:inherit;max-height:90vh}dialog::backdrop{background:#11291f66}dialog form{float:right}dialog h2{margin-bottom:20px}dialog .actions{margin:12px 0;gap:6px}#saveKey{width:auto;margin:0}.list{max-height:52vh;overflow:auto}.list>button,.record{display:block;text-align:left;border:none;border-radius:0;border-top:1px solid var(--line);width:100%;padding:12px;background:transparent;overflow-wrap:anywhere}.list>button:hover{background:#eeeade}.list strong{display:block;color:var(--gold)}.record button{margin:7px 7px 0 0}.record p{margin:4px 0}.blind .settings,.blind .copy,.blind .links,.blind #swap,.blind #history,.blind .source button{display:none}.blind .take{align-self:start}.blind .source{pointer-events:none}#notice{position:fixed;bottom:32px;left:50%;transform:translateX(-50%);padding:14px 22px;color:white;background:#213c33;border-radius:10px;max-width:90vw}[hidden]{display:none!important}
+@media(max-width:1020px){.layout{grid-template-columns:1fr}#passage{min-height:160px}.wrap{padding:0 20px}}
+@media(max-width:670px){#cards{grid-template-columns:1fr}.intro,header .bar,.foot{align-items:start;flex-direction:column}.wrap{padding:0 12px}.intro{margin:18px 0}h1{font-size:42px}section{padding:16px}}
+.voiceLabel{margin-top:10px;font-size:12px;font-weight:550}
+.star{font-size:18px;padding:2px 5px}
+.voice{width:100%;text-align:left;overflow-wrap:anywhere;font-size:15px}
+.voice:after{content:'⌄';float:right}
+#catalog{width:min(820px,96vw);height:min(860px,94dvh)}
+#catalog[open]{display:flex;flex-direction:column;overflow:hidden}
+#catalog form{position:absolute;right:20px;top:20px}
+#catalog h2{margin:6px 0 12px}
+.filters select{width:auto;font-size:13px;margin:0;max-width:45%}
+#stars[aria-pressed=true],.chosen{background:#214d41;color:white}
+#matches{max-height:none;flex:1;overflow-y:auto;min-height:90px}
+#sample{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#eeefe6;color:var(--green);border-radius:8px;margin:10px 0;padding:7px 12px;min-height:54px;font-size:13px}
+#demo{width:min(70%,390px)}
+.person{display:flex;align-items:center;gap:15px;border-bottom:1px solid var(--line);padding:15px 4px;overflow-wrap:anywhere}
+.person>div:first-child{flex:1;min-width:0}
+.person h3{font:22px/1.15 Gentium;margin:0 0 4px}
+.person p{font-size:13px;margin:5px 0;white-space:pre-line}
+.person .actions{gap:5px}
+.person button{padding:7px 10px}
+.person .star{font-size:24px}
+.person a{display:inline-block;margin:3px 0}
+.pages{margin-top:12px}
+.blind #voices,.blind .source input,.blind.previews .winner,.blind.previews #blind,.blind:not(.previews) #demos{display:none}
+#catalog .error{color:#922b0e}
+@media(max-width:670px){#catalog{padding:14px}.person{align-items:start;flex-direction:column;gap:4px}#sample{flex-wrap:wrap}#demo{width:100%}.filters select{padding:7px}.pages button{padding:7px}#catalog[open]{overflow:auto}.intro .actions{gap:5px}}
+.pronunciation{font-size:12px;color:var(--muted);margin:8px 0}
+.pronunciation button{padding:4px 7px;margin:3px;font-size:12px}

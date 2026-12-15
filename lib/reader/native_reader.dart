@@ -6,7 +6,7 @@ import 'appearance.dart';
 import 'corpus.dart';
 import 'session.dart';
 import 'windows.dart';
-import 'workspace.dart' show Workspace;
+import 'workspace.dart' show Workspace, readerAudioUrl;
 
 List<String> get installedReaderLanguages => DatabaseHelper.installedLanguages;
 bool get localSearchReady => DatabaseHelper.sentenceSearchAvailable;
@@ -61,7 +61,7 @@ class _ReaderHomeState extends State<ReaderHome> {
         }
         return snapshot.data == null
             ? widget.fallback(context)
-            : Workspace(corpus: snapshot.data!);
+            : Workspace(corpus: snapshot.data!, audioUrl: readerAudioUrl);
       });
 }
 

@@ -37,7 +37,13 @@ class _StartState extends State<_Start> {
     store.offline = Prefs.instance.getBool(key) ?? false;
     final corpus = CloudCorpus(store);
     await corpus.load();
-    if (kIsWeb && const bool.fromEnvironment('TPR_INDEXING_PILOT')) {
+    final citation =
+        kIsWeb ? Uri.base.queryParameters['read']?.toLowerCase() : null;
+    if (citation != null && citation.isNotEmpty) {
+      final heading =
+          corpus.headings.where((r) => r['sc_id'] == citation).firstOrNull;
+      if (heading != null) initialPlace = Place.from(heading);
+    } else if (kIsWeb && const bool.fromEnvironment('TPR_INDEXING_PILOT')) {
       initialPlace = (await pilotDocument(corpus, Uri.base.path))?.place;
     }
     if (!store.offline) {
@@ -63,7 +69,9 @@ class _StartState extends State<_Start> {
       builder: (context, snapshot) {
         if (snapshot.hasData) {
           return Workspace(
-              corpus: snapshot.requireData, initialPlace: initialPlace);
+              audioUrl: readerAudioUrl,
+              corpus: snapshot.requireData,
+              initialPlace: initialPlace);
         }
         return Scaffold(
             backgroundColor: const Color(0xfffffdf6),

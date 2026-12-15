@@ -321,6 +321,7 @@ class _FloatingContentsState extends State<_FloatingContents>
   bool open = false;
   Timer? leave;
   late List<_MiniLayout> previews;
+  late double textHeight;
   late Map<String, int> readingIndex;
   void indexReading() {
     readingIndex = {
@@ -353,9 +354,11 @@ class _FloatingContentsState extends State<_FloatingContents>
     ];
     if (widget.flat) {
       previews = [widget.measure(widget.reading, widget.railWidth)];
+      textHeight = previews.single.readerHeight;
       return;
     }
     final samples = List.generate(entries.length, (_) => <Passage>[]);
+    final introduction = <Passage>[];
     var i = -1;
     for (final row in widget.passages) {
       final at = row.place;
@@ -368,11 +371,15 @@ class _FloatingContentsState extends State<_FloatingContents>
         }
         i++;
       }
-      if (i >= 0) samples[i].add(row);
+      (i < 0 ? introduction : samples[i]).add(row);
     }
     previews = [
       for (final rows in samples) widget.measure(rows, widget.railWidth)
     ];
+    textHeight = previews.fold<double>(0, (sum, p) => sum + p.readerHeight);
+    if (introduction.isNotEmpty) {
+      textHeight += widget.measure(introduction, widget.railWidth).readerHeight;
+    }
   }
 
   bool numbered(int i) =>
@@ -604,11 +611,15 @@ class _FloatingContentsState extends State<_FloatingContents>
         widget.entries.length != previews.length) {
       indexText();
     }
-    if (changed) {
+    if (changed || tooShort) {
       edgeTimer?.cancel();
       pointer = null;
       unloaded = null;
       close();
+    }
+    if (tooShort) {
+      hovering = false;
+      return;
     }
     if (changed || oldWidget.active != widget.active) {
       followCurrent(instant: changed);
@@ -645,8 +656,16 @@ class _FloatingContentsState extends State<_FloatingContents>
     });
   }
 
+  // Use the laid-out text, excluding the minimap's minimum row heights.
+  bool get tooShort => textHeight <= widget.readerHeight * 1.5;
+
   @override
-  Widget build(BuildContext context) => MouseRegion(
+  Widget build(BuildContext context) {
+    if (tooShort) return const SizedBox.shrink();
+    return rail();
+  }
+
+  Widget rail() => MouseRegion(
       key: const ValueKey('floating-contents'),
       onEnter: (_) {
         hovering = true;
@@ -849,6 +868,7 @@ class _MiniLayout {
   final primary = Path(), secondaryInk = Path(), headings = Path();
   final bounds = <String, (double, double)>{};
   double height = 0;
+  double get readerHeight => height / scale;
   static final words = RegExp(r'\S+');
 
   _MiniLayout(double rail, this.width, this.scaler)

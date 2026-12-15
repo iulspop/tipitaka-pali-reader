@@ -1,0 +1,183 @@
+part of 'eleven.dart';
+
+/// One Creative request, in playback order. Keep source offsets for the
+/// reader's word highlights while omitting print-only notes and numbering.
+class GeorgeBatch {
+  static const limit = 10000;
+  final _lines = <int, (int, List<(int, int, int)>)>{};
+  final String text;
+  GeorgeBatch._(this.text);
+
+  factory GeorgeBatch(Iterable<(int, String)> rows) {
+    final buffer = StringBuffer();
+    final lines = <int, (int, List<(int, int, int)>)>{};
+    final omit = RegExp(
+        r'^\s*\d+\.\s*|\s+(?=\.(?!\.))|\s*\[[^\]]*\]|… pe …|\.\.\.|‘‘ | ’’’| ’’|‘ | ’');
+    final word = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true);
+    for (final (id, source) in rows) {
+      final ranges = <(int, int, int)>[];
+      final line = StringBuffer();
+      var cursor = 0;
+      void append(int end) {
+        final span = source.substring(cursor, end);
+        for (final w in word.allMatches(span)) {
+          ranges.add((line.length + w.start, cursor + w.start, cursor + w.end));
+        }
+        line.write(span);
+      }
+
+      for (final m in omit.allMatches(source)) {
+        append(m.start);
+        line.write(switch (m[0]) {
+          '… pe …' || '...' => '…',
+          '‘‘ ' => '“',
+          ' ’’' => '”',
+          ' ’’’' => '”’',
+          '‘ ' => '‘',
+          ' ’' => '’',
+          _ => '',
+        });
+        cursor = m.end;
+        if (m[0]!.endsWith('’') && source.startsWith(' ti', cursor)) cursor++;
+      }
+      append(source.length);
+      final cleaned = line.toString();
+      if (ranges.isEmpty) continue;
+      if (cleaned.length > limit && buffer.isEmpty) {
+        throw const ElevenError('This passage is too long for George.');
+      }
+      if (buffer.isNotEmpty && buffer.length + 2 + cleaned.length > limit) {
+        break;
+      }
+      if (buffer.isNotEmpty) buffer.write('\n\n');
+      lines[id] = (buffer.length, ranges);
+      buffer.write(cleaned);
+    }
+    return GeorgeBatch._(buffer.toString()).._lines.addAll(lines);
+  }
+
+  bool contains(int id) => _lines.containsKey(id);
+  int get last => _lines.keys.last;
+}
+
+extension GeorgeNarration on ElevenReader {
+  Future<GeorgeRecording?> generateGeorge(GeorgeBatch batch) async {
+    if (!connected) throw const ElevenError('Enter an ElevenLabs key first.');
+    if (batch.text.isEmpty) return null;
+    final cancel = _cancel ??= Completer<void>();
+    final key = (
+      _custom[Narrator.george] ?? Narrator.george.id,
+      'auto',
+      false,
+      batch.text
+    );
+    final session = _session;
+    final clip = _clips[key] ??
+        await _takes.putIfAbsent(
+            key,
+            () => _generate(key, session).whenComplete(() {
+                  if (!session.isCompleted) _takes.remove(key);
+                }));
+    if (cancel.isCompleted || session.isCompleted || clip == null) return null;
+    return GeorgeRecording._(batch, clip);
+  }
+
+  Future<void> playGeorge(GeorgeRecording recording, int id, int offset,
+      double rate, void Function(int, int) highlight,
+      {required bool continues}) async {
+    final cancel = _cancel ??= Completer<void>();
+    final (base, words) = recording.batch._lines[id]!;
+    final (left, right) = recording.bounds[id]!;
+    final resume = words.indexWhere((w) => w.$3 > offset);
+    final first = resume < 0 ? 0 : resume;
+    final start = first == 0
+        ? left
+        : (recording.sample(base + words[first].$1) - 1200)
+            .clamp(left, right - 1);
+    final pcm = recording.pcm.slice(start, right);
+    var index = first;
+    void tick(double time) {
+      if (cancel.isCompleted) return;
+      final position = start + time * SpeechPcm.hz;
+      while (index < words.length &&
+          recording.sample(base + words[index].$1) <= position) {
+        final word = words[index++];
+        highlight(word.$2, word.$3);
+      }
+    }
+
+    if (audio case final PcmOutput output) {
+      await output.playPcm(pcm, rate, tick, continues: continues);
+    } else {
+      await audio.play(
+          'data:audio/wav;base64,${base64Encode(pcm.wav())}', rate, tick);
+    }
+  }
+}
+
+class GeorgeRecording {
+  final GeorgeBatch batch;
+  final SpeechPcm pcm;
+  final bounds = <int, (int, int)>{};
+  final List<double> _times = [];
+  int sample(int index) =>
+      ((_times[index] - pcm.leadingSeconds) * SpeechPcm.hz).round();
+
+  factory GeorgeRecording.cloud(
+          GeorgeBatch batch, Uint8List bytes, List times) =>
+      GeorgeRecording._(batch, {
+        'pcm': SpeechPcm.trim(bytes),
+        'alignment': {
+          'characters': batch.text.split(''),
+          'character_start_times_seconds': times,
+        },
+      });
+
+  GeorgeRecording._(this.batch, Map clip) : pcm = clip['pcm'] as SpeechPcm {
+    const error = ElevenError(
+        'George returned incomplete word timings. Try a shorter passage.');
+    final alignment = clip['alignment'];
+    final chars = alignment?['characters'];
+    final times = alignment?['character_start_times_seconds'];
+    if (chars is! List ||
+        times is! List ||
+        chars.length != times.length ||
+        chars.join() != batch.text) {
+      throw error;
+    }
+    for (var i = 0; i < chars.length; i++) {
+      for (var j = 0; j < (chars[i] as String).length; j++) {
+        _times.add((times[i] as num).toDouble());
+      }
+    }
+    final entries = batch._lines.entries.toList();
+    final length = pcm.bytes.length ~/ 2;
+    final samples = ByteData.sublistView(pcm.bytes);
+    var left = 0;
+    for (var i = 0; i < entries.length; i++) {
+      var right = length;
+      if (i + 1 < entries.length) {
+        final at = entries[i + 1].value.$1;
+        // Keep the whole take, including natural pauses. Place the boundary
+        // inside the quietest nearby 20 ms so sentence stops sound clean.
+        final mid = (sample(at - 2) + sample(at)) ~/ 2;
+        var best = double.infinity;
+        for (var k = mid - 7200; k <= mid + 7200; k += 120) {
+          if (k <= left + 240 || k >= length - 240) continue;
+          var energy = 0;
+          for (var j = k - 240; j < k + 240; j += 4) {
+            energy += samples.getInt16(j * 2, Endian.little).abs();
+          }
+          final score = energy + (mid - k).abs() * .15;
+          if (score < best) {
+            best = score;
+            right = k;
+          }
+        }
+      }
+      if (right <= left || sample(entries[i].value.$1) >= right) throw error;
+      bounds[entries[i].key] = (left, right);
+      left = right;
+    }
+  }
+}

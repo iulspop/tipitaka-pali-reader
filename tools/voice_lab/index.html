@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice lab · Tipiṭaka Pāḷi Reader</title>
+<link rel="stylesheet" href="/lab.css"><script defer src="/lab.js"></script></head>
+<body>
+<header><div class="wrap bar"><div class="brand"><svg width="24" height="34" viewBox="0 0 16 20" fill="currentColor"><path d="M8 19C7 11 0 10 0 4.6C0 .6 4 -.8 7.6 2.2L8 0L8.4 2.2C12 -.8 16 .6 16 4.6C16 10 9 11 8 19Z"/></svg>Tipiṭaka Pāḷi Reader</div><div class="actions"><button id="history">Saved takes</button><button id="connect">Checking environment</button></div></div></header>
+<main class="wrap">
+<div class="bar intro"><div><div class="eyebrow">English narration &nbsp; / &nbsp; Eleven v4</div><h1>Voice lab</h1></div>
+<div class="actions"><a href="/sn2259">SN 22.59 · Listen blind</a><button id="voices">Browse voices</button><button id="demos">Blind previews</button><button id="blind">Blind takes</button><button id="swap">Swap A & B</button></div></div>
+<div class="layout">
+<section class="source">
+<div class="eyebrow">Reading text</div>
+<div class="toggle" id="texts" role="group" aria-label="Reading text">
+<button id="reverence">Reverence &amp; refuge</button>
+<button id="mindfulness">Mindfulness</button>
+</div>
+<textarea id="passage" aria-label="Audition text" readonly></textarea>
+<div class="bar small"><span id="count"></span><span id="length"></span></div>
+</section>
+<div id="cards"></div></div>
+<div class="bar foot"><span>Library previews are free voice samples. Render sends your excerpt and directions to ElevenLabs.</span><span>Local lab &nbsp;·&nbsp; 127.0.0.1</span></div>
+</main>
+<template id="take">
+<section class="take">
+<div class="bar"><h2 class="letter"></h2><button class="text copy">Copy settings →</button></div>
+<div class="settings">
+
+<div class="bar voiceLabel">British male voice<button class="star text"></button></div>
+<button class="voice"></button>
+<div class="description small"></div>
+<button class="preview">▷ &nbsp; Free voice preview</button>
+<label>Performance tags<textarea class="direction" spellcheck="false"></textarea></label>
+<div class="bar"><label>Stability<select class="stability"><option value="0">Creative</option><option value="0.5">Natural</option><option value="1">Robust</option></select></label>
+<label>Seed<input type="number" min="0" max="4294967295" value="42" class="seed"></label></div>
+<button class="render primary">Render take</button>
+<div class="cost small"></div></div>
+<div class="player"><div class="status small"></div><audio preload="metadata" controls></audio>
+<div class="pronunciation" hidden></div>
+<div class="links"><a class="mp3" download>MP3</a><a class="timing" download>Timing JSON</a></div></div>
+<button class="winner">☆ &nbsp; Choose this take</button>
+</section></template>
+<dialog id="catalog">
+<form method="dialog"><button aria-label="Close">×</button></form>
+<div class="eyebrow">ElevenLabs &nbsp; / &nbsp; English</div><h2>British male voices</h2>
+<input type="search" id="findVoice" placeholder="Search names and descriptions, e.g. warm, calm, audiobook" aria-label="Search voices">
+<div class="actions filters">
+<select id="use" aria-label="Voice category"><option value="">All styles</option><option value="narrative_story">Narration</option></select>
+<select id="age" aria-label="Voice age"><option value="">All ages</option></select>
+<button id="stars" aria-pressed="false">☆ Shortlist</button>
+<button id="sync" class="text">Refresh library</button></div>
+<div class="bar small"><span id="found"></span><span>Free previews · no synthesis</span></div>
+<div id="sample"><span id="now">Select a preview to listen</span><audio controls id="demo" hidden></audio></div>
+<div id="matches" class="list"></div>
+<div class="bar pages"><button id="prevPage">← Previous</button><span class="small" id="page"></span><button id="nextPage">Next →</button></div>
+</dialog>
+<dialog id="auth"><form method="dialog"><button aria-label="Close">×</button></form><h2>ElevenLabs</h2>
+<p id="keyStatus"></p>
+<p>Set <code>ELEVENLABS_API_KEY</code> in the shell running the lab. To restart with your current environment, run this from the project root.</p>
+<pre>tools/voice_lab/start.sh</pre>
+<p>You can also set the variable in the project's ignored <code>.env</code> file. The lab reads that file on each request. An exported value takes precedence.</p>
+<button id="refresh" class="primary">Check environment</button></dialog>
+<dialog id="shelf"><form method="dialog"><button aria-label="Close">×</button></form><h2>Saved takes</h2>
+<p class="small">Loading a take restores its text for both sides. Different excerpts cannot enter a blind comparison together.</p>
+<div class="list" id="recordings"></div></dialog>
+<dialog id="pick"><form method="dialog"><button aria-label="Close">×</button></form><h2>Save favorite</h2>
+
+<label>Listening notes<textarea id="notes" maxlength="2000" placeholder="Names, cadence, fatigue, missing words…"></textarea></label>
+<p class="small">Replaces the previous narration favorite. All recordings are retained.</p>
+<button id="save" class="primary">Save favorite</button></dialog>
+<div id="notice" role="status" hidden></div>
+</body></html>

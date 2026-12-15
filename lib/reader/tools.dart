@@ -510,8 +510,16 @@ extension _ReaderTools on _WorkspaceState {
     play();
   }
 
-  Future<void> play({bool Function()? stopAfterSentence}) async {
+  bool get usesGeorge =>
+      spokenLanguages.every((lang) => narratorFor(lang) == Narrator.george);
+
+  Future<void> play(
+      {bool Function()? stopAfterSentence,
+      Future<void> Function()? beforeNarration}) async {
     if (lines.isEmpty) return;
+    if (cloudGeorge && eleven.audio is GestureAudio) {
+      (eleven.audio as GestureAudio).unlock();
+    }
     if (!player) {
       speaking = lines
           .indexWhere((l) => l.place.key == loc.place.key)
@@ -551,6 +559,8 @@ extension _ReaderTools on _WorkspaceState {
         refresh();
       }
 
+      GeorgeRecording? recording;
+      var useDevice = false;
       bool heard = false;
       TtsPlan.paliVoiceKey = paliVoice;
       String? previous;
@@ -564,6 +574,64 @@ extension _ReaderTools on _WorkspaceState {
         final map = SpeechMap(text,
             start: offset < text.length ? offset : 0, pali: pali);
         if (map.text.trim().isNotEmpty) {
+          final position = cloudGeorge
+              ? _position * 2 + (pali ? 0 : 1)
+              : _position * languages.length + spokenPart;
+          if (cloudGeorge && !useDevice) {
+            final plan = track!.audioPlan;
+            if (!plan.index.containsKey(position)) {
+              offset = end = 0;
+              if (++spokenPart >= languages.length) {
+                spokenPart = 0;
+                speaking++;
+              }
+              continue;
+            }
+            if (recording?.batch != plan.groups[plan.index[position]!]) {
+              preparingSpeech = id;
+              refresh();
+              try {
+                recording = await cloudAudio.playFrom(
+                    plan, position, () => mounted && speechId == id);
+              } on ElevenError catch (error) {
+                if (!mounted || speechId != id) return;
+                if (stopAfterSentence != null) rethrow;
+                useDevice = true;
+                recording = null;
+                message('${error.message} Using device speech.');
+              } finally {
+                if (preparingSpeech == id) preparingSpeech = null;
+              }
+              if (!mounted || speechId != id) return;
+            }
+          } else if (!managedAudio &&
+              usesGeorge &&
+              (recording == null ||
+                  !recording.batch.contains(position) ||
+                  !identical(recording.batch, track!.george))) {
+            final batch = track!.narration(position, languages, ending);
+            if (!batch.contains(position)) {
+              offset = end = 0;
+              if (++spokenPart >= languages.length) {
+                spokenPart = 0;
+                speaking++;
+              }
+              continue;
+            }
+            preparingSpeech = id;
+            refresh();
+            try {
+              recording = await eleven.generateGeorge(batch);
+            } finally {
+              if (preparingSpeech == id) preparingSpeech = null;
+            }
+            if (!mounted || speechId != id || recording == null) return;
+          }
+          if (beforeNarration != null) {
+            await beforeNarration();
+            beforeNarration = null;
+            if (!mounted || speechId != id) return;
+          }
           final start = offset < text.length ? offset : 0;
           activeVoice = lang;
           final first = map.sourceRange(0, map.text.length);
@@ -604,12 +672,18 @@ extension _ReaderTools on _WorkspaceState {
                   voice: next
                 )
           ];
-          final voice = narratorFor(lang);
-          if (voice == null && online.isNotEmpty) {
+          final voice = useDevice ? null : narratorFor(lang);
+          if (!managedAudio && voice == null && online.isNotEmpty) {
             unawaited(eleven.prepare(reciting, online));
           }
           bool local = false;
-          if (voice != null) {
+          if (voice == Narrator.george && recording != null) {
+            lastNarrator = managedAudio ? 'George' : 'ElevenLabs · George';
+            await eleven.playGeorge(recording, position, start, rate,
+                (a, b) => highlight(a - start, b - start),
+                continues: position != recording.batch.last);
+            local = true;
+          } else if (voice != null) {
             lastNarrator = 'ElevenLabs · ${voice.label}';
             unawaited(_warmVoices(id, upcoming));
             await eleven.speak(voice, text.substring(start),
@@ -679,6 +753,11 @@ extension _ReaderTools on _WorkspaceState {
           // or another passage. Headings and empty translations never count.
           if (!mounted || id != speechId) return;
           if (stopAfterSentence?.call() == true) return;
+          if (!managedAudio &&
+              stopAfterSentence != null &&
+              recording?.batch.last == position) {
+            return;
+          }
           heard = true;
         }
         offset = end = 0;
@@ -753,6 +832,7 @@ extension _ReaderTools on _WorkspaceState {
       }
     } on ElevenError catch (error) {
       if (mounted && speechId == id) {
+        if (stopAfterSentence != null) rethrow;
         pause();
         message(error.message);
       }
@@ -794,10 +874,13 @@ extension _ReaderTools on _WorkspaceState {
                         style: p.style('ui/body', p.gold)))),
             Tool('Stop', 'Stop', stop, color: p.inverse)
           ]),
-          LinearProgressIndicator(
-              value: lines.isEmpty ? 0 : speaking / lines.length,
-              color: p.gold,
-              backgroundColor: p.tabs),
+          if (preparingGeorge)
+            _GeorgeWait(color: p.inverse)
+          else
+            LinearProgressIndicator(
+                value: lines.isEmpty ? 0 : speaking / lines.length,
+                color: p.gold,
+                backgroundColor: p.tabs),
           TextButton(
               onPressed: () {
                 follow = true;
