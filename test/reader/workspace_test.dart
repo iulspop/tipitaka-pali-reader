@@ -1049,12 +1049,15 @@ void main() {
         .first;
     await t.longPressAt(render.localToGlobal(glyph.toRect().center));
     await t.pumpAndSettle();
-    final touch =
-        await t.startGesture(t.getCenter(find.text('Read from here')));
-    // Moving beyond tap slop while still inside the button cancels a
-    // normal TextButton tap. The selection command should still work once.
-    await touch.moveBy(const Offset(24, 0));
-    await touch.up();
+    final action = find.text('Read from here');
+    expect(t.getCenter(action).dy, greaterThan(480));
+    await t.tap(find.byTooltip('Dismiss selection'));
+    await t.pumpAndSettle();
+    expect(action, findsNothing);
+    expect(spoken, isEmpty);
+    await t.longPressAt(render.localToGlobal(glyph.toRect().center));
+    await t.pumpAndSettle();
+    await t.tap(action);
     await t.pumpAndSettle();
     expect(find.text('Read from here'), findsNothing);
     expect(spoken.single,

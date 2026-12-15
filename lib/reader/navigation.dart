@@ -334,7 +334,7 @@ extension _Navigation on _WorkspaceState {
       onPressed: appearance,
       child: Text('Aa', style: p.style('ui/address', color ?? p.action)));
   Widget footer() => Column(children: [
-        if (!player)
+        if (!player && !immersive)
           Container(
               margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
               decoration: BoxDecoration(
@@ -382,21 +382,49 @@ extension _Navigation on _WorkspaceState {
                 aa(color: p.inverse),
                 const SizedBox(width: 6)
               ])),
-        Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-          Tool('Back', 'Back', s.canBack || word != null ? back : null),
-          Tool('Forward', 'Forward', s.canForward ? s.forward : null),
-          Tool('Library', 'Library', toggleLibrary),
-          TextButton(
-              onPressed: tabs,
-              child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: p.action)),
-                  child: Text('${s.tabs.length}'))),
-          Tool('More', 'More', more)
-        ])
+        if (mobileSelection case final target?)
+          TextFieldTapRegion(
+              child: Material(
+                  color: p.selected,
+                  child: Row(children: [
+                    Expanded(
+                        child: TextButton(
+                            onPressed: target.read,
+                            style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48)),
+                            child: Row(children: [
+                              Icon(Icons.play_arrow, color: p.action),
+                              const SizedBox(width: 6),
+                              Text('Read from here',
+                                  style: p.style('ui/address', p.action)),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                  child: Text(target.word,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: p.style('ui/address', p.ink))),
+                            ]))),
+                    IconButton(
+                        tooltip: 'Dismiss selection',
+                        onPressed: target.owner.dismissSelection,
+                        icon: const Icon(Icons.close))
+                  ])))
+        else
+          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            Tool('Back', 'Back', s.canBack || word != null ? back : null),
+            Tool('Forward', 'Forward', s.canForward ? s.forward : null),
+            Tool('Library', 'Library', toggleLibrary),
+            TextButton(
+                onPressed: tabs,
+                child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(color: p.action)),
+                    child: Text('${s.tabs.length}'))),
+            Tool('More', 'More', more)
+          ])
       ]);
   void sections({Branch? target}) {
     if (section == null) return;

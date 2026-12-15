@@ -161,6 +161,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   bool library = true, immersive = false;
+  ({_LineState owner, String word, VoidCallback read})? mobileSelection;
   late Paper p;
   double width = 0;
   bool get phone => width < 600;
@@ -563,6 +564,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     word = null;
     error = null;
     immersive = false;
+    mobileSelection = null;
     displayed = loc;
     section =
         pendingSection?.place?.key == loc.place.key ? pendingSection : null;
@@ -830,7 +832,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                     definition(ctx, false),
                                   if (phone && player && !immersive)
                                     miniPlayer(),
-                                  if (phone && !immersive) footer(),
+                                  if (phone &&
+                                      (!immersive || mobileSelection != null))
+                                    footer(),
                                 ]))))))));
   }
 }
