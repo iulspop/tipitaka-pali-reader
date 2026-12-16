@@ -64,6 +64,11 @@ type Status = {
   };
   pressure?: { stressed: boolean; speed: number | null; demand: number };
   usage?: {
+    reservedToday?: number;
+    samples?: number;
+    estimatedExtra?: number | null;
+    unpriced?: number;
+    pendingChars?: number;
     submitted: number | null;
     reported: number | null;
     measured: number;
@@ -275,6 +280,23 @@ function Playback(props: { status: Status }) {
               : fmt(u().reported!) + " reported credits"}{" "}
             across {u().measured} of {u().attempts} attempts ·{" "}
             {((u().seconds ?? 0) / 60).toFixed(1)} audio minutes generated.
+            <Show when={u().unpriced}>
+              <br />
+              {fmt(u().unpriced!)} completed or confirmed billed characters lack
+              a cost report.{" "}
+              {u().estimatedExtra == null
+                ? "An estimate needs three priced recordings in the last 24 hours."
+                : "Estimated additional cost of " +
+                  fmt(u().estimatedExtra!) +
+                  " credits based on the weighted rate across " +
+                  fmt(u().samples!) +
+                  " paid recordings in the last 24 hours."}
+            </Show>
+            <Show when={u().pendingChars}>
+              <br />
+              {fmt(u().pendingChars!)} characters in progress or awaiting
+              billing confirmation are excluded from the estimate.
+            </Show>
           </p>
         )}
       </Show>
@@ -286,6 +308,23 @@ function Playback(props: { status: Status }) {
     </section>
   );
 }
+function DailyBudget(props: { reserved: number; limit: number | null }) {
+  const available = () =>
+    props.limit === null ? null : Math.max(0, props.limit - props.reserved);
+  return (
+    <p role={available() === 0 ? "alert" : undefined}>
+      {available() === 0
+        ? "Daily character limit reached. Saved audio remains available. "
+        : ""}
+      {fmt(props.reserved)} characters reserved since midnight UTC ·{" "}
+      {available() === null
+        ? "Unlimited daily characters"
+        : fmt(available()!) + " remaining today"}
+      . Includes work in progress and unresolved charges.
+    </p>
+  );
+}
+
 function Studio() {
   const [status, setStatus] = createSignal<Status>(),
     [error, setError] = createSignal(""),
@@ -371,7 +410,11 @@ function Studio() {
                       ? "Provider cooldown"
                       : s().config.hold
                         ? "Checking recovery on demand"
-                        : "Generation enabled"}
+                        : s().config.budget != null &&
+                            (s().usage?.reservedToday ?? 0) >=
+                              s().config.budget!
+                          ? "Daily limit reached"
+                          : "Generation enabled"}
                 </b>{" "}
                 · George Creative
               </span>
@@ -461,6 +504,12 @@ function Studio() {
             </Show>
             <section>
               <h2>Capacity</h2>
+              <Show when={s().usage?.reservedToday != null}>
+                <DailyBudget
+                  reserved={s().usage!.reservedToday!}
+                  limit={s().config.budget}
+                />
+              </Show>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
