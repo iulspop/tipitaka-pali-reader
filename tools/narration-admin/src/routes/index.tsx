@@ -4,6 +4,8 @@ import { createSignal, For, onMount, onCleanup, Show } from "solid-js";
 export const Route = createFileRoute("/")({ component: Studio });
 type Config = {
   capacity: number;
+  accountCeiling?: number;
+  effective?: number;
   enabled: number;
   observed: number | null;
   budget: number | null;
@@ -276,7 +278,7 @@ function Studio() {
                   <input
                     required
                     min="1"
-                    max="10"
+                    max={s().config.accountCeiling ?? 5}
                     type="number"
                     value={capacity()}
                     onInput={(e) => setCapacity(e.currentTarget.valueAsNumber)}
@@ -296,8 +298,10 @@ function Studio() {
                 <span role="status">{note()}</span>
               </form>
               <p>
-                Provider ceiling {s().config.observed ?? "unknown"}. Cached
-                audio stays available when generation is paused.
+                Account limit {s().config.accountCeiling ?? 5} · Effective slots{" "}
+                {s().config.effective ?? s().config.capacity} · Provider header{" "}
+                {s().config.observed ?? "unknown"}. Cached audio stays available
+                when generation is paused.
               </p>
             </section>
             <section>

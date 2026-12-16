@@ -157,3 +157,23 @@ test("observed generation speed and reuse adjust priority without starvation", (
     assert.equal(p.offer(10000)[0].job, reused ? "fresh" : "listen");
   }
 });
+test("five is the hard account ceiling even after restart or a higher advertised limit", (t) => {
+  const { pool: p, restart } = fixture(t);
+  assert(p.configure({ capacity: 6, budget: null, enabled: true }).error);
+  assert.equal(
+    p.configure({ capacity: 5, budget: null, enabled: true }).capacity,
+    5,
+  );
+  p.q("UPDATE settings SET capacity=10,observed=12");
+  const pool = restart();
+  assert.equal(pool.status().config.accountCeiling, 5);
+  assert.equal(pool.status().config.effective, 5);
+  for (let i = 0; i < 25; i++) pool.enter(demand("job" + i), 0);
+  const offers = pool.offer(1);
+  assert.equal(offers.length, 5);
+  for (const offer of offers) assert(pool.claim(offer, 2));
+  assert.equal(pool.offer(3).length, 0);
+  pool.finish({ ...offers[0], maximum: 2 }, 4);
+  assert.equal(pool.status().config.effective, 2);
+  assert.equal(pool.offer(5).length, 0);
+});

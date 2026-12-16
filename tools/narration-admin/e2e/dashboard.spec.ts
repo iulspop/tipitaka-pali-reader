@@ -9,6 +9,7 @@ test('private page, operator controls and no horizontal page overflow',async({pa
  })
  await page.goto('/')
  await expect(page.getByText('28,083')).toBeVisible()
+ await expect(page.getByLabel('Provider slots')).toHaveAttribute('max','5')
  await page.getByLabel('Provider slots').fill('2')
  await page.getByText('Save limits').click()
  await expect(page.getByRole('status')).toHaveText('Saved')

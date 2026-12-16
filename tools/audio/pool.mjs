@@ -1,3 +1,4 @@
+import { accountCeiling } from "./account.mjs";
 // One SQLite-backed object per provider account. No public route to this class.
 // A queue message is a revocable offer. Only claim() can start a paid attempt.
 const heartbeat = 30000,
@@ -107,7 +108,11 @@ export class CapacityPool {
   }
   limits(now) {
     const c = this.config;
-    const slots = Math.min(c.observed ?? c.capacity, c.capacity);
+    const slots = Math.min(
+      accountCeiling,
+      c.observed ?? c.capacity,
+      c.capacity,
+    );
     const spent =
       c.budget == null
         ? 0
@@ -332,7 +337,7 @@ export class CapacityPool {
     if (
       !Number.isInteger(capacity) ||
       capacity < 1 ||
-      capacity > 10 ||
+      capacity > accountCeiling ||
       !(budget === null || (Number.isSafeInteger(budget) && budget >= 0)) ||
       typeof enabled !== "boolean"
     )
@@ -369,7 +374,11 @@ export class CapacityPool {
        count(*) attempts,count(actual) measured,sum(duration) seconds FROM ledger WHERE started>=? AND state!='cached'`,
         now - day,
       )[0],
-      config: this.config,
+      config: {
+        ...this.config,
+        accountCeiling,
+        effective: this.limits(now).slots,
+      },
       counts: this.q(
         "SELECT state,count(*) n,min(created) oldest FROM jobs GROUP BY state",
       ),

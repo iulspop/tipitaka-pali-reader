@@ -1,3 +1,4 @@
+import { accountCeiling } from "./account.mjs";
 // Deterministic discrete-event capacity model. No sockets or credentials.
 // One 20 minute session per reader. Real synthesis is never invoked.
 import assert from "node:assert/strict";
@@ -192,12 +193,12 @@ if (
   for (const listeners of [1000, 10000]) {
     for (const params of [
       {},
-      { progressive: true, reuse: 0.2, slots: 10 },
+      { progressive: true, reuse: 0.2, slots: accountCeiling },
       { reuse: 0.2 },
-      { reuse: 0.2, slots: 10 },
+      { reuse: 0.2, slots: accountCeiling },
       { popular: true, burst: listeners / 10 },
       { reuse: 1, slow: true },
-      { mono: true, reuse: 0.2, slots: 10 },
+      { mono: true, reuse: 0.2, slots: accountCeiling },
     ]) {
       rows.push(simulate({ listeners, ...params }));
     }

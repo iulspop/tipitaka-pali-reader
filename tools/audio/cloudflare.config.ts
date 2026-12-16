@@ -1,3 +1,4 @@
+import { accountCeiling } from "./account.mjs";
 import {
   bindings,
   exports as workerExports,
@@ -29,7 +30,7 @@ export default defineConfig({
     triggers: [
       triggers.queue({
         name: "tpr-narration",
-        maxConcurrency: 10,
+        maxConcurrency: accountCeiling,
         maxBatchSize: 1,
         maxBatchTimeout: 1,
         maxRetries: 2,
