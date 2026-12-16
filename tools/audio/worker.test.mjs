@@ -65,6 +65,27 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   const bucket = await mf.getR2Bucket("AUDIO");
   const raw = JSON.stringify(groups);
   const id = createHash("sha256").update(raw).digest("hex");
+  const save = async (data) => {
+    const bytes = Buffer.isBuffer(data)
+      ? data
+      : Buffer.from(JSON.stringify(data));
+    const key = createHash("sha256").update(bytes).digest("hex");
+    await bucket.put("private/timings/" + key, bytes);
+    return key;
+  };
+  const block = gzipSync(
+    JSON.stringify(
+      groups.map((g, i) => [[i, "SN:" + i, "pi", 0, [[0, 0, 4]]]]),
+    ),
+  );
+  const archive = await save(block);
+  const shard = await save({
+    archive,
+    plans: { [id]: { document: "SN:0", blocks: [[0, block.length, archive]] } },
+  });
+  const release = await save({ [id.slice(0, 2)]: shard });
+  await bucket.put("private/timings/current", JSON.stringify({ id: release }));
+  await bucket.put("v2/current", JSON.stringify({ version: 2, documents: {} }));
   const packed = gzipSync(raw);
   await bucket.put(
     "plans/test",
@@ -116,6 +137,27 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   const end = data.readUInt32BE() + 4;
   assert.equal(JSON.parse(data.subarray(4, end)).length, groups[1].length);
   assert.equal(data.at(-1), 3);
+  let rev;
+  for (let tries = 0; tries < 80 && !rev; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    rev = (await (await bucket.get("v2/current")).json()).documents[id];
+  }
+  assert(rev, "No published recording");
+  const manifest = await (await bucket.get("v2/" + rev)).json();
+  const entry = manifest.entries[1][0];
+  assert.equal(
+    entry.audio,
+    createHash("sha256").update(Buffer.alloc(2000000, 3)).digest("hex"),
+  );
+  assert.equal(
+    (await (await bucket.get("v2/" + entry.timing)).json()).passages[0].place,
+    "SN:1",
+  );
+  assert.deepEqual(
+    Buffer.from(await (await bucket.get("v2/" + entry.asset)).arrayBuffer()),
+    data,
+  );
+  await bucket.delete("private/timings/current");
   assert.deepEqual(calls, [groups.join("\n\n")]);
   await db
     .prepare("INSERT INTO attempts(job, chars) VALUES ('other',25001)")

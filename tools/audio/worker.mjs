@@ -1,3 +1,4 @@
+import { publishBatch } from "./publication.mjs";
 import { pool } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
 import { batches, splitInput } from "./batches.mjs";
@@ -67,6 +68,7 @@ function batchFor(doc, index) {
     return {
       text: doc.chapters[0].text,
       start: 0,
+      end: doc.groups.length,
       offset: doc.chapters[0].offsets.get(index),
     };
   const batch = batches(doc.groups, "progressive").find(
@@ -78,6 +80,21 @@ function batchFor(doc, index) {
 }
 
 async function consume(env, ticket) {
+  if (ticket?.kind === "publish") {
+    const doc = await catalog(env, ticket.doc);
+    const batch = batchFor(doc, ticket.index);
+    if ((await keyFor(batch.text)) !== ticket.job)
+      throw Error("Catalog changed");
+    await publishBatch(
+      env.AUDIO,
+      ticket.release,
+      ticket.doc,
+      doc.groups,
+      batch,
+      ticket.job,
+    );
+    return;
+  }
   // A retired V1 chain must never resume an entire book.
   if (!ticket?.token || !ticket.job) return;
   const call = pool(env);
@@ -116,6 +133,21 @@ async function consume(env, ticket) {
         .catch(() => {});
   }
   await call("finish", report);
+  // Publication can be retried independently, without a paid claim.
+  if (!report.failure) {
+    const [index, , length] = JSON.parse(claim.idx);
+    if (!length) {
+      const release = await read(env, "private/timings/current");
+      if (release)
+        await env.JOBS.send({
+          kind: "publish",
+          release: release.id,
+          doc: claim.doc,
+          index,
+          job: ticket.job,
+        });
+    }
+  }
 }
 
 async function serve(request, env) {
