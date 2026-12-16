@@ -1,9 +1,16 @@
+import { remember, matches } from "./reuse.mjs";
 import { hash, catalog } from "./catalog.mjs";
 import { candidateInput, stageCandidate } from "./candidate.mjs";
-import { publishBatch, publishSplit } from "./publication.mjs";
+import {
+  attachMatches,
+  publishBatch,
+  publishSplit,
+  loadMap,
+  read as readDigest,
+} from "./publication.mjs";
 import { pool } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
-import { batches, splitInput } from "./batches.mjs";
+import { batches, splitInput, missingRun } from "./batches.mjs";
 import { deliver } from "./delivery.mjs";
 import {
   joinedSegment,
@@ -17,7 +24,25 @@ export const keyFor = async (text) =>
   "takes/" + (await hash(JSON.stringify([recipe, text])));
 const read = async (env, key) => (await env.AUDIO.get(key))?.json();
 
-function batchFor(doc, index) {
+function batchFor(doc, index, span) {
+  if (span) {
+    const [start, end] = span;
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      start > index ||
+      end <= index ||
+      end > doc.groups.length
+    )
+      throw Error("Bad range");
+    const text = doc.groups.slice(start, end).join("\n\n");
+    if (text.length > 4500) throw Error("Unbounded range");
+    const offset = doc.groups
+      .slice(start, index)
+      .reduce((n, g) => n + g.length + 2, 0);
+    return { text, start, end, offset };
+  }
   if (doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500)
     return {
       text: doc.chapters[0].text,
@@ -70,12 +95,13 @@ async function consume(env, ticket) {
   // A replay only has permission to publish existing masters. Never pass
   // its token to the paid claim path, even if the recipe changes.
   if (ticket?.kind === "release") {
-    const [index, , length, edit] = JSON.parse(ticket.idx);
+    const [index, , length, edit, span] = JSON.parse(ticket.idx);
     const release = await read(env, "private/timings/current");
     if (!release) throw Error("Publication paused");
     await consume(env, {
       kind: edit ? "stage" : length ? "assemble" : "publish",
       edit,
+      span,
       index,
       release: release.id,
       doc: ticket.doc,
@@ -104,7 +130,7 @@ async function consume(env, ticket) {
   }
   if (ticket?.kind === "publish") {
     const doc = await catalog(env, ticket.doc);
-    const batch = batchFor(doc, ticket.index);
+    const batch = batchFor(doc, ticket.index, ticket.span);
     if ((await keyFor(batch.text)) !== ticket.job)
       throw Error("Catalog changed");
     await publishBatch(
@@ -114,7 +140,39 @@ async function consume(env, ticket) {
       doc.groups,
       batch,
       ticket.job,
+      (map, added) =>
+        remember(env.DB, ticket.doc, doc.groups, batch.start, map, added),
     );
+    if (ticket.span) {
+      const base = batchFor(doc, ticket.index);
+      const selector = await env.AUDIO.get("v2/current");
+      const current = await selector.json();
+      const manifest = await readDigest(
+        env.AUDIO,
+        "v2/",
+        current.documents[ticket.doc],
+      );
+      const map = await loadMap(
+        env.AUDIO,
+        ticket.release,
+        ticket.doc,
+        base.start,
+        base.end,
+      );
+      const found = await matches(env, current, doc.groups, base.start, map);
+      const missing = [...found]
+        .filter(([i]) => !manifest.entries[i].length)
+        .slice(0, 32);
+      await attachMatches(
+        env.AUDIO,
+        ticket.doc,
+        doc.groups,
+        map,
+        base.start,
+        missing,
+        selector.etag,
+      );
+    }
     return;
   }
   // A retired V1 chain must never resume an entire book.
@@ -126,7 +184,7 @@ async function consume(env, ticket) {
   let attempt;
   try {
     const doc = await catalog(env, claim.doc);
-    const [index, start, length, edit] = JSON.parse(claim.idx);
+    const [index, start, length, edit, span] = JSON.parse(claim.idx);
     const revision = edit
       ? await candidateInput(doc.groups[index], edit)
       : null;
@@ -134,7 +192,7 @@ async function consume(env, ticket) {
       ? revision.text
       : length
         ? doc.groups[index].slice(start, start + length)
-        : batchFor(doc, index).text;
+        : batchFor(doc, index, span).text;
     if ((revision?.job ?? (await keyFor(text))) !== ticket.job)
       throw Error("Plan changed");
     if (await read(env, ticket.job)) {
@@ -210,7 +268,7 @@ async function serve(request, env) {
   const shortKey = await keyFor(group);
   const cached = shortKey === key ? null : await read(env, shortKey);
   if (cached) return segment(env.AUDIO, cached, 0, group.length);
-  const batch = batchFor(doc, index);
+  let batch = batchFor(doc, index);
   let job = await keyFor(batch.text);
   if (job !== key && job !== shortKey) {
     const ready = await read(env, job);
@@ -218,6 +276,62 @@ async function serve(request, env) {
   }
   let chars = batch.text.length,
     locator = [index];
+  // A previously published group may have been cut from a differently
+  // shaped performance. Resolve that wire before considering a new claim.
+  if (!batch.oversize) {
+    const current = await read(env, "v2/current");
+    const revision = current?.documents[id];
+    const manifest = revision
+      ? await readDigest(env.AUDIO, "v2/", revision)
+      : null;
+    if (
+      manifest &&
+      (manifest.edition !== id ||
+        manifest.performance !== (await hash(JSON.stringify(recipe))))
+    )
+      throw Error("Incompatible edition");
+    const entries = manifest?.entries ?? [];
+    const preferred = entries[index]?.[0];
+    if (preferred) {
+      const obj = await env.AUDIO.get("v2/" + preferred.asset);
+      if (!obj) throw Error("Missing published audio");
+      return new Response(obj.body);
+    }
+    const shortWork =
+      doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500;
+    let sections = [];
+    const release = await read(env, "private/timings/current");
+    if (release && current) {
+      const map = await loadMap(
+        env.AUDIO,
+        release.id,
+        id,
+        batch.start,
+        batch.end,
+        { includeVariants: false },
+      );
+      sections = map.sections;
+      const found = await matches(env, current, doc.groups, batch.start, map);
+      for (const [i, take] of found) {
+        if (!entries[i]?.length) entries[i] = [take];
+      }
+      if (found.has(index)) {
+        const take = found.get(index);
+        const obj = await env.AUDIO.get("v2/" + take.asset);
+        if (!obj) throw Error("Missing reusable audio");
+        return new Response(obj.body);
+      }
+    }
+    const span = missingRun(batch, index, entries, sections, shortWork);
+    if (span[0] !== batch.start || span[1] !== batch.end) {
+      batch = batchFor(doc, index, span);
+      job = await keyFor(batch.text);
+      const ready = await read(env, job);
+      if (ready) return segment(env.AUDIO, ready, batch.offset, group.length);
+      chars = batch.text.length;
+      locator = [index, 0, 0, null, span];
+    }
+  }
   if (batch.oversize || (await read(env, "splits/" + job))) {
     const { missing, recordings } = await resolvePieces(env, group);
     if (!missing) return joinedSegment(env.AUDIO, recordings, group.length);

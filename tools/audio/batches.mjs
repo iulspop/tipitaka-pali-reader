@@ -66,3 +66,21 @@ export function splitInput(text, limit = 4500) {
   }
   return parts;
 }
+
+// Reuse the original progressive window, then restrict a new paid request to
+// the missing run around the listener. A completed neighboring group or a
+// natural section start is a hard boundary. Preserve whole short performances.
+export function missingRun(batch, index, entries, sections, shortWork) {
+  const boundaries = new Set(shortWork ? [] : sections);
+  let start = index,
+    end = index + 1;
+  while (
+    start > batch.start &&
+    !boundaries.has(start) &&
+    !entries[start - 1]?.length
+  )
+    start--;
+  while (end < batch.end && !boundaries.has(end) && !entries[end]?.length)
+    end++;
+  return [start, end];
+}

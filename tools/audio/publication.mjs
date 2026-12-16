@@ -10,7 +10,7 @@ const hash = async (b) => hex(await crypto.subtle.digest("SHA-256", b));
 function check(ok) {
   if (!ok) throw Error("Invalid recording release");
 }
-async function read(bucket, root, key) {
+export async function read(bucket, root, key) {
   check(/^[0-9a-f]{64}$/.test(key));
   const obj = await bucket.get(root + key);
   check(obj);
@@ -18,11 +18,22 @@ async function read(bucket, root, key) {
   check((await hash(data)) === key);
   return JSON.parse(new TextDecoder().decode(data));
 }
-export async function loadMap(bucket, release, id, start, end) {
+export async function planMetadata(bucket, release, id) {
   const root = "private/timings/";
   const shards = await read(bucket, root, release);
   const { archive, plans } = await read(bucket, root, shards[id.slice(0, 2)]);
-  const plan = plans[id];
+  return { archive, plan: plans[id] };
+}
+export async function loadMap(
+  bucket,
+  release,
+  id,
+  start,
+  end,
+  { includeVariants = true } = {},
+) {
+  const root = "private/timings/";
+  const { archive, plan } = await planMetadata(bucket, release, id);
   check(plan && start >= 0 && start < end);
   async function loadRows(blocks) {
     const rows = [];
@@ -42,10 +53,13 @@ export async function loadMap(bucket, release, id, start, end) {
     return rows;
   }
   const variants = {};
-  for (const [address, other] of Object.entries(plan.variants ?? {})) {
+  for (const [address, other] of Object.entries(
+    includeVariants ? (plan.variants ?? {}) : {},
+  )) {
     variants[address] = await loadRows(other.blocks);
   }
   return {
+    sections: plan.sections ?? [],
     document: plan.document,
     address: plan.address,
     rows: await loadRows(plan.blocks),
@@ -108,9 +122,16 @@ async function put(bucket, value) {
   await bucket.put("v2/" + key, data);
   return key;
 }
-export async function merge(bucket, id, document, count, additions) {
+export async function merge(
+  bucket,
+  id,
+  document,
+  count,
+  additions,
+  expectedEtag,
+) {
   const current = await bucket.get("v2/current");
-  check(current);
+  check(current && (!expectedEtag || current.etag === expectedEtag));
   const index = await current.json();
   const previous = index.documents[id];
   const performance = await hash(encode(JSON.stringify(recipe)));
@@ -146,7 +167,15 @@ export async function merge(bucket, id, document, count, additions) {
   if (!written) throw Error("Concurrent publication");
   return next;
 }
-export async function publishBatch(bucket, release, id, groups, batch, key) {
+export async function publishBatch(
+  bucket,
+  release,
+  id,
+  groups,
+  batch,
+  key,
+  onPublished,
+) {
   const take = await (await bucket.get(key))?.json();
   const { start, end } = batch;
   const map = await loadMap(bucket, release, id, start, end);
@@ -187,7 +216,15 @@ export async function publishBatch(bucket, release, id, groups, batch, key) {
   check(signal && bytes === take.size);
   const audio = hex(await digest.digest);
   for (const [, entry] of additions) entry.audio = audio;
-  return merge(bucket, id, map.document, groups.length, additions);
+  const revision = await merge(
+    bucket,
+    id,
+    map.document,
+    groups.length,
+    additions,
+  );
+  await onPublished?.(map, additions);
+  return revision;
 }
 
 function alignedGroup(map, index, times, seconds) {
@@ -253,4 +290,36 @@ export async function publishSplit(bucket, release, id, groups, index, parts) {
   return merge(bucket, id, map.document, groups.length, [
     [index, { input, inputs, audio, asset, timing: pointer, seconds }],
   ]);
+}
+
+// Only reuse immutable audio. Recompute all address and word locations for
+// this edition, guarding against a concurrent withdrawal at the source.
+export async function attachMatches(
+  bucket,
+  id,
+  groups,
+  map,
+  start,
+  found,
+  etag,
+) {
+  const additions = [];
+  for (const [i, take] of found) {
+    const obj = await bucket.get("v2/" + take.asset);
+    check(obj);
+    const wire = new Uint8Array(await obj.arrayBuffer());
+    check((await hash(wire)) === take.asset);
+    const end = 4 + new DataView(wire.buffer).getUint32(0);
+    const times = JSON.parse(new TextDecoder().decode(wire.subarray(4, end)));
+    check(
+      times.length === groups[i].length &&
+        end < wire.length &&
+        (wire.length - end) % 2 === 0 &&
+        Math.abs(take.seconds - (wire.length - end) / 48000) < 0.001,
+    );
+    const aligned = alignedGroup(map, i - start, times, take.seconds);
+    additions.push([i, { ...take, timing: await put(bucket, aligned) }]);
+  }
+  if (additions.length)
+    await merge(bucket, id, map.document, groups.length, additions, etag);
 }

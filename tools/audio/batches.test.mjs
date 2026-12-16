@@ -34,3 +34,15 @@ test("oversized groups cut at natural boundaries without breaking Unicode or off
     assert.equal(text.slice(p.start, p.start + p.text.length), p.text);
   }
 });
+
+import { missingRun } from "./batches.mjs";
+test("new paid windows stop at available groups and section boundaries", () => {
+  const window = { start: 2, end: 10 };
+  const rows = Array.from({ length: 12 }, () => []);
+  rows[3] = [{}];
+  rows[8] = [{}];
+  assert.deepEqual(missingRun(window, 5, rows, [6], false), [4, 6]);
+  assert.deepEqual(missingRun(window, 6, rows, [6], false), [6, 8]);
+  assert.deepEqual(missingRun(window, 4, rows, [6], true), [4, 8]);
+  assert.deepEqual(missingRun(window, 5, [], [6], true), [2, 10]);
+});

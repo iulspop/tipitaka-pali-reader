@@ -58,7 +58,12 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   });
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
-  for (const sql of ["0001_audio", "0002_failure", "0003_catalog"]
+  for (const sql of [
+    "0001_audio",
+    "0002_failure",
+    "0003_catalog",
+    "0004_reusable",
+  ]
     .map((name) => readFileSync("migrations/" + name + ".sql", "utf8"))
     .join("\n")
     .split(";"))
@@ -257,6 +262,58 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     rev,
   );
   assert.deepEqual(calls, [groups.join("\n\n"), "Aa-nan-da\n\nFriend"]);
+
+  const edited = [groups[0], "Only this changed", groups[1]];
+  const editRaw = JSON.stringify(edited);
+  const editId = createHash("sha256").update(editRaw).digest("hex");
+  await bucket.put("catalog/" + editId, editRaw);
+  const revisedBlock = gzipSync(
+    JSON.stringify(
+      edited.map((_, i) => [[i, "Edited:" + i, "pi", 0, [[0, 7, 11]]]]),
+    ),
+  );
+  const blockId = await save(revisedBlock);
+  const revisedShard = await save({
+    archive: blockId,
+    plans: {
+      [editId]: {
+        document: "Edited:0",
+        blocks: [[0, revisedBlock.length, blockId]],
+      },
+    },
+  });
+  const revisedRelease = await save({ [editId.slice(0, 2)]: revisedShard });
+  await bucket.put(
+    "private/timings/current",
+    JSON.stringify({ id: revisedRelease }),
+  );
+  const url = "https://audio.test/v1/" + editId + "/";
+  const reused = await mf.dispatchFetch(url + "2?check=1", { method: "POST" });
+  assert.equal(reused.status, 200);
+  assert.deepEqual(Buffer.from(await reused.arrayBuffer()), data);
+  assert.equal(calls.length, 2);
+  assert.equal(
+    (await mf.dispatchFetch(url + "1", { method: "POST" })).status,
+    202,
+  );
+  await untilReady(url + "1");
+  let attached;
+  for (let tries = 0; tries < 100 && !attached; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const revision = (await (await bucket.get("v2/current")).json()).documents[
+      editId
+    ];
+    if (revision)
+      attached = (await (await bucket.get("v2/" + revision)).json())
+        .entries[2][0];
+  }
+  assert.equal(attached?.asset, entry.asset);
+  assert.notEqual(attached.timing, entry.timing);
+  const relocated = (await (await bucket.get("v2/" + attached.timing)).json())
+    .passages[0];
+  assert.equal(relocated.place, "Edited:2");
+  assert.equal(relocated.words[0][0], 7);
+  assert.deepEqual(calls.slice(2), ["Only this changed"]);
   await bucket.delete("private/timings/current");
   await db
     .prepare("INSERT INTO attempts(job, chars) VALUES ('other',25001)")
@@ -346,7 +403,12 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   });
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
-  for (const name of ["0001_audio", "0002_failure", "0003_catalog"])
+  for (const name of [
+    "0001_audio",
+    "0002_failure",
+    "0003_catalog",
+    "0004_reusable",
+  ])
     for (const sql of readFileSync("migrations/" + name + ".sql", "utf8").split(
       ";",
     ))
