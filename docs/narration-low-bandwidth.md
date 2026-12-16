@@ -29,7 +29,7 @@ Bhante flagged the initial c of Cetopadosahetu in the final spoken sentence at A
 
 ### Blind listening pack
 
-Open `build/narration/pronunciation/listen.html` in a browser. This self-contained local file is the only file a reviewer needs. The first set includes Cittaṃ and Cetopadosahetu. Use **Replay focus line** for the latter. The second set checks whether the preference carries over to the opening of SN 1.1. Score A–D independently in each set and press **Save scores** before closing the page. Compare the saved scores against the separate `answer-key.json` in the same folder only after listening. Each set uses a separate permutation, in A–D order. Keep that key with the corresponding copy of the HTML.
+Open `build/narration/pronunciation/listen.html` in a browser. This self-contained local file is the only file a reviewer needs. The first set includes Cittaṃ and Cetopadosahetu. Use **Replay focus line** for the latter. The second set checks whether the preference carries over to the opening of SN 1.1. Rate each version **Good** or **Bad**. Add an optional note about pronunciation, vowel length, consonants, rhythm or naturalness. Choose **Copy results** to paste into a message or **Save as text** to download a file. The page stores drafts locally when browser storage is available. There is no automatic submission. Compare the saved scores against the separate `answer-key.json` in the same folder only after listening. Each set uses a separate permutation, in A–D order. Keep that key with the corresponding copy of the HTML.
 
 George Creative used the same voice, model, settings, seed and unchanged English lines in every version. Roman Pāḷi was preserved. The existing TPR converter received lowercased Pāḷi words for Kannada, Sinhala and Devanagari, with punctuation retained outside conversion. The comparison covers the whole conversion process including any spelling artifacts. It cannot separate script effects from variation between performances on a single take. No winner has been declared.
 
@@ -42,6 +42,8 @@ dart --packages=.dart_tool/package_config.json tools/audio/script_inputs.dart
 node tools/audio/script-study.mjs
 node tools/audio/check-script-study.mjs
 ```
+
+The owner authorized a separate Cloudflare review link for Bhante on 16 December. Only the blind HTML and a generic 404 page are served by `tpr-listening-study`. Anyone with the unlisted URL can listen. Keep the random path and answer key outside version control. The operator copy of the URL is in `build/narration/review-site/url`. Check it with `STUDY_URL=$(cat build/narration/review-site/url) node tools/audio/check-script-study.mjs`. To retire the link remove the randomized subdirectory from the standalone assets and redeploy the 404 page and headers alone. This cannot retract previously saved copies.
 
 The builder uses the frozen local catalogs and private take metadata and PCM blocks. It reuses the local answer key when present. Do not include these files in a reader deployment. Both mobile Chromium and WebKit profiles played all eight focus clips offline, fit the viewport and exported a test score sheet. The Worker suite passed 121 tests, dashboard 14 unit and 14 browser tests. Browser checks verify mechanics only. Pronunciation requires listening review.
 

@@ -21,11 +21,11 @@ for (const [engine, options] of [
   try {
     const page = await browser.newPage({
       ...devices["iPhone 13"],
-      offline: true,
+      offline: !process.env.STUDY_URL,
     });
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto(pathToFileURL(file).href);
+    await page.goto(process.env.STUDY_URL || pathToFileURL(file).href);
     assert.equal(await page.locator("audio").count(), 8);
     assert(
       await page.evaluate(
@@ -55,17 +55,43 @@ for (const [engine, options] of [
         throw Error("Audio playback failed: " + a.error?.message);
       });
     }
-    await page.locator("select").first().selectOption("4");
+    assert.equal(await page.locator("select").count(), 0);
+    await page
+      .locator("main")
+      .getByText("Bad", { exact: true })
+      .first()
+      .click();
+    await page
+      .locator("main")
+      .getByText("Good", { exact: true })
+      .nth(1)
+      .click();
     await page.locator("textarea").first().fill("Check onset");
+    await page.reload();
+    assert.equal(await page.locator("#count").innerText(), "2 of 8 rated");
+    await page.evaluate(() =>
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (text) => {
+            window.copied = text;
+          },
+        },
+      }),
+    );
+    await page.getByText("Copy results").click();
     const pending = page.waitForEvent("download", { timeout: 6000 });
-    await page.getByText("Save scores").click();
+    await page.getByText("Save as text").click();
     const report = readFileSync(await (await pending).path(), "utf8");
-    assert(report.includes("Initial ch 4") && report.includes("Check onset"));
+    assert(
+      report.includes("Version A — Bad · Check onset") &&
+        report.includes("Version B — Good"),
+    );
+    assert.equal(report, await page.evaluate(() => window.copied));
     assert.equal(report.match(/Version [ABCD]/g).length, 8);
     assert.deepEqual(errors, []);
     console.log(
       engine.name(),
-      "8 clips, focus replay, scoring and export verified offline",
+      "8 clips, focus replay, scoring and export verified",
     );
   } finally {
     await browser.close();

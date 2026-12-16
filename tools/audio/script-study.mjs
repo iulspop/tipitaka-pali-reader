@@ -93,6 +93,10 @@ for (const set of ["ceto", "flood"]) {
   });
 }
 write(keyFile, JSON.stringify(key, null, 2), { mode: 0o600 });
+html = html.replace(
+  "STUDY_ID",
+  createHash("sha256").update(JSON.stringify(sets)).digest("hex").slice(0, 24),
+);
 html = html.replace("STUDY_CLIPS", () =>
   JSON.stringify(sets).replaceAll("<", "\\u003c"),
 );

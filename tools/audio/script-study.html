@@ -13,7 +13,7 @@
       font: 17px/1.55 system-ui;
       margin: auto;
       max-width: 760px;
-      padding: 24px 16px 80px;
+      padding: 24px 16px 0;
     }
     h1,
     h2,
@@ -36,7 +36,6 @@
       color: #debfa1;
     }
     button,
-    select,
     textarea {
       background: #322922;
       color: inherit;
@@ -46,8 +45,7 @@
       font: inherit;
     }
     button,
-    summary,
-    select {
+    summary {
       cursor: pointer;
     }
     button:hover,
@@ -68,11 +66,54 @@
       display: block;
       margin: 10px 0;
     }
+    .rating {
+      display: flex;
+      gap: 10px;
+      margin-top: 12px;
+    }
     label {
-      display: inline-flex;
-      flex-direction: column;
-      font-size: 14px;
-      margin: 8px 9px 0 0;
+      display: flex;
+      flex: 1;
+      justify-content: center;
+      align-items: center;
+      gap: 9px;
+      min-height: 46px;
+      cursor: pointer;
+      background: #28221c;
+      border: 1px solid #68523c;
+      border-radius: 9px;
+    }
+    input {
+      margin: 0;
+      accent-color: #ffd28e;
+      width: 17px;
+      height: 17px;
+    }
+    label:has(:checked),
+    #copy {
+      border-color: #ffd28e;
+      background: #503820;
+      color: #ffd28e;
+    }
+    textarea {
+      resize: vertical;
+    }
+    textarea[hidden] {
+      display: none;
+    }
+    footer {
+      position: sticky;
+      bottom: 0;
+      background: #181512;
+      border-top: 1px solid #68523c;
+      padding: 12px 0 max(12px, env(safe-area-inset-bottom));
+    }
+    #count {
+      display: block;
+      margin-bottom: 4px;
+    }
+    article {
+      scroll-margin-bottom: 120px;
     }
     blockquote {
       margin: 14px 0;
@@ -89,21 +130,39 @@
   <small>TPR &nbsp; / &nbsp; Private listening study</small>
   <h1>Which reading sounds most natural?</h1>
   <p>
-    Listen to each version before scoring it. The four labels are shuffled
-    independently for each passage. Use 1 for poor and 5 for excellent. Leave
-    uncertain scores blank.
+    Rate each reading <strong>Good</strong> or <strong>Bad</strong>. Add a note
+    if you like. The order changes between passages.
   </p>
   <p>
     Check the opening <strong>ch</strong> sound in <em>Cetopadosahetu</em>.
-    Listen for other changes in vowel length, consonants, pauses and the English
-    transitions. The focus button replays the Pāḷi line with a short margin.
+    Listen for vowel length, consonants, rhythm and natural transitions into
+    English. The focus button replays the Pāḷi line with a short margin.
   </p>
   <main></main>
-  <p>Save your notes before closing. Nothing is sent online.</p>
-  <button id="save">Save scores</button>
+  <p>
+    Copy your results and paste them into a message. Your ratings stay on this
+    device until you share them.
+  </p>
+  <textarea
+    id="results"
+    hidden
+    readonly
+    rows="10"
+    aria-label="Results to copy"
+  ></textarea>
+  <footer>
+    <small id="count" aria-live="polite"></small>
+    <button id="copy">Copy results</button>
+    <button id="save">Save as text</button>
+  </footer>
   <script>
     const data = STUDY_CLIPS;
     const main = document.querySelector("main");
+    const key = "tpr-study-STUDY_ID";
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(key)) || {};
+    } catch {}
     let active = null;
     function el(parent, tag, text) {
       const node = document.createElement(tag);
@@ -146,41 +205,75 @@
           };
         }
         const ratings = el(card, "div");
-        for (const name of [
-          i ? "Opening words" : "Initial ch",
-          "Vowels",
-          "Consonants",
-          "Rhythm",
-          "Naturalness",
-          "English",
-        ]) {
-          const s = el(el(ratings, "label", name), "select");
-          for (const value of ["—", "1", "2", "3", "4", "5"])
-            el(s, "option", value);
+        ratings.className = "rating";
+        const id = i + 1 + "ABCD"[j];
+        card.dataset.id = id;
+        ratings.setAttribute("role", "radiogroup");
+        ratings.setAttribute("aria-label", "Reading " + id);
+        for (const value of ["Good", "Bad"]) {
+          const label = el(ratings, "label");
+          const radio = el(label, "input");
+          radio.type = "radio";
+          radio.name = id;
+          radio.value = value;
+          radio.checked = saved[id]?.rating === value;
+          label.append(value);
         }
         const notes = el(card, "textarea");
-        notes.placeholder = "Words that sounded wrong, or a preferred version";
-        notes.setAttribute("aria-label", "Notes for version " + "ABCD"[j]);
+        notes.placeholder = "Optional note";
+        notes.rows = 1;
+        notes.value = saved[id]?.note ?? "";
+        notes.setAttribute("aria-label", "Optional note for " + id);
       });
     });
-    document.querySelector("#save").onclick = () => {
+    const output = document.querySelector("#results");
+    const copy = document.querySelector("#copy");
+    const count = document.querySelector("#count");
+    function update() {
       const lines = [];
-      for (const section of document.querySelectorAll("section")) {
+      let total = 0;
+      const entries = {};
+      for (const section of main.querySelectorAll("section")) {
         lines.push(section.querySelector("h2").textContent);
         for (const card of section.querySelectorAll("article")) {
-          lines.push(card.querySelector("h3").textContent);
-          for (const label of card.querySelectorAll("label"))
-            lines.push(
-              label.firstChild.textContent +
-                " " +
-                label.querySelector("select").value,
-            );
-          lines.push(card.querySelector("textarea").value, "");
+          const rating = card.querySelector("input:checked")?.value;
+          const note = card.querySelector("textarea").value;
+          if (rating) total++;
+          entries[card.dataset.id] = { rating, note };
+          lines.push(
+            card.querySelector("h3").textContent +
+              " — " +
+              (rating || "Unrated") +
+              (note.trim() ? " · " + note.trim() : ""),
+          );
         }
+        lines.push("");
       }
+      output.value = lines.join("\n");
+      output.hidden = true;
+      copy.textContent = "Copy results";
+      count.textContent = total + " of 8 rated";
+      try {
+        localStorage.setItem(key, JSON.stringify(entries));
+      } catch {}
+    }
+    main.addEventListener("input", update);
+    update();
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(output.value);
+        copy.textContent = "Copied";
+      } catch {
+        output.hidden = false;
+        output.focus();
+        output.select();
+        output.scrollIntoView({ block: "center" });
+      }
+    };
+    document.querySelector("#save").onclick = () => {
       const a = document.createElement("a");
       a.href = URL.createObjectURL(
-        new Blob([lines.join("\n")], { type: "text/plain" }),
+        new Blob([output.value], { type: "text/plain" }),
       );
       a.download = "TPR-scores.txt";
       a.click();
