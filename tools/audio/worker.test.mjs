@@ -682,6 +682,7 @@ test(
     const groups = [
       "Dhamma Dhamma Dhamma Dhamma\n\nTeaching Teaching",
       "Sati\n\nMindfulness",
+      "Sukha\n\nHappiness",
     ];
     const raw = JSON.stringify(groups);
     const id = createHash("sha256").update(raw).digest("hex");
@@ -758,7 +759,12 @@ test(
     const post = (path, body) =>
       mf.dispatchFetch("https://audio.test/" + path, { method: "POST", body });
     const path = "v1/" + id + "/0";
-    const { receipt, part } = await (await post(path)).json();
+    const { receipt, part, previewThrough } = await (await post(path)).json();
+    assert.equal(previewThrough, 1);
+    const next = await (await post("v1/" + id + "/1")).json();
+    assert.equal(next.receipt, receipt);
+    assert.equal(next.part, groups[0].length + 2 + "-" + groups[1].length);
+    assert.equal(next.previewThrough, undefined);
     assert.equal(part, "0-" + groups[0].length);
     const poll = "v2/wait?part=" + part;
     async function ready(path, token) {

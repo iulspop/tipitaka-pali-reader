@@ -53,6 +53,43 @@ void main() {
     ], 200);
   }
 
+  for (final status in [200, 204, 404, 429, 503]) {
+    test('adjacent preview reuses only its own run and recovers on $status',
+        () async {
+      final plan = AudioPlan([
+        for (var i = 1; i <= 3; i++) Passage(Place('DN', i), 'dhamma ' * 40)
+      ]);
+      final probes = <int>[];
+      final parts = <String?>[];
+      var admissions = 0;
+      final client = MockClient((r) async {
+        if (r.url.path == '/v2/wait') {
+          expect(r.body, 'shared');
+          parts.add(r.url.queryParameters['part']);
+          if (parts.length == 2 && status != 200) return Response('', status);
+          return recording(plan.groups[parts.length - 1].text);
+        }
+        final i = int.parse(r.url.pathSegments.last);
+        if (r.url.query == 'check=1') {
+          probes.add(i);
+          if (i > 0) return recording(plan.groups[i].text);
+          return Response('', 204);
+        }
+        admissions++;
+        return Response(
+            '{"state":"running","receipt":"shared","part":"0-280","previewThrough":1}',
+            202);
+      });
+      final audio = CloudAudio('https://audio.test', client);
+      for (final pos in [0, 2, 4]) {
+        await audio.playFrom(plan, pos, () => true, prefetch: false);
+      }
+      expect(parts, ['0-280', '282-280']);
+      expect(probes, status == 200 ? [0, 2] : [0, 1, 2]);
+      expect(admissions, 1);
+    });
+  }
+
   test('a running receipt can play its passage before publication', () async {
     final plan = twoGroups();
     var polls = 0, admissions = 0;

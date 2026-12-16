@@ -477,8 +477,12 @@ async function serve(request, env, ctx) {
     streamEnabled(env, id, chars) &&
     !locator[2] &&
     index + 1 < batch.end
-  )
+  ) {
     status.part = batch.offset + "-" + group.length;
+    // Adjacent groups in the same missing run share one receipt. The last
+    // group always waits for publication and has no preview selector.
+    if (index + 2 < batch.end) status.previewThrough = batch.end - 2;
+  }
   return Response.json(status, { status: pending ? 202 : 503 });
 }
 

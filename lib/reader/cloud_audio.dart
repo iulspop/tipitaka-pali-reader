@@ -96,6 +96,7 @@ Uint8List? _resumePreview(Uint8List packet, Uint8List? previous) {
 class _CloudClip {
   late final Future<GeorgeRecording> audio;
   GeorgeRecording? partial;
+  ({String receipt, int offset, int through})? nextPreview;
   Completer<void> _changed = Completer<void>();
   bool finished = false;
   bool bufferingAfterPrefix = false;
@@ -240,14 +241,28 @@ class CloudAudio {
       final check = uri.replace(queryParameters: {'check': '1'});
       final elapsed = stopwatch()..start();
       String? receipt, part;
+      var through = group;
+      var needsProbe = true;
+      // A completed preview can point to the next passage of this exact
+      // performance. Always consult local and published audio first.
+      final prior = _clips[(plan, group - 1)];
+      final next = prior?.nextPreview;
+      if (!_generationPaused && next != null && !prior!.fallback.isCompleted) {
+        receipt = next.receipt;
+        part = '${next.offset}-${plan.groups[group].text.length}';
+        through = next.through;
+        clip.missed = true;
+        clip.generating = true;
+        _update(clip);
+      }
       var received = 0;
       Uint8List? previous;
       var resume = true;
-      for (var i = 0;; i++) {
+      while (true) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
         }
-        if (i > 0 && _generationPaused) {
+        if ((!needsProbe || receipt != null) && _generationPaused) {
           throw const AudioGap('Generation is unavailable.');
         }
         final foreground = identical(clip, _active);
@@ -266,7 +281,7 @@ class CloudAudio {
         final ticket = receipt;
         final response = ticket == null
             ? await client
-                .post(i == 0 || overdue ? check : target)
+                .post(needsProbe || overdue ? check : target)
                 .timeout(const Duration(minutes: 2))
             : await client
                 .post(
@@ -282,12 +297,27 @@ class CloudAudio {
                     }),
                     body: ticket)
                 .timeout(const Duration(seconds: 12));
+        final held = response.statusCode == 503 || response.statusCode == 429;
         if (ticket != null &&
-            (response.statusCode == 204 || response.statusCode == 404)) {
+            (response.statusCode == 204 ||
+                response.statusCode == 404 ||
+                (needsProbe && held))) {
+          // Even when an inherited job is paused, the legacy cache may
+          // have this passage. Probe it without opening paid admission.
+          if (held && clip.current()) _generationPaused = true;
           // Completed, expired or rolled back to a server without receipts.
           // Resolve the passage again, including any remaining split pieces.
           receipt = null;
           part = null;
+          through = group;
+          // An inherited receipt can expire before the next passage.
+          // Keep its original cache-only probe and cancellation boundary.
+          if (needsProbe) {
+            clip.missed = false;
+            clip.generating = false;
+            clip.waiting = null;
+            _update(clip);
+          }
           received = 0;
           previous = null;
           resume = true;
@@ -305,7 +335,7 @@ class CloudAudio {
           }
           continue;
         }
-        if (response.statusCode == 503 || response.statusCode == 429) {
+        if (held) {
           // Keep V2 and legacy cache hits playable through provider holds.
           if (clip.current()) _generationPaused = true;
           throw const AudioGap('Generation is unavailable.');
@@ -314,7 +344,8 @@ class CloudAudio {
           if (clip.current()) _generationPaused = true;
           throw const AudioGap('The wait for George ended.');
         }
-        if (i == 0 && response.statusCode == 204) {
+        if (ticket == null && needsProbe && response.statusCode == 204) {
+          needsProbe = false;
           if (_generationPaused) {
             throw const AudioGap('Generation is unavailable.');
           }
@@ -329,7 +360,13 @@ class CloudAudio {
           final status =
               response.bodyBytes.isEmpty ? {} : jsonDecode(response.body);
           receipt = status['receipt'] as String?;
-          if (ticket == null) part = status['part'] as String?;
+          if (ticket == null) {
+            part = status['part'] as String?;
+            final end = status['previewThrough'];
+            if (end is int && end > group && end < plan.groups.length - 1) {
+              through = end;
+            }
+          }
           final queued =
               status['state'] == 'waiting' || status['state'] == 'offered';
           final seconds = status['seconds'];
@@ -380,6 +417,18 @@ class CloudAudio {
           continue;
         }
         final recording = decode(data);
+        if (ticket != null && part != null && group < through) {
+          final offset = int.tryParse(part.split('-').first);
+          if (offset != null &&
+              offset >= 0 &&
+              part == '$offset-${plan.groups[group].text.length}') {
+            clip.nextPreview = (
+              receipt: ticket,
+              offset: offset + plan.groups[group].text.length + 2,
+              through: through
+            );
+          }
+        }
         // Receipt audio is provisional until the full take validates.
         if (ticket == null) {
           unawaited(store?.rememberPlayback(plan.id, group, data));

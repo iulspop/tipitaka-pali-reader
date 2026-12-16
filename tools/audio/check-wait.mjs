@@ -15,7 +15,8 @@ const { entries } = JSON.parse(
 const longWait = process.argv.includes("--long");
 const published = process.argv.includes("--published");
 import { previewResponse } from "./pool.mjs";
-const delta = process.argv.includes("--delta");
+const adjacent = process.argv.includes("--adjacent");
+const delta = adjacent || process.argv.includes("--delta");
 const prefix = delta || process.argv.includes("--prefix");
 const early = prefix || process.argv.includes("--early");
 assert(!(early && published));
@@ -81,6 +82,21 @@ try {
     }
     if (url.pathname === "/v2/documents/" + plan) return answer(404);
     if (url.pathname === "/v2/wait" && req.postData() === receipt) {
+      if (adjacent && polls === 3) {
+        const audio = read(entries[1][0].asset);
+        const length = JSON.parse(
+          audio.subarray(4, 4 + audio.readUInt32BE()),
+        ).length;
+        assert.equal(url.searchParams.get("part"), "345-" + length);
+        assert.equal(url.searchParams.has("pcm"), false);
+        events.push("shared");
+        await page.waitForFunction(() => window.started.length >= 3, null, {
+          timeout: 12000,
+        });
+        scheduledBeforeNext = await page.evaluate(() => window.started.length);
+        events.push("audio1");
+        return answer(200, audio);
+      }
       events.push("poll");
       polls++;
       if (prefix && polls === 2) {
@@ -168,10 +184,12 @@ try {
             state: "waiting",
             seconds: 4,
             receipt,
+            previewThrough: adjacent ? 1 : undefined,
             part: early ? "0-343" : undefined,
           }),
         );
       }
+      if (i === 1 && adjacent) events.push("unexpected-reprobe");
       if (i === 1 && !promoted) {
         if (url.searchParams.has("check")) return answer(204);
         if (url.searchParams.get("intent") !== "prefetch") return route.abort();
@@ -231,8 +249,15 @@ try {
     await page.waitForTimeout(100);
   }
   console.log(events, { promotionDelay });
-  assert.equal(events.filter((e) => e === "enqueue-next").length, 1);
-  assert.equal(events.filter((e) => e === "stall").length, 1);
+  if (adjacent) {
+    assert(events.includes("shared"));
+    assert(!events.includes("unexpected-reprobe"));
+  }
+  assert.equal(
+    events.filter((e) => e === "enqueue-next").length,
+    adjacent ? 0 : 1,
+  );
+  assert.equal(events.filter((e) => e === "stall").length, adjacent ? 0 : 1);
   assert.ok(events.includes("audio1"));
   if (early) {
     if (prefix) assert.ok(events.includes("full"));
@@ -249,10 +274,10 @@ try {
   await page.waitForFunction(
     (count) => window.started.length > count,
     scheduledBeforeNext,
-    { timeout: 5000 },
+    { timeout: adjacent ? 10000 : 5000 },
   );
   assert.ok(
-    promotionDelay < 7000,
+    adjacent || promotionDelay < 7000,
     "stall should interrupt the eight-second sleep",
   );
 } finally {
