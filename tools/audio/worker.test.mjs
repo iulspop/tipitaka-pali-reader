@@ -720,10 +720,12 @@ test("compatibility playback shares immutable GET cache but rechecks the selecti
   assert.equal(await (await post()).text(), "original");
 });
 
-for (const timeout of [true, false])
+for (const timeout of [524, 413, 0])
   test(
     timeout
-      ? "an unresolved provider timeout cannot be repurchased by an overlapping edition"
+      ? "an unresolved " +
+          timeout +
+          " cannot be repurchased by an overlapping edition"
       : "two listeners receive an early group on one running receipt before final PCM",
     { timeout: 20000 },
     async (t) => {
@@ -764,7 +766,10 @@ for (const timeout of [true, false])
           if (timeout) {
             submitted.push(text);
             await release.promise;
-            return new Response("timeout", { status: 524 });
+            return new Response("failure", {
+              status: timeout,
+              headers: timeout === 413 ? { "character-cost": "22" } : {},
+            });
           }
           assert.equal(text, groups.join("\n\n"));
           const split = groups[0].length + 3;
@@ -902,6 +907,11 @@ for (const timeout of [true, false])
         }
         await settle(receipt);
         await settle(waiting.receipt);
+        const audio = await mf.getR2Bucket("AUDIO");
+        assert.equal(
+          (await audio.list({ prefix: "splits/" })).objects.length,
+          0,
+        );
         const held = await post(targetPath + 1);
         assert.equal(held.status, 503);
         assert.deepEqual(await held.json(), { state: "uncertain" });

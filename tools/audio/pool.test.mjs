@@ -1639,3 +1639,50 @@ test("split boundaries survive restart and only retire intersecting waiters", (t
     ["second"],
   );
 });
+
+test("a cost on a rejected request prevents automatic retries and preserves its reservation", (t) => {
+  for (const code of [413, 429, 401]) {
+    const { pool: p, restart } = fixture(t);
+    p.configure({ capacity: 2, enabled: true, budget: 100 }, 0);
+    p.enter({ ...demand("paid"), passages: ["shared"] }, 0);
+    const [ticket] = p.offer(1);
+    assert(p.claim(ticket, 2));
+    const failure =
+      code === 401
+        ? "provider_401_quota_exceeded"
+        : "provider_" + code + "_unknown";
+    assert(p.finish({ ...ticket, failure, actual: 22 }, 3));
+    const q = restart();
+    assert.equal(q.status(4).attempts[0].state, "uncertain");
+    assert.equal(q.limits(4).remaining, 50);
+    if (code === 401) assert.equal(q.config.hold, "credits");
+    assert.deepEqual(q.offer(3000), []);
+    q.expire(400000);
+    assert.equal(
+      q.enter({ ...demand("other"), passages: ["shared"] }, 400001).state,
+      "uncertain",
+    );
+    assert.equal(q.status(400002).usage.reported, 22);
+  }
+});
+
+test("old billing reviews remain accessible after 100 newer attempts", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("pending"), 0);
+  const [ticket] = p.offer(1);
+  p.claim(ticket, 2);
+  p.finish({ ...ticket, failure: "provider_524_unknown" }, 3);
+  p.q(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<125)
+    INSERT INTO ledger(token,job,started,state,chars) SELECT 'new'||n,'take'||n,n+10,'done',50 FROM seq`);
+  const q = restart();
+  const status = q.status(1000);
+  assert.equal(status.attempts.length, 100);
+  assert.equal(status.billing.open, 1);
+  assert.deepEqual(
+    status.billing.oldest.map((a) => a.token),
+    [ticket.token],
+  );
+  assert(q.reconcile({ token: ticket.token, decision: "confirmed_billed" }).ok);
+  assert.deepEqual(q.status(1001).billing, { open: 0, oldest: [] });
+  assert.equal(q.enter(demand("pending"), 1002).state, "uncertain");
+});

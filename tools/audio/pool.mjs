@@ -876,7 +876,9 @@ export class CapacityPool {
     }
     if (Number.isInteger(maximum) && maximum > 0)
       this.q("UPDATE settings SET observed=?", maximum);
-    const rejected = /^provider_4(?!08)\d\d_/.test(failure);
+    // A positive cost contradicts an ordinary unbilled rejection. Preserve
+    // the reservation and require reconciliation even on a retryable 429.
+    const rejected = !(actual > 0) && /^provider_4(?!08)\d\d_/.test(failure);
     const rate = failure?.startsWith("provider_429_");
     const exhausted = failure?.includes("quota_exceeded");
     const delay = Math.max(2000 * 2 ** (row.tries - 1), retryAfter * 1000);
@@ -923,6 +925,7 @@ export class CapacityPool {
     const canceledRetry =
       rate && row.reason === "admin_paused" && row.tries < 3;
     const state =
+      rejected &&
       rate &&
       !canceledRetry &&
       !job.startsWith(trialRoot) &&
@@ -1107,6 +1110,15 @@ export class CapacityPool {
       counts: this.q(
         "SELECT state,count(*) n,min(created) oldest FROM jobs GROUP BY state",
       ),
+      // Confirmed billed jobs remain protected, but no longer need review.
+      // Keep this queue independent of the recent capacity sample.
+      billing: {
+        open: this.q("SELECT count(*) n FROM ledger WHERE state='uncertain'")[0]
+          .n,
+        oldest: this.q(
+          "SELECT * FROM ledger WHERE state='uncertain' ORDER BY started LIMIT 50",
+        ),
+      },
       attempts: this.q("SELECT * FROM ledger ORDER BY started DESC LIMIT 100"),
     };
   }

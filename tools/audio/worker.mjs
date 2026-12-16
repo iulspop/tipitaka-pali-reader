@@ -362,6 +362,7 @@ async function consume(env, ticket) {
       error instanceof NarrationError ? error.message : "transport_or_storage";
     if (
       report.failure.startsWith("provider_413_") &&
+      !(report.actual > 0) &&
       !ticket.job.startsWith(trialRoot) &&
       attempt
     ) {
