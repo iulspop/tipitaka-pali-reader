@@ -144,6 +144,21 @@ class GeorgeRecording {
   int sample(int index) =>
       ((_times[index] - pcm.leadingSeconds) * SpeechPcm.hz).round();
 
+  // Offsets are relative to this sentence's quiet cut. Retain the batch's
+  // original text positions so highlights and mid-sentence seeks still match.
+  GeorgeRecording.sentencePacket(
+      this.batch, int id, Uint8List bytes, List<int> offsets)
+      : pcm = SpeechPcm.range(bytes) {
+    final (base, words) = batch._lines[id]!;
+    if (offsets.length != words.length) throw const FormatException();
+    bounds[id] = (0, bytes.length ~/ 2);
+    _times.addAll(List.filled(base + words.last.$1 + 1, 0.0));
+    for (var i = 0; i < words.length; i++) {
+      if (i > 0 && offsets[i] < offsets[i - 1]) throw const FormatException();
+      _times[base + words[i].$1] = offsets[i] / SpeechPcm.hz;
+    }
+  }
+
   factory GeorgeRecording.cloud(
           GeorgeBatch batch, Uint8List bytes, List times) =>
       GeorgeRecording._(batch, {

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier, listEquals;
 import 'package:http/http.dart' as http;
 
 import 'corpus.dart';
+import 'compact_audio.dart';
 import 'narration_boundaries.dart';
 import 'narration_store.dart';
 import 'eleven.dart';
@@ -190,7 +191,69 @@ class CloudAudio {
   bool _generationPaused = false;
   bool get cacheOnly => _generationPaused || (store?.offline() ?? false);
 
+  final _sentences = <(AudioPlan, int), Future<GeorgeRecording?>>{};
+  int _lookahead = 0;
+  double _transfer = 0.0, _downloadRatio = 0.0;
+  bool _starting = true;
+
+  Future<GeorgeRecording?> _compact(
+      AudioPlan plan, int pos, bool Function() current) {
+    final key = (plan, pos);
+    if (_sentences.length >= 8 && !_sentences.containsKey(key)) {
+      _sentences.remove(_sentences.keys.first);
+    }
+    return _sentences.putIfAbsent(key, () async {
+      try {
+        final group = plan.index[pos]!;
+        final batch = plan.groups[group];
+        final ordinal = batch.positions.toList().indexOf(pos);
+        final entry = await store!.sentence(plan.id, group, ordinal);
+        if (entry == null || !current()) return null;
+        final timer = Stopwatch()..start();
+        final data = await store!.packet(entry.$1);
+        if (!current()) return null;
+        final recording = await decodeSentence(batch, pos, data, entry.$2);
+        final elapsed = timer.elapsedMilliseconds / 1000;
+        _transfer = .7 * _transfer + .3 * elapsed;
+        _downloadRatio = elapsed * 24000 / entry.$2;
+        return recording;
+      } catch (_) {
+        // Unknown format, unsupported codec or missing packet. The normal
+        // master and offline recovery paths remain available.
+        return null;
+      }
+    });
+  }
+
+  Future<void> _ahead(
+      AudioPlan plan,
+      int pos,
+      bool Function() current,
+      bool Function(int)? audible,
+      bool Function(int)? within,
+      double rate,
+      int token) async {
+    var seconds = 0.0, queued = 0;
+    for (final next in plan.index.keys) {
+      if (next <= pos || !(audible?.call(next) ?? true)) continue;
+      if (!current() || token != _lookahead || !(within?.call(next) ?? true)) {
+        return;
+      }
+      final item = await _compact(plan, next, current);
+      if (item == null) return;
+      seconds += item.pcm.bytes.length / 48000 / rate;
+      queued++;
+      if (queued >= 3 ||
+          queued >= 2 && seconds >= (_transfer * 3 + 2).clamp(4, 20)) {
+        return;
+      }
+    }
+  }
+
   void beginPlayback() {
+    _starting = true;
+    _lookahead++;
+    _sentences.clear();
     _generationPaused = false;
     final library = store;
     if (library == null) return;
@@ -637,6 +700,14 @@ class CloudAudio {
   // never trigger another synthesis request or change the loading indicator.
   Future<SpeechPcm?> bufferedSentence(AudioPlan plan, int position,
       {bool imminent = false, bool Function(int)? audible}) async {
+    final pending = _sentences[(plan, position)];
+    if (pending != null) {
+      final sentence = await pending;
+      if (sentence != null &&
+          identical(_sentences[(plan, position)], pending)) {
+        return sentence.sentence(position);
+      }
+    }
     final key = (plan, plan.index[position]);
     final clip = _clips[key];
     if (clip == null) return null;
@@ -665,6 +736,46 @@ class CloudAudio {
       bool prefetch = true}) async {
     final loading = Stopwatch()..start();
     final i = plan.index[position]!;
+    if (store?.compact == true && !_clips.containsKey((plan, i))) {
+      final token = ++_lookahead;
+      final compact = await _compact(plan, position, current);
+      if (!current()) throw const ElevenError('Playback changed.');
+      if (compact != null) {
+        if (prefetch) {
+          // Estimate whether either of the next two responses will arrive
+          // late. Start those requests immediately and wait only for the
+          // projected deficit. Never wait for a missing or muted line.
+          var delay = Duration.zero;
+          if (_starting && _downloadRatio > 0.05) {
+            final seconds = <double>[];
+            for (final next in plan.index.keys) {
+              if (next <= position || !(audible?.call(next) ?? true)) continue;
+              if (!(withinPlayback?.call(next) ?? true)) break;
+              final group = plan.index[next]!;
+              final entry = await store!.sentence(plan.id, group,
+                  plan.groups[group].positions.toList().indexOf(next));
+              if (entry == null) break;
+              seconds.add(entry.$2 / 24000);
+              if (seconds.length == 2) break;
+            }
+            delay = openingDelay(compact.pcm.bytes.length / 48000, seconds,
+                _downloadRatio, rate);
+          }
+          if (!current()) throw const ElevenError('Playback changed.');
+          final ahead = _ahead(
+              plan, position, current, audible, withinPlayback, rate, token);
+          if (delay > Duration.zero) {
+            await ahead.timeout(delay, onTimeout: () {});
+          } else {
+            unawaited(ahead);
+          }
+          _starting = false;
+          if (!current()) throw const ElevenError('Playback changed.');
+          totals?.ready(cached: true, waitMs: loading.elapsedMilliseconds);
+        }
+        return compact;
+      }
+    }
     // A prefetch may already be generating when playback catches up.
     final clip = _active = _get(plan, i, current);
     clip.promote();

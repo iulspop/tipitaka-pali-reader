@@ -13,6 +13,7 @@ typedef _Asset = ({Uint8List bytes, bool saved});
 class NarrationStore {
   final String endpoint;
   final http.Client client;
+  final bool compact;
   final bool Function() _offline;
   DateTime? _retryAt;
   final Future<PackCache> Function() open;
@@ -21,7 +22,9 @@ class NarrationStore {
       <String, ({DateTime checked, bool offline, Future<List?> rows})>{};
   final _pending = <String, Future<_Asset>>{};
   NarrationStore(this.endpoint, this.client, this._offline,
-      {this.open = PackCache.open, this.now = DateTime.now});
+      {this.compact = false,
+      this.open = PackCache.open,
+      this.now = DateTime.now});
 
   bool offline() => _offline() || (_retryAt?.isAfter(now()) ?? false);
 
@@ -93,7 +96,8 @@ class NarrationStore {
     if (!offline()) {
       try {
         final r = await client
-            .get(Uri.parse('$endpoint/v2/documents/$plan'))
+            .get(Uri.parse(
+                '$endpoint/v2/documents/$plan${compact ? '?audio=opus' : ''}'))
             .timeout(const Duration(seconds: 3));
         if (r.statusCode == 404) return null;
         if (r.statusCode == 200) {
@@ -227,6 +231,21 @@ class NarrationStore {
       await downloadedGroup(plan, index) ??
       await _indexedGroup(plan, index, 'plan-$plan') ??
       await _fallback(plan, index);
+
+  Future<(String, int)?> sentence(String plan, int group, int ordinal) async {
+    if (!compact) return null;
+    final rows = await _entries(plan, index: group);
+    if (rows == null || group >= rows.length) return null;
+    if (rows[group] case [{'opus': List packets}, ...]) {
+      if (ordinal < 0 || ordinal >= packets.length) return null;
+      if (packets[ordinal] case [String digest, int count]) {
+        if (_digest.hasMatch(digest) && count >= 480) return (digest, count);
+      }
+    }
+    return null;
+  }
+
+  Future<Uint8List> packet(String digest) async => (await _asset(digest)).bytes;
 
   Future<Uint8List?> group(String plan, int index) async {
     final rows = await _entries(plan, index: index);
