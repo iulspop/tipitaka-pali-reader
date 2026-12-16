@@ -1058,3 +1058,13 @@ Run `cd tools/audio && npm test`. All 112 tests passed. The mock provider saw th
 Audio commit `19d7151` reached 100% of Cloudflare traffic on `97d3e056-88dd-43a7-b010-7ada7a4b252c`. To revert restore `be3ad316-fe77-4495-a02e-50c738a73186` and leave the extra table in place. Pause new generation if overlapping partial jobs are active during rollback.
 
 After deployment mobile WebKit emulation scheduled cached SN 22.59 in 305 ms Pāḷi, 325 ms English and 343 ms interleaved with zero measured scheduling gaps or writes. Authenticated dashboard checks showed no publication backlog and unchanged usage of 23 attempts and 22,420 reported credits.
+
+## Mobile selection during playback
+
+Run `node tools/audio/check-selection.mjs` and then `node tools/audio/check-selection.mjs --offline-seek` from the repository root with the release snapshot and admin Playwright dependencies. Supply `WEBKIT_PATH` for a custom WebKit executable. The check loads live SN 22.59 in a fresh mobile WebKit context, blocks writes and mutes output. It simulates the hold with pointer events and uses a trusted touchscreen tap on the HTML button. The offline variant disconnects after the first selection loads, before the second hold.
+
+Both runs on reader `2d803461-c56d-4b5a-a18a-3fe4931ae067` closed the menu twice. Selecting “Blessed” started at 12.87 s in the approved recording. Selecting “kho” during playback interrupted that buffer and cancelled its queued successor. The new playback began at 18.15 s. The test finds a unique sequence of 256 samples from each scheduled buffer in the original PCM and checks the two word offsets against published timing data, allowing the intended 50 ms lead-in. Each following sentence joined at the next sample without a scheduling gap. No writes occurred.
+
+The test targets the initial 369 × 654 layout and the pinned recording. Review the coordinates if the layout changes. This covers browser event dispatch and scheduling. A physical iPhone is still needed to verify the actual long-press gesture, audible output, interruptions and lock-screen behavior.
+
+In a paired run the first click scheduled audio after 324 ms and 328 ms respectively. The second click scheduled the replacement after 3 ms online and 15 ms offline. These are individual measurements with the group already loaded for the second click.
