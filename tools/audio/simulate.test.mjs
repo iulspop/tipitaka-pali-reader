@@ -44,3 +44,21 @@ test("pilot throughput charges only unique cold work and retains the five-slot c
       cold.estimatedCredits / cold.chars < 0.441,
   );
 });
+
+import { starts } from "./simulate-starts.mjs";
+test("early starts never release provider slots or charge a joined listener", () => {
+  const p = { listeners: 1000, burst: 1000, slots: 1 };
+  const hot = starts({ ...p, reuse: 1 });
+  assert.equal(hot.credits, 0);
+  assert.equal(hot.fast, 1000);
+  const cold = starts(p);
+  assert.equal(cold.fast, 1);
+  assert.equal(cold.calls, 10);
+  assert.equal(cold.fallback, 990);
+  const shared = starts({ ...p, popular: true, slots: 5 });
+  assert.equal(shared.calls, 10);
+  assert.equal(shared.joined, 990);
+  assert.equal(shared.fast, 500);
+  assert.equal(shared.fallback, 0);
+  assert.throws(() => starts({ ...p, slots: 6 }));
+});

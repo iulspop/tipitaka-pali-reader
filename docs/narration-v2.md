@@ -7,7 +7,7 @@ Flutter stays the sole reader. George Creative records the bilingual performance
 | Stage | Acceptance gate | Evidence so far |
 |---|---|---|
 | Quality | Compare SN 1.1, SN 22.59 and Daily Chanting. Require listening review before replacing a preferred take. | Cached samples and batch plans below |
-| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 original masters migrated. The live index reached 25 editions in the DHP 221–234 pilot |
+| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 original masters migrated. The live index reached 26 editions in the DHP 179–196 pilot |
 | Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
 | Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Local resume tested in all three modes |
 | Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Priority adapts to buffer pressure, age and measured speed |
@@ -601,3 +601,27 @@ In muted mobile WebKit [DHP 179–196](https://tipitaka-pali-reader.polyanova.wo
 This trace still showed two extra POST requests for each subsequent group during generation. For example group 1 spent 1.648 seconds rechecking the cache and requesting admission. The Worker now supplies the last previewable group index in the current missing run. After a complete early group the reader can reuse its receipt for the immediately following group, only on the same plan and after checking local and published audio. The last group still uses the normal path. Expired receipts return to the cache probe. Provider holds leave legacy cache playback available. Older clients and servers can continue without the optional field.
 
 All 195 Flutter reader and 71 Worker tests passed. Dart analysis passed. Run `node tools/audio/check-wait.mjs --local --adjacent` to verify the handoff in a built reader with intercepted requests. The mock checks that the second group schedules using the first receipt with no second probe or admission. Allow enough time for the 6.04-second line before the next Web Audio scheduling callback. This test uses zero paid requests.
+
+
+### Deployment and measured startup capacity
+
+After commit `368156a` Cloudflare reported 100% for audio `f430368f-cf82-4395-95bb-0777101f0602` and reader `16040ded-a837-437a-b3e3-90c6a9862562`. The first browser check still took the old path. For verification set EXPECT_READER_SHA256 to the local main.dart.js digest when running `node tools/audio/check-wait.mjs --adjacent`. The deployed WebKit test then confirmed digest `f7c356192de6b1c41778aca116fa53fcb7717882519c954c20f6811724c45b10` and handed off using one receipt with intercepted requests. A separate live cached DHP 179–196 playback with writes blocked scheduled at 525 ms. The ledger retained one attempt. Verification across 26 editions found 20 complete, 401 recorded groups, 436 renditions, 19,571 timed words and 867 digest-checked objects, with no missing legacy assets. No physical iOS device was connected. To reverse the adjacent handoff, drain and restore audio `d85b5524-a825-4c3e-8ab5-fef153119523` and reader `24d7dd62-16dd-4bc9-87bb-65cda218e550`.
+
+Run `node tools/audio/simulate-starts.mjs` to estimate the effect of early playback on one chapter request per daily listener. The earlier 20-minute model covers sustained listening and stalls. This separate deterministic model cycles through the last three cold DHP timings and costs. It gives each generation lane the full claim duration even though playback can begin earlier. Distinct arrivals are uniform over 24 hours. The shared scenario begins with 10% of listeners simultaneously requesting ten cold chapters and the remainder arriving uniformly for the same titles. No real requests or listener data are involved.
+
+| Daily | Slots | Demand | Starts within 10 s | Unclaimed at 10 min | Start p95 s | Paid jobs | Credits |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 1000 | 1 | Distinct, 0% warm | 240 | 0 | 368.37 | 1000 | 1,592,749 |
+| 1000 | 1 | Distinct, 20% warm | 521 | 0 | 217.27 | 800 | 1,274,515 |
+| 1000 | 1 | Shared | 902 | 0 | 318.37 | 10 | 15,679 |
+| 1000 | 5 | Distinct, 0% warm | 999 | 0 | 9.27 | 1000 | 1,592,749 |
+| 1000 | 5 | Distinct, 20% warm | 1000 | 0 | 9.27 | 800 | 1,274,515 |
+| 1000 | 5 | Shared | 950 | 0 | 9.27 | 10 | 15,679 |
+| 10000 | 1 | Distinct, 0% warm | 1 | 8673 | 608.32 | 1327 | 2,127,599 |
+| 10000 | 1 | Distinct, 20% warm | 2001 | 6668 | 607.13 | 1332 | 2,127,721 |
+| 10000 | 1 | Shared | 9059 | 0 | 318.37 | 10 | 15,679 |
+| 10000 | 5 | Distinct, 0% warm | 5 | 3332 | 607.69 | 6668 | 10,639,525 |
+| 10000 | 5 | Distinct, 20% warm | 2008 | 1329 | 605.64 | 6671 | 10,638,124 |
+| 10000 | 5 | Shared | 9495 | 0 | 48.89 | 10 | 15,679 |
+
+Start p95 excludes requests abandoned before claim. The simulation assumes equal priority and a ten-minute patience limit, sufficient credit, immediate publication on completion, and no competing workloads, retries or network variation beyond the three samples. The shared case assumes a late join can start from the current preview. Treat these as sensitivity estimates. Five slots at 10,000 distinct daily starts and 20% reuse still leave 1,329 requests unclaimed at ten minutes. At the observed mean service time of 65.119 seconds, five continuously busy slots can handle about 6,634 such jobs per day. Over 33.6% of 10,000 starts would need to avoid new work even before allowing for peaks. Measure actual unique claims and abandonment alongside minute reuse before increasing admission. No concurrency or budget setting changed. All 72 audio tests passed.

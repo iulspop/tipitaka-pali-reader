@@ -40,6 +40,9 @@ try {
     serviceWorkers: "block",
   });
   const events = [];
+  const script = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/main.dart.js",
+  );
   const headers = {
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-store",
@@ -227,6 +230,13 @@ try {
   await page.goto(
     "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
   );
+  const response = await script;
+  const build = createHash("sha256")
+    .update(await response.body())
+    .digest("hex");
+  console.log({ build });
+  if (process.env.EXPECT_READER_SHA256)
+    assert.equal(build, process.env.EXPECT_READER_SHA256);
   await page.waitForTimeout(5000);
   await page.touchscreen.tap(280, 575);
   try {
