@@ -190,7 +190,7 @@ class CloudAudio {
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
       final check = uri.replace(queryParameters: {'check': '1'});
       final elapsed = stopwatch()..start();
-      String? receipt;
+      String? receipt, part;
       for (var i = 0;; i++) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
@@ -217,7 +217,11 @@ class CloudAudio {
                 .post(i == 0 || overdue ? check : target)
                 .timeout(const Duration(minutes: 2))
             : await client
-                .post(Uri.parse('$endpoint/v2/wait?intent=$intent'),
+                .post(
+                    Uri.parse('$endpoint/v2/wait').replace(queryParameters: {
+                      'intent': intent,
+                      if (part != null) 'part': part,
+                    }),
                     body: ticket)
                 .timeout(const Duration(seconds: 12));
         if (ticket != null &&
@@ -225,6 +229,7 @@ class CloudAudio {
           // Completed, expired or rolled back to a server without receipts.
           // Resolve the passage again, including any remaining split pieces.
           receipt = null;
+          part = null;
           if (response.statusCode == 204 && store != null) {
             if (!clip.current() || clip.fallback.isCompleted) {
               throw const ElevenError('Playback stopped.');
@@ -263,6 +268,7 @@ class CloudAudio {
           final status =
               response.bodyBytes.isEmpty ? {} : jsonDecode(response.body);
           receipt = status['receipt'] as String?;
+          if (ticket == null) part = status['part'] as String?;
           final queued =
               status['state'] == 'waiting' || status['state'] == 'offered';
           final seconds = status['seconds'];
@@ -285,7 +291,10 @@ class CloudAudio {
         if (response.statusCode != 200) break;
         final data = response.bodyBytes;
         final recording = decode(data);
-        unawaited(store?.rememberPlayback(plan.id, group, data));
+        // Receipt audio is provisional until the full take validates.
+        if (ticket == null) {
+          unawaited(store?.rememberPlayback(plan.id, group, data));
+        }
         return recording;
       }
     } on ElevenError {

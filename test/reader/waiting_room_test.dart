@@ -53,6 +53,29 @@ void main() {
     ], 200);
   }
 
+  test('a running receipt can play its passage before publication', () async {
+    final plan = twoGroups();
+    var polls = 0, admissions = 0;
+    final client = MockClient((r) async {
+      if (r.url.path == '/v2/wait') {
+        expect(r.body, 'shared');
+        expect(r.url.queryParameters['part'], '0-280');
+        if (++polls == 2) return recording(plan.groups.first.text);
+        return Response('{"state":"running","receipt":"shared"}', 202);
+      }
+      if (r.url.query == 'check=1') return Response('', 204);
+      admissions++;
+      return Response(
+          '{"state":"running","receipt":"shared","part":"0-280"}', 202);
+    });
+    final audio = CloudAudio('https://audio.test', client);
+    final result = await audio.playFrom(plan, 0, () => true, prefetch: false);
+    expect(result.batch.text, plan.groups.first.text);
+    expect(audio.generating.value, isFalse);
+    expect(admissions, 1);
+    expect(polls, 2);
+  });
+
   for (final warm in [true, false]) {
     test('first listen preserves prefetch cache status, warm=$warm', () async {
       final plan = twoGroups();

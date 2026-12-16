@@ -674,3 +674,105 @@ test("compatibility playback shares immutable GET cache but rechecks the selecti
   await select(original);
   assert.equal(await (await post()).text(), "original");
 });
+
+test(
+  "two listeners receive an early group on one running receipt before final PCM",
+  { timeout: 20000 },
+  async (t) => {
+    const groups = ["Dhamma\n\nTeaching", "Sati\n\nMindfulness"];
+    const raw = JSON.stringify(groups);
+    const id = createHash("sha256").update(raw).digest("hex");
+    const release = Promise.withResolvers();
+    let calls = 0;
+    const mf = new Miniflare({
+      modules: true,
+      scriptPath: "worker.mjs",
+      compatibilityDate: "2026-07-30",
+      bindings: { ELEVENLABS_API_KEY: "fake", STREAM_EDITION: id },
+      durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
+      d1Databases: ["DB"],
+      r2Buckets: ["AUDIO"],
+      queueProducers: { JOBS: "jobs" },
+      queueConsumers: {
+        jobs: { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 0 },
+      },
+      outboundService: async (req) => {
+        calls++;
+        assert.match(req.url, /dialogue\/stream\/with-timestamps/);
+        const text = (await req.json()).inputs[0].text;
+        assert.equal(text, groups.join("\n\n"));
+        const split = groups[0].length + 3;
+        function frame(start, end) {
+          const characters = [...text.slice(start, end)];
+          return Buffer.from(
+            JSON.stringify({
+              audio_base64: Buffer.alloc(characters.length * 4800, 3).toString(
+                "base64",
+              ),
+              alignment: {
+                characters,
+                character_start_times_seconds: characters.map(
+                  (_, i) => (start + i) / 10,
+                ),
+              },
+            }) + "\n",
+          );
+        }
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue(frame(0, split));
+              await release.promise;
+              controller.enqueue(frame(split, text.length));
+              controller.close();
+            },
+          }),
+        );
+      },
+    });
+    t.after(async () => {
+      release.resolve();
+      await mf.dispose();
+    });
+    const db = await mf.getD1Database("DB");
+    for (const name of [
+      "0001_audio",
+      "0002_failure",
+      "0003_catalog",
+      "0004_reusable",
+    ])
+      for (const sql of readFileSync(
+        "migrations/" + name + ".sql",
+        "utf8",
+      ).split(";"))
+        if (sql.trim()) await db.prepare(sql).run();
+    const bucket = await mf.getR2Bucket("AUDIO");
+    await bucket.put("catalog/" + id, raw);
+    const post = (path, body) =>
+      mf.dispatchFetch("https://audio.test/" + path, { method: "POST", body });
+    const path = "v1/" + id + "/0";
+    const { receipt, part } = await (await post(path)).json();
+    assert.equal(part, "0-" + groups[0].length);
+    const poll = "v2/wait?part=" + part;
+    async function ready(path, token) {
+      for (let i = 0; i < 100; i++) {
+        const r = await post(path, token);
+        if (r.status === 200) return Buffer.from(await r.arrayBuffer());
+        assert([202, 204].includes(r.status), String(r.status));
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      }
+      assert.fail("no response for " + path);
+    }
+    const early = await ready(poll, receipt);
+    assert.equal((await post(path + "?check=1")).status, 204);
+    assert.equal((await post(poll, crypto.randomUUID())).status, 204);
+    assert.equal((await post("v2/wait?part=0-1", receipt)).status, 202);
+    assert.equal((await post("v2/wait", receipt)).status, 202);
+    const second = await (await post(path)).json();
+    assert.equal(second.receipt, receipt);
+    assert.deepEqual(await ready(poll, second.receipt), early);
+    release.resolve();
+    assert.deepEqual(await ready(path + "?check=1"), early);
+    assert.equal(calls, 1);
+  },
+);

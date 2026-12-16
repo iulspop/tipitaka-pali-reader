@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generate, storeTake } from "./provider.mjs";
+import {
+  generate,
+  storeTake,
+  segment,
+  earlyGroups,
+  storeStream,
+} from "./provider.mjs";
 
 test("silent PCM cannot become a reusable master", async () => {
   // Node 24 lacks the Workers base64 decoder. This test runs in isolation.
@@ -37,7 +43,7 @@ test("provider access errors preserve HTTP retry dates without logging sensitive
 });
 
 Uint8Array.fromBase64 ??= (data) => Buffer.from(data, "base64");
-import { storeStream } from "./provider.mjs";
+
 import { existsSync, readFileSync } from "node:fs";
 
 function record(char, seconds, bytes = 4800) {
@@ -148,3 +154,39 @@ test(
     );
   },
 );
+
+test("early groups match final cuts across frame boundaries and two cuts in one frame", async () => {
+  const groups = ["ab", "ā", "c", "de"];
+  const starts = Array.from(groups.join("\n\n"), (_, i) => i * 0.01);
+  const pcm = Uint8Array.from(
+    { length: starts.length * 480 },
+    (_, i) => i % 251,
+  );
+  const early = new Map();
+  const feed = earlyGroups(groups, (part, data) => early.set(part, data));
+  let offset = 0,
+    first = 0;
+  for (const end of [2, 6, 12]) {
+    await feed({
+      offset,
+      pcm: pcm.slice(offset, end * 480),
+      starts: starts.slice(first, end),
+    });
+    offset = end * 480;
+    first = end;
+  }
+  assert.equal(early.size, 3);
+  for (const [part, data] of early) {
+    const [start, length] = part.split("-").map(Number);
+    const final = await segment(
+      {
+        get: (_, { range }) =>
+          new Response(pcm.slice(range.offset, range.offset + range.length)),
+      },
+      { size: pcm.length, starts },
+      start,
+      length,
+    );
+    assert.deepEqual(data, new Uint8Array(await final.arrayBuffer()));
+  }
+});

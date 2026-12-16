@@ -32,7 +32,7 @@ export async function generate(
   const { model_id, seed, settings, voice_id, format } = recipe;
   const result = await fetch(
     "https://api.elevenlabs.io/v1/text-to-dialogue/" +
-      (streamTrial ? "stream/" : "") +
+      (streamTrial || onFrame ? "stream/" : "") +
       "with-timestamps?output_format=" +
       format,
     {
@@ -104,6 +104,7 @@ export async function generate(
     }
     return storeStream(env.AUDIO, key, text, capture(), onFrame);
   }
+  if (onFrame) return storeStream(env.AUDIO, key, text, result.body, onFrame);
   return storeTake(env.AUDIO, key, text, result.body);
 }
 
@@ -282,8 +283,7 @@ async function finishTake(
 
 // Return just this passage group, cut between the two newline timestamps.
 // The first four bytes give the length of the timing JSON, followed by PCM.
-export async function segment(bucket, take, start, length) {
-  const { prefix, size, starts } = take;
+function boundaries(size, starts, start, length) {
   const cut = (i) => Math.round((starts[i] + starts[i - 2]) * 12000) * 2;
   const left = start ? cut(start) : 0;
   const right =
@@ -296,6 +296,67 @@ export async function segment(bucket, take, start, length) {
   const header = new TextEncoder().encode(JSON.stringify(times));
   const count = new DataView(new ArrayBuffer(4));
   count.setUint32(0, header.length);
+  return { left, right, header, count };
+}
+
+// The next group's first timestamp fixes the preceding cut. Keep a bounded
+// rolling window, leaving the final group to the normal master path.
+export function earlyGroups(groups, send) {
+  const starts = [];
+  let index = 0,
+    start = 0,
+    base = 0,
+    chunks = [],
+    disabled = false;
+  return async ({ offset, pcm, starts: delta }) => {
+    if (disabled || index + 1 >= groups.length) return;
+    starts.push(...delta);
+    const size = offset + pcm.length;
+    if (size - base > 4 * 1024 * 1024) {
+      disabled = true;
+      chunks = [];
+      return;
+    }
+    chunks.push(pcm);
+    while (index + 1 < groups.length) {
+      const length = groups[index].length;
+      if (starts.length <= start + length + 2) return;
+      const { left, right, header, count } = boundaries(
+        size,
+        starts,
+        start,
+        length,
+      );
+      const bytes = new Uint8Array(size - base);
+      let p = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, p);
+        p += chunk.length;
+      }
+      const audio = bytes.subarray(left - base, right - base);
+      if (audio.some((b) => b !== 0)) {
+        const body = new Uint8Array(4 + header.length + audio.length);
+        body.set(new Uint8Array(count.buffer));
+        body.set(header, 4);
+        body.set(audio, 4 + header.length);
+        await send(start + "-" + length, body);
+      }
+      chunks = [bytes.slice(right - base)];
+      base = right;
+      start += length + 2;
+      index++;
+    }
+  };
+}
+
+export async function segment(bucket, take, start, length) {
+  const { prefix, size, starts } = take;
+  const { left, right, header, count } = boundaries(
+    size,
+    starts,
+    start,
+    length,
+  );
   let offset = left;
   return new Response(
     new ReadableStream({

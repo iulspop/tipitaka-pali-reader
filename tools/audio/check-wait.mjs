@@ -14,6 +14,8 @@ const { entries } = JSON.parse(
 );
 const longWait = process.argv.includes("--long");
 const published = process.argv.includes("--published");
+const early = process.argv.includes("--early");
+assert(!(early && published));
 const edition = Buffer.from(
   JSON.stringify({
     version: 2,
@@ -77,6 +79,10 @@ try {
     if (url.pathname === "/v2/wait" && req.postData() === receipt) {
       events.push("poll");
       polls++;
+      if (early && polls === 2 && url.searchParams.get("part") === "0-280") {
+        events.push("early0");
+        return answer(200, read(entries[0][0].asset));
+      }
       return polls === 1
         ? answer(202, JSON.stringify({ state: "running", receipt }))
         : answer(204);
@@ -109,7 +115,12 @@ try {
           });
         return answer(
           202,
-          JSON.stringify({ state: "waiting", seconds: 4, receipt }),
+          JSON.stringify({
+            state: "waiting",
+            seconds: 4,
+            receipt,
+            part: early ? "0-280" : undefined,
+          }),
         );
       }
       if (i === 1 && !promoted) {
@@ -163,7 +174,7 @@ try {
     "enter",
     "poll",
     "poll",
-    published ? "published0" : "audio0",
+    early ? "early0" : published ? "published0" : "audio0",
   ]);
   // Normal background polls are eight seconds apart.
   const until = performance.now() + 40000;

@@ -7,8 +7,10 @@ const priorities = ["stall", "start", "prefetch"];
 const heartbeat = 30000,
   lease = 660000,
   day = 86400000;
+export const scheduler = (env) =>
+  env.POOL.get(env.POOL.idFromName("elevenlabs:primary"));
 export function pool(env) {
-  const stub = env.POOL.get(env.POOL.idFromName("elevenlabs:primary"));
+  const stub = scheduler(env);
   return async (method, body = {}) => {
     const response = await stub.fetch("https://internal/" + method, {
       method: "POST",
@@ -822,11 +824,52 @@ export class CapacityPool {
     this.expire(now);
     await this.pump(now);
   }
+  // Best effort only. Eviction or restart just restores normal receipt polling.
+  previews = new Map();
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/preview") {
+      const bytes = await request.arrayBuffer();
+      const token = request.headers.get("X-Attempt");
+      const part = url.searchParams.get("part");
+      const now = Date.now();
+      const row = this.q(
+        "SELECT deadline FROM jobs WHERE token=? AND state='running' AND deadline>?",
+        token,
+        now,
+      )[0];
+      if (row) {
+        let total = bytes.byteLength;
+        for (const [key, entry] of this.previews) {
+          if (entry.deadline <= now) this.previews.delete(key);
+          else total += entry.bytes.byteLength;
+        }
+        if (total <= 20 * 1024 * 1024)
+          this.previews.set(token + "/" + part, {
+            bytes,
+            deadline: row.deadline,
+          });
+      }
+      return new Response(null, { status: 204 });
+    }
     const body = await request.json();
     const now = Date.now();
     const op = new URL(request.url).pathname;
-    if (op === "/poll") return Response.json(this.renew(body, now));
+    if (op === "/poll") {
+      const status = this.renew(body, now);
+      if (body.part && status.state === "running" && this.previews.size) {
+        const row = this.q(
+          "SELECT token FROM jobs JOIN polls USING(job) WHERE receipt=?",
+          body.receipt,
+        )[0];
+        const entry = this.previews.get(row?.token + "/" + body.part);
+        if (entry && entry.deadline > now)
+          return new Response(entry.bytes, {
+            headers: { "Content-Type": "application/octet-stream" },
+          });
+      }
+      return Response.json(status);
+    }
     if (op === "/measure") return Response.json(this.measure(body, now));
     this.expire(now);
     let result;
@@ -870,6 +913,8 @@ export class CapacityPool {
         this.q("DELETE FROM releases WHERE token=?", body.token);
         return Response.json(true);
       case "/finish":
+        for (const key of this.previews.keys())
+          if (key.startsWith(body.token + "/")) this.previews.delete(key);
         result = this.finish(body, now);
         break;
       case "/configure":

@@ -9,11 +9,12 @@ import {
   loadMap,
   read as readDigest,
 } from "./publication.mjs";
-import { pool } from "./pool.mjs";
+import { pool, scheduler } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
 import { batches, splitInput, missingRun } from "./batches.mjs";
 import { deliver, publicAsset } from "./delivery.mjs";
 import {
+  earlyGroups,
   joinedSegment,
   generate,
   recipe,
@@ -223,6 +224,35 @@ async function consume(env, ticket) {
         }))
       )
         throw Error("Already claimed");
+      let preview;
+      if (!trial && !revision && !length && env.STREAM_EDITION === claim.doc) {
+        const batch = batchFor(doc, index, span);
+        const groups = doc.groups.slice(batch.start, batch.end);
+        if (groups.length > 1 && groups.join("\n\n") === text) {
+          const emit = earlyGroups(groups, async (part, body) => {
+            await scheduler(env).fetch(
+              "https://internal/preview?part=" + part,
+              {
+                method: "POST",
+                headers: { "X-Attempt": ticket.token },
+                body,
+                signal: AbortSignal.timeout(1500),
+              },
+            );
+          });
+          // Never turn an optional delivery failure into another paid attempt.
+          let failed = false;
+          preview = async (frame) => {
+            if (!failed) {
+              try {
+                await emit(frame);
+              } catch {
+                failed = true;
+              }
+            }
+          };
+        }
+      }
       const take = await generate(
         env,
         ticket.job,
@@ -230,6 +260,7 @@ async function consume(env, ticket) {
         report,
         revision?.seed,
         trial && ticket.job.endsWith("-stream"),
+        preview,
       );
       report.duration = take.size / 48000;
     }
@@ -271,7 +302,24 @@ async function serve(request, env, ctx) {
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt)
     )
       return new Response(null, { status: 400 });
-    const status = await pool(env)("poll", { receipt, priority });
+    const part = searchParams.get("part");
+    const response = await scheduler(env).fetch("https://internal/poll", {
+      method: "POST",
+      body: JSON.stringify({
+        receipt,
+        priority,
+        part:
+          env.STREAM_EDITION && /^\d{1,4}-\d{1,4}$/.test(part)
+            ? part
+            : undefined,
+      }),
+    });
+    if (!response.ok) throw Error("Scheduler unavailable");
+    if (response.headers.get("Content-Type") === "application/octet-stream")
+      return new Response(response.body, {
+        headers: { "Content-Type": "application/octet-stream" },
+      });
+    const status = await response.json();
     if (status.state === "refresh") return new Response(null, { status: 204 });
     return Response.json(status, {
       status: status.state === "paused" ? 503 : 202,
@@ -381,6 +429,13 @@ async function serve(request, env, ctx) {
     owner,
   });
   const pending = ["waiting", "running", "offered"].includes(status.state);
+  if (
+    pending &&
+    env.STREAM_EDITION === id &&
+    !locator[2] &&
+    index + 1 < batch.end
+  )
+    status.part = batch.offset + "-" + group.length;
   return Response.json(status, { status: pending ? 202 : 503 });
 }
 
