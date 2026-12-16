@@ -78,10 +78,26 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
       groups.map((g, i) => [[i, "SN:" + i, "pi", 0, [[0, 0, 4]]]]),
     ),
   );
-  const archive = await save(block);
+  const alt = gzipSync(
+    JSON.stringify(
+      groups.map((g, i) => [[i, "Commentary:" + i, "pi", 0, [[0, 42, 46]]]]),
+    ),
+  );
+  const archive = await save(Buffer.concat([block, alt]));
   const shard = await save({
     archive,
-    plans: { [id]: { document: "SN:0", blocks: [[0, block.length, archive]] } },
+    plans: {
+      [id]: {
+        document: "SN:0",
+        address: "SN:0",
+        blocks: [[0, block.length, await save(block)]],
+        variants: {
+          "Commentary:0": {
+            blocks: [[block.length, alt.length, await save(alt)]],
+          },
+        },
+      },
+    },
   });
   const release = await save({ [id.slice(0, 2)]: shard });
   await bucket.put("private/timings/current", JSON.stringify({ id: release }));
@@ -157,6 +173,10 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     Buffer.from(await (await bucket.get("v2/" + entry.asset)).arrayBuffer()),
     data,
   );
+  const altTiming = (await (await bucket.get("v2/" + entry.timing)).json())
+    .alternatives["Commentary:0"][0];
+  assert.equal(altTiming.place, "Commentary:1");
+  assert.equal(altTiming.words[0][0], 42);
   await bucket.delete("private/timings/current");
   assert.deepEqual(calls, [groups.join("\n\n")]);
   await db

@@ -24,21 +24,33 @@ export async function loadMap(bucket, release, id, start, end) {
   const { archive, plans } = await read(bucket, root, shards[id.slice(0, 2)]);
   const plan = plans[id];
   check(plan && start >= 0 && start < end);
-  const rows = [];
-  for (let i = Math.floor(start / 64); i < Math.ceil(end / 64); i++) {
-    const [offset, length, key] = plan.blocks[i];
-    const part = await bucket.get(root + archive, {
-      range: { offset, length },
-    });
-    const bytes = await part.arrayBuffer();
-    check((await hash(bytes)) === key);
-    const block = await new Response(
-      new Response(bytes).body.pipeThrough(new DecompressionStream("gzip")),
-    ).json();
-    rows.push(...block.slice(Math.max(0, start - i * 64), end - i * 64));
+  async function loadRows(blocks) {
+    const rows = [];
+    for (let i = Math.floor(start / 64); i < Math.ceil(end / 64); i++) {
+      const [offset, length, key] = blocks[i];
+      const part = await bucket.get(root + archive, {
+        range: { offset, length },
+      });
+      const bytes = await part.arrayBuffer();
+      check((await hash(bytes)) === key);
+      const block = await new Response(
+        new Response(bytes).body.pipeThrough(new DecompressionStream("gzip")),
+      ).json();
+      rows.push(...block.slice(Math.max(0, start - i * 64), end - i * 64));
+    }
+    check(rows.length === end - start);
+    return rows;
   }
-  check(rows.length === end - start);
-  return { document: plan.document, rows };
+  const variants = {};
+  for (const [address, other] of Object.entries(plan.variants ?? {})) {
+    variants[address] = await loadRows(other.blocks);
+  }
+  return {
+    document: plan.document,
+    address: plan.address,
+    rows: await loadRows(plan.blocks),
+    variants,
+  };
 }
 export function timing(rows, times, seconds) {
   check(rows.length && rows[0][3] === 0 && seconds > 0 && times.length);
@@ -163,6 +175,17 @@ export async function publishBatch(bucket, release, id, groups, batch, key) {
     bytes += pcm.length;
     const seconds = pcm.length / 48000;
     const aligned = timing(map.rows[i - start], times, seconds);
+    if (Object.keys(map.variants).length) {
+      aligned.address = map.address;
+      aligned.alternatives = {};
+      for (const [address, rows] of Object.entries(map.variants)) {
+        aligned.alternatives[address] = timing(
+          rows[i - start],
+          times,
+          seconds,
+        ).passages;
+      }
+    }
     const asset = await put(bucket, wire);
     const pointer = await put(bucket, aligned);
     additions.push([
