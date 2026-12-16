@@ -98,7 +98,10 @@ for (let i = 0; i < ids.length; i += 20) {
     if (gap < 0) {
       complete++;
       assert.equal(row.work, undefined);
-    } else if (process.argv.includes("--gaps")) {
+    } else if (
+      process.argv.includes("--gaps") ||
+      process.argv.includes("--reuse")
+    ) {
       const path = Array.from(
         { length: 8 },
         (_, i) => "build/audio-catalog/" + i + "/" + edition,
@@ -113,11 +116,49 @@ for (let i = 0; i < ids.length; i += 20) {
       const first = sum(texts.slice(gap, end).map((t) => t.length));
       const remaining = sum(texts.map((t, i) => (mask[i] ? 0 : t.length)));
       assert.deepEqual(row.work, { first, remaining }, edition);
+      // Only query pages containing a gap. Reusable audio can be delivered
+      // on demand before the edition has a publication of its own.
+      const reuse = [];
+      if (process.argv.includes("--reuse")) {
+        for (let start = 0; start < mask.length; start += 64) {
+          const page = mask.slice(start, start + 64);
+          if (page.every(Boolean)) continue;
+          const result = await (
+            await publicGet("reuse/" + edition + "/" + start / 64)
+          ).json();
+          assert.equal(result.edition, edition);
+          assert.equal(result.start, start);
+          assert.equal(result.total, mask.length);
+          assert.equal(result.assets.length, page.length);
+          for (const [offset, asset] of result.assets.entries()) {
+            if (page[offset] || asset === null) continue;
+            assert.match(asset, /^[0-9a-f]{64}$/);
+            const bytes = await (
+              await publicGet("assets/" + asset)
+            ).arrayBuffer();
+            assert.equal(
+              createHash("sha256").update(new Uint8Array(bytes)).digest("hex"),
+              asset,
+            );
+            reuse.push(start + offset);
+          }
+        }
+      }
       console.log({
         title: row.label,
         missing: [gap + 1, end],
         first,
         remaining,
+        ...(process.argv.includes("--reuse")
+          ? {
+              reusable: reuse.length,
+              firstAfterReuse:
+                first -
+                sum(reuse.filter((i) => i < end).map((i) => texts[i].length)),
+              remainingAfterReuse:
+                remaining - sum(reuse.map((i) => texts[i].length)),
+            }
+          : {}),
         connectedSeconds:
           row.runs.find((run) => run.first === end + 1)?.seconds ?? 0,
       });

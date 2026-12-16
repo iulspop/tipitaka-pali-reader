@@ -883,3 +883,24 @@ When the preceding line is playing, the reader can request timed prefixes of the
 In the five-slot, 1,000-listener single-language replay, the favorable Early assumption reduced the number of sessions encountering a stall from 793 to 317. At 10,000 listeners the corresponding change was only 1,537 to 1,528. Early delivery cannot solve long queue waits. In particular, the p95 for recovered gaps can rise when many short gaps disappear. Results depend on the sampled timing, arrival order and available complete sentences.
 
 All 216 reader tests including MP4 export and 101 Worker tests passed. Dart analysis passed for the changed files. Reader `dfca481` reached 100% on Cloudflare version `1ccfdf25-0d37-473a-9479-bb937886d0f0`. The first WebKit run returned the previous build. Two fresh runs confirmed SHA-256 `f876cf7ebfbfb7750b850c50611daef9ae420216aefa15845f1967685c2d2938` with `EXPECT_READER_SHA256`. Run `node tools/audio/check-wait.mjs --imminent` and repeat with `--overlap`. Both intercepted audio scenarios scheduled the first four lines continuously. The imminent case withheld the complete second group until its first line was scheduled. A separate live GET-only check of SN 22.59 scheduled Pāḷi at 343 ms, English at 325 ms and interleaved at 421 ms without measured gaps in the sample. Usage stayed at 23 attempts and 22,420 credits. These are muted mobile WebKit checks, with physical iPhone verification still pending. Roll back the reader to `d60b975c-32c7-427e-8588-951d2aaae6ac` if needed. No server change or migration is required.
+
+### Planning missing audio
+
+In the [admin dashboard](https://tpr-narration-admin.polyanova.workers.dev/), choose **Check coverage** and then **Plan missing audio** under Library coverage. Sort by least text remaining, shortest opening gap or most recorded time immediately following the first gap. Select a stretch to review its preferred take. The list covers only editions with published manifests and shows checked editions as pages load. It never submits synthesis. Time is bilingual at normal speed.
+
+For partial editions the authenticated Worker reads the corresponding hash-verified catalog and returns only two additional counts. They measure missing text in UTF-16 units before reuse, without separators between groups. They are useful for comparison, but don't forecast billed credits or account for other listeners generating the text. If the catalog is unavailable the counts show as unknown. Refresh coverage to retry.
+
+Run `node tools/audio/verify-coverage.mjs --gaps` with local catalog shards to cross-check published gaps. Use `--reuse` instead to additionally check public reuse pages and verify the SHA-256 of every borrowed asset. Only GET requests are issued. Check for newer editions of the same text before prioritizing an older recording.
+
+The December 16 snapshot covered 26 published editions, including 20 complete editions and 401 published groups out of 2,600. Of 2,199 unpublished groups in these editions, three could already be served through reuse. The time column excludes any audio that would need to be generated.
+
+| Edition | First gap | Characters in gap | Recorded time immediately after | All missing characters | After reuse |
+|---|---|---:|---:|---:|---:|
+| S-i:1:1 | 1–2 | 542 | 1:12 | 1,495 | 542 |
+| BI PJ 6 · Dutiyapārājikaṃ | 1 | 235 | 2:49 | 5,966 | 5,966 |
+| Daily Chanting | 9–55 | 15,360 | 5:49 | 51,594 | 51,594 |
+| Chanting for Meditators | 1–165 | 53,216 | 0:22 | 91,685 | 91,685 |
+| A Chanting Guide (Dhammayut Order) | 4–11 | 2,528 | 0:27 | 272,613 | 272,613 |
+| Safeguard Recitals | 1–11 | 3,637 | 0:27 | 313,237 | 313,237 |
+
+Admin commit `6ee850c` passed type checking, 12 Vitest tests, 11 Playwright tests, production build and Wrangler dry run. Cloudflare routed 100% of admin traffic to `3fe72330-2a7b-4755-b759-c68354c4e224`. An authenticated Chrome session at 375 pixels verified all three sort orders with writes blocked and no page overflow. Unauthenticated dashboard, status and coverage checks returned 401. Usage held at 23 attempts and 22,420 reported credits. Roll back only the admin Worker to `97d6986e-22d7-4c44-b79b-f5f7aab4b55f` if needed. There is no data migration.
