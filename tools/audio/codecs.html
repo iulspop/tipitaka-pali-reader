@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+  />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TPR · Audio comparison</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      background: #191613;
+      color: #f8efdf;
+      font: 16px/1.5 system-ui;
+      --gold: #ffce86;
+      --line: #554939;
+    }
+    body {
+      max-width: 620px;
+      margin: auto;
+      padding: clamp(16px, 5vw, 52px);
+    }
+    header {
+      color: var(--gold);
+      letter-spacing: 0.14em;
+      font-size: 12px;
+      text-transform: uppercase;
+    }
+    h1 {
+      font: italic clamp(32px, 6vw, 48px) Georgia;
+      margin: 24px 0 12px;
+    }
+    p,
+    small {
+      color: #d2c4b0;
+    }
+    p {
+      margin: 0 0 18px;
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      background: #29231d;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      min-height: 48px;
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    button:hover,
+    button:focus-visible,
+    select:focus-visible {
+      border-color: var(--gold);
+    }
+    button[aria-pressed="true"] {
+      background: var(--gold);
+      color: #251a12;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 12px 0;
+    }
+    .row > * {
+      flex: 1;
+    }
+    section {
+      border-block: 1px solid var(--line);
+      padding: 16px 0;
+      margin: 20px 0;
+    }
+    #listen button {
+      font: 24px Georgia;
+    }
+    #status {
+      color: var(--gold);
+      min-height: 24px;
+    }
+    input {
+      width: 100%;
+      accent-color: var(--gold);
+      margin: 12px 0;
+    }
+    summary {
+      cursor: pointer;
+      color: var(--gold);
+    }
+  </style>
+  <header>Tipiṭaka · Private listening study</header>
+  <h1>Can you hear a difference?</h1>
+  <p>
+    One version is the original. The other is compressed. Switch between A, B
+    and X at the same point in George’s narration. Which one matches X?
+  </p>
+  <div class="row">
+    <select aria-label="Recording" id="work"></select>
+    <select aria-label="Compression" id="codec">
+      <option value="opus">Opus</option>
+      <option value="m4a">AAC</option>
+      <option value="mp3">MP3</option>
+    </select>
+  </div>
+  <section>
+    <div id="status" role="status">Preparing audio…</div>
+    <div class="row" id="listen">
+      <button>A</button><button>B</button><button>X</button>
+    </div>
+    <label for="position">Eight-second loop · <span id="range"></span></label>
+    <input id="position" type="range" min="0" step="0.1" value="0" />
+    <div class="row">
+      <button id="join">Center on join</button><button id="stop">Pause</button>
+    </div>
+  </section>
+  <small id="round"></small>
+  <div class="row" id="answer">
+    <button>X matches A</button><button>X matches B</button>
+  </div>
+  <p id="result" aria-live="polite"></p>
+  <button id="reset">Start over</button>
+  <p style="margin-top: 20px">
+    Use headphones and listen for consonants, breaths and room tone. Each choice
+    starts a new randomized round. Changing the recording or format resets the
+    score.
+  </p>
+  <details>
+    <summary>Playback measurements</summary>
+    <p id="details"></p>
+  </details>
+  <script>
+    const files = __PRIVATE_CLIPS__;
+    const $ = (id) => document.getElementById(id);
+    const hz = 24000;
+    async function decode(data) {
+      const ctx = new OfflineAudioContext(1, 1, hz);
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const size = bytes.length;
+      const start = performance.now();
+      const buffer = await ctx.decodeAudioData(bytes.buffer);
+      return {
+        samples: buffer.getChannelData(0),
+        ms: Math.round(performance.now() - start),
+        bytes: size,
+      };
+    }
+    // Locate a high-energy 40 ms window in each third and test shifts up to 100 ms.
+    function compare(x, y) {
+      const n = Math.min(x.length, y.length),
+        pad = 2400,
+        width = 960;
+      const anchors = [];
+      for (let i = 0; i < 3; i++) {
+        let best = 0,
+          at;
+        for (
+          let a = Math.floor((i * n) / 3) + pad;
+          a + width + pad < ((i + 1) * n) / 3;
+          a += width
+        ) {
+          let e = 0;
+          for (let j = a; j < a + width; j++) e += x[j] * x[j];
+          if (e > best) {
+            best = e;
+            at = a;
+          }
+        }
+        if (!best) throw Error("No reference signal");
+        let score = -1,
+          lag;
+        for (let k = -pad; k <= pad; k++) {
+          let dot = 0,
+            energy = 0;
+          for (let j = at; j < at + width; j++) {
+            const v = y[j + k];
+            dot += x[j] * v;
+            energy += v * v;
+          }
+          const r = dot / Math.sqrt(best * energy);
+          if (r > score) {
+            score = r;
+            lag = k;
+          }
+        }
+        if (score < 0.8) throw Error("No reliable alignment");
+        anchors.push(lag);
+      }
+      const lag = [...anchors].sort((a, b) => a - b)[1];
+      const left = Math.max(0, -lag),
+        right = Math.max(0, lag);
+      const count = Math.min(x.length - left, y.length - right);
+      let xx = 0,
+        yy = 0,
+        xy = 0,
+        peak = 0;
+      for (let i = 0; i < count; i++) {
+        const a = x[i + left],
+          b = y[i + right];
+        xx += a * a;
+        yy += b * b;
+        xy += a * b;
+        peak = Math.max(peak, Math.abs(a), Math.abs(b));
+      }
+      const gain = Math.sqrt(xx / yy);
+      return {
+        anchors,
+        left,
+        right,
+        count,
+        gain,
+        scale: 0.9 / (peak * Math.max(1, gain)),
+        correlation: xy / Math.sqrt(xx * yy),
+        snr: 10 * Math.log10(xx / (xx + gain * gain * yy - 2 * gain * xy)),
+      };
+    }
+    const listen = [...$("listen").children],
+      answers = [...$("answer").children];
+    const position = $("position");
+    let serial = 0,
+      pair,
+      context,
+      source,
+      fader,
+      origin,
+      elapsed = 0,
+      order,
+      target,
+      correct,
+      tries,
+      heard;
+    files.forEach((f, i) => $("work").add(new Option(f.title, i)));
+    function pause() {
+      if (source) {
+        elapsed = (context.currentTime - origin) % 8;
+        const end = context.currentTime + 0.012;
+        fader.gain.cancelScheduledValues(context.currentTime);
+        fader.gain.setValueAtTime(fader.gain.value, context.currentTime);
+        fader.gain.linearRampToValueAtTime(0, end);
+        source.stop(end);
+        source = null;
+      }
+      for (const b of listen) b.setAttribute("aria-pressed", "false");
+      $("stop").disabled = true;
+      if (pair) $("status").textContent = "Ready · Choose A, B or X";
+    }
+    function round() {
+      pause();
+      elapsed = 0;
+      const [swap, x] = crypto.getRandomValues(new Uint8Array(2));
+      target = x % 2;
+      order = [swap % 2, 1 - (swap % 2)];
+      order.push(order[target]);
+      heard = new Set();
+      $("round").textContent =
+        tries === 8
+          ? "Study complete"
+          : "Round " +
+            (tries + 1) +
+            " of 8 · Listen to all three before choosing.";
+      for (const b of answers) b.disabled = true;
+      for (const b of listen) b.disabled = !pair || tries === 8;
+    }
+    function reset() {
+      correct = tries = 0;
+      $("result").textContent = "";
+      round();
+    }
+    function play(i) {
+      if (!context) context = new AudioContext();
+      context.resume().catch(() => {
+        $("status").textContent = "Playback unavailable. Try another browser.";
+      });
+      pause();
+      const start = Number(position.value);
+      source = context.createBufferSource();
+      source.buffer = pair[order[i]];
+      source.loop = true;
+      source.loopStart = start;
+      source.loopEnd = start + 8;
+      // Apply the same short fade for every switch, including identical clips.
+      fader = context.createGain();
+      fader.gain.setValueAtTime(0, context.currentTime);
+      fader.gain.linearRampToValueAtTime(1, context.currentTime + 0.012);
+      source.connect(fader);
+      fader.connect(context.destination);
+      const current = source,
+        volume = fader;
+      current.onended = () => {
+        current.disconnect();
+        volume.disconnect();
+      };
+      origin = context.currentTime - elapsed;
+      source.start(context.currentTime, start + elapsed);
+      listen[i].setAttribute("aria-pressed", "true");
+      $("stop").disabled = false;
+      $("status").textContent = "Playing " + listen[i].textContent;
+      heard.add(i);
+      if (heard.size === 3) for (const b of answers) b.disabled = false;
+    }
+    function setPosition(join) {
+      pause();
+      elapsed = 0;
+      if (join) position.value = files[$("work").selectedIndex].join - 4;
+      $("range").textContent =
+        position.value + " – " + (Number(position.value) + 8).toFixed(1) + " s";
+    }
+    async function load() {
+      const id = ++serial;
+      const item = files[$("work").selectedIndex],
+        format = $("codec").value;
+      pair = null;
+      reset();
+      $("details").textContent = "";
+      $("status").textContent = "Preparing audio…";
+      position.disabled = $("join").disabled = true;
+      try {
+        const [a, b] = await Promise.all([
+          decode(item.clips.wav),
+          decode(item.clips[format]),
+        ]);
+        if (id !== serial) return;
+        const stats = compare(a.samples, b.samples);
+        if (Math.max(...stats.anchors) - Math.min(...stats.anchors) > 2)
+          throw Error("Inconsistent alignment");
+        pair = [a, b].map(({ samples }, i) => {
+          const out = new AudioBuffer({
+            numberOfChannels: 1,
+            length: stats.count,
+            sampleRate: hz,
+          });
+          const data = out.getChannelData(0);
+          const offset = i ? stats.right : stats.left,
+            scale = stats.scale * (i ? stats.gain : 1);
+          for (let j = 0; j < data.length; j++)
+            data[j] = samples[j + offset] * scale;
+          return out;
+        });
+        position.max = Math.floor((stats.count / hz - 8) * 10) / 10;
+        position.disabled = $("join").disabled = false;
+        setPosition(true);
+        reset();
+        $("status").textContent = "Ready · Choose A, B or X";
+        $("details").textContent =
+          "Matched average levels. Compressed size " +
+          ((100 * b.bytes) / a.bytes).toFixed(1) +
+          "% of WAV. Decoder offsets in samples at 24 kHz · " +
+          stats.anchors.join(", ") +
+          ".";
+        return {
+          ...stats,
+          ms: b.ms,
+          bytes: b.bytes,
+          ratio: b.bytes / a.bytes,
+          durationDeltaMs: (b.samples.length - a.samples.length) / 24,
+        };
+      } catch (e) {
+        if (id === serial)
+          $("status").textContent =
+            "Cannot compare this recording. " + e.message;
+        return { error: e.message };
+      }
+    }
+    $("stop").onclick = pause;
+    $("reset").onclick = reset;
+    $("join").onclick = () => setPosition(true);
+    position.oninput = () => setPosition(false);
+    $("work").onchange = $("codec").onchange = load;
+    listen.forEach((b, i) => (b.onclick = () => play(i)));
+    answers.forEach(
+      (b, i) =>
+        (b.onclick = () => {
+          if (heard.size !== 3 || tries >= 8) return;
+          if (i === target) correct++;
+          tries++;
+          round();
+          if (tries === 8)
+            $("result").textContent =
+              correct +
+              " of 8 correct. This measures whether you can tell the versions apart. Only you can judge which you prefer.";
+        }),
+    );
+    load();
+  </script>
+</html>

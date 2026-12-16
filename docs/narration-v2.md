@@ -1080,3 +1080,19 @@ The queue shows the oldest 50 open decisions first and advances after each decis
 Worker tests passed 115 cases including simulated charged 401, 413 and 429 responses, overlapping editions and a restart after 125 newer attempts. Type checking, 14 Vitest tests and 14 Playwright tests passed. The decision flow used a local fixture. Production checks made no billing decisions. Authenticated status returned zero open reviews, no pending publication, one effective slot, ceiling five, no daily budget and unchanged usage at 23 attempts and 22,420 reported credits. Anonymous access returned 401. Mobile WebKit scheduled live cached SN 22.59 after 393 ms Pāḷi, 347 ms English and 339 ms interleaved with zero writes and no measured scheduling gaps.
 
 Cloudflare routed 100% to audio `23b858db-40c6-4913-9405-18c6b5973198` (commit `fc86526`) and dashboard `85b5cef8-8afb-4f27-8db7-8c4fda429e77` (commit `e89cca3`). To revert restore dashboard `60aa627b-4da7-4fb9-ac4f-b5a6948a1c09` and audio `97d3e056-88dd-43a7-b010-7ada7a4b252c`. Pause paid work if contradictory responses are occurring. No database migration is required.
+
+## Private codec comparison and timing audit
+
+Open `build/narration/quality/codecs.html` locally. Choose SN 1.1, SN 22.59 or Daily Chanting and a compressed format. Listen to A, B and X, then choose which version matches X. Switch at the same position in an eight-second loop. Use the slider to change the excerpt, or center it on the join. The page reassigns A and B randomly each round and scores eight decisions. No answers or audio leave the page. Keep the generated file private. Changing formats or recordings clears the score.
+
+Rebuild from the three cached baseline openings with `node tools/audio/codec-study.mjs` from the repository root. It checks each source group against its recorded PCM digest. Then run `node tools/audio/check-study.mjs` with Chrome and the admin Playwright dependencies installed. Set WEBKIT_PATH for a custom executable. The test drives the standalone page with network access blocked and audio muted. It verifies that known positive and negative sample offsets and a gain change are recovered. It supplies seven correct answers and one deliberate miss to verify scoring. This is separate from human listening.
+
+Each decoder outputs mono samples at 24 kHz. For each third of the recording, find a high-energy 40 ms window and maximize normalized waveform correlation within 100 ms. The comparison corrects the median offset, trims to common length, matches RMS levels and applies the same switching fade on every choice. The table covers 18 combinations of the three openings, three nominal 64 kbps formats and Chrome Pixel 5 and WebKit iPhone 13 profiles on a Mac.
+
+| Format | Size relative to WAV | Speech offset in Chrome / WebKit | Extra decoded duration | Aligned signal to error ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Ogg Opus | 17.8–18.4% | 0 / 0 ms | 0 ms | 22.9–23.2 dB |
+| MP3 | 16.7% | 0 / 24 ms | 0–64 ms | 24.3–24.5 dB |
+| AAC in M4A | 18.0–18.2% | 0 / 0 ms | 0–26.7 ms | 22.2–23.5 dB |
+
+All nine WebKit MP3 windows had the same 576-sample delay. Scheduling independent files by untrimmed decoded duration can accumulate padding. Opus retained both duration and alignment here, saving about 82% of WAV bytes before packaging. The signal to error ratio compares reference energy with squared sample error after alignment and level matching. It cannot establish listener preference or audibility. Keep PCM masters and current delivery until listening and physical device checks support a change. These measurements cover contiguous two-group files. Independently encoded segments need their own join test.
