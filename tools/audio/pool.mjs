@@ -32,7 +32,75 @@ export class CapacityPool {
     this.q(
       "CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, capacity INTEGER, observed INTEGER, budget INTEGER, enabled INTEGER, resume INTEGER)",
     );
+    this.q(`CREATE TABLE IF NOT EXISTS playback(
+      minute INTEGER PRIMARY KEY, played INTEGER, reused INTEGER, starts INTEGER,
+      latency INTEGER, transitions INTEGER, stalls INTEGER, stalled INTEGER, fallback INTEGER)`);
+    this.networks = new Map();
     this.q("INSERT OR IGNORE INTO settings VALUES(1,1,NULL,NULL,1,0)");
+  }
+  // Retain only minute totals. Network buckets stay in memory for one minute.
+  measure({ network, values }, now) {
+    const minute = Math.floor(now / 60000);
+    if (
+      !Array.isArray(values) ||
+      values.length !== 8 ||
+      !values.every(
+        (v, i) =>
+          Number.isSafeInteger(v) &&
+          v >= 0 &&
+          v <= [720000, 720000, 1, 600000, 256, 256, 600000, 1][i],
+      ) ||
+      values[1] > values[0] ||
+      values[5] > values[4] ||
+      (!values[2] && values[3]) ||
+      (!values[5] && values[6])
+    )
+      return { accepted: false };
+    if (this.minute !== minute) {
+      this.networks.clear();
+      this.minute = minute;
+      this.q("DELETE FROM playback WHERE minute<=?", minute - 1440);
+    }
+    const count = this.networks.get(network) ?? 0;
+    if (count >= 120 || (!count && this.networks.size >= 10000))
+      return { accepted: false };
+    this.networks.set(network, count + 1);
+    this.q(
+      `INSERT INTO playback VALUES(?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(minute) DO UPDATE SET played=played+excluded.played,reused=reused+excluded.reused,
+      starts=starts+excluded.starts,latency=latency+excluded.latency,transitions=transitions+excluded.transitions,
+      stalls=stalls+excluded.stalls,stalled=stalled+excluded.stalled,fallback=fallback+excluded.fallback`,
+      minute,
+      ...values,
+    );
+    return { accepted: true };
+  }
+  totals(now, minutes) {
+    return this.q(
+      `SELECT sum(played) played,sum(reused) reused,sum(starts) starts,sum(latency) latency,
+      sum(transitions) transitions,sum(stalls) stalls,sum(stalled) stalled,sum(fallback) fallback
+      FROM playback WHERE minute>?`,
+      Math.floor(now / 60000) - minutes,
+    )[0];
+  }
+  pressure(now, slots) {
+    const stats = this.totals(now, 5);
+    const rate = this
+      .q(`SELECT sum(duration)*1000.0/nullif(sum(ended-started),0) speed,
+      avg(ended-started) ms,count(*) samples FROM (SELECT duration,ended,started FROM ledger
+      WHERE state='done' AND duration>0 ORDER BY started DESC LIMIT 30)`)[0];
+    const backlog = this.q(
+      "SELECT count(*) n,min(created) oldest FROM jobs WHERE state='waiting' AND expires>?",
+      now,
+    )[0];
+    const speed = rate.samples >= 3 ? rate.speed : null;
+    const demand = (stats.played - stats.reused) / 300000;
+    const stressed =
+      backlog.n >= slots &&
+      (now - backlog.oldest > 15000 ||
+        (speed > 0 && demand >= speed * slots * 0.8) ||
+        (stats.transitions >= 20 && stats.stalls / stats.transitions > 0.05));
+    return { stressed, speed, ms: rate.ms, demand };
   }
   get config() {
     return this.q("SELECT * FROM settings")[0];
@@ -126,20 +194,26 @@ export class CapacityPool {
       )[0].n;
     if (free <= 0) return [];
     const offers = [];
+    // Under pressure give a draining buffer up to 30s of priority over a
+    // fresh start. The finite window ages out even under constant demand.
+    const { stressed } = this.pressure(now, slots);
+    const boost = stressed ? 30000 : 5000;
     // Aging prevents repeated new starts starving an older request.
     for (const row of this.q(
       `SELECT job,priority,created FROM jobs WHERE state='waiting' AND ready<=? AND expires>? AND chars<=?
-     ORDER BY created+priority*5000, rowid LIMIT ?`,
+     ORDER BY created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
       now,
       now,
       Number.isFinite(remaining) ? remaining : 10000,
+      boost,
+      boost + 5000,
       free,
     )) {
       if (
         row.priority === 2 &&
         slots > 1 &&
         free === 1 &&
-        now - row.created < 10000
+        now - row.created < (stressed ? 30000 : 10000)
       )
         continue;
       const token = crypto.randomUUID();
@@ -286,8 +360,15 @@ export class CapacityPool {
       this.q("DELETE FROM jobs WHERE token=? AND state='uncertain'", token);
     return { ok: true };
   }
-  status() {
+  status(now = Date.now()) {
     return {
+      playback: this.totals(now, 1440),
+      pressure: this.pressure(now, this.limits(now).slots),
+      usage: this.q(
+        `SELECT sum(chars) submitted,sum(actual) reported,
+       count(*) attempts,count(actual) measured,sum(duration) seconds FROM ledger WHERE started>=? AND state!='cached'`,
+        now - day,
+      )[0],
       config: this.config,
       counts: this.q(
         "SELECT state,count(*) n,min(created) oldest FROM jobs GROUP BY state",
@@ -314,8 +395,9 @@ export class CapacityPool {
   async fetch(request) {
     const body = await request.json();
     const now = Date.now();
-    this.expire(now);
     const op = new URL(request.url).pathname;
+    if (op === "/measure") return Response.json(this.measure(body, now));
+    this.expire(now);
     let result;
     switch (op) {
       case "/enter":
@@ -341,12 +423,14 @@ export class CapacityPool {
     await this.pump(now);
     if (op === "/enter" && result.state === "waiting") {
       const row = this.q(
-        "SELECT state,created FROM jobs WHERE job=?",
+        "SELECT state,created,rowid FROM jobs WHERE job=?",
         body.job,
       )[0];
       const ahead = this.q(
-        "SELECT count(*) n FROM jobs WHERE state IN ('waiting','offered','running') AND created<?",
+        "SELECT count(*) n FROM jobs WHERE state IN ('waiting','offered','running') AND (created<? OR (created=? AND rowid<?))",
         row?.created ?? now,
+        row?.created ?? now,
+        row?.rowid ?? 0,
       )[0].n;
       const avg = this.q(
         "SELECT avg(ms) ms FROM (SELECT ended-started ms FROM ledger WHERE state='done' ORDER BY started DESC LIMIT 30)",

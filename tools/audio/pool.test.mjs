@@ -119,3 +119,41 @@ test("admin pause revokes unclaimed tickets and uncertain jobs require billing e
   assert.equal(p.enter(demand("a"), 11).state, "waiting");
   assert.equal(p.limits(11).remaining, 50);
 });
+test("minute totals retain no identity, expire and cannot exceed bounded inputs", (t) => {
+  const { pool: p, restart } = fixture(t);
+  const report = {
+    network: "sensitive",
+    values: [60000, 15000, 1, 3200, 3, 1, 890, 0],
+  };
+  assert.equal(
+    p.measure({ ...report, values: [2, 3, 1, 0, 0, 0, 0, 0] }, 0).accepted,
+    false,
+  );
+  assert.equal(p.measure(report, 0).accepted, true);
+  assert.equal(restart().status(1).playback.reused, 15000);
+  assert(!JSON.stringify(p.status(1)).includes("sensitive"));
+  for (let n = 1; n < 120; n++) assert(p.measure(report, 0).accepted);
+  assert(!p.measure(report, 0).accepted);
+  assert(p.measure(report, 86400000).accepted);
+  assert.equal(p.status(86400000).playback.played, 60000);
+});
+test("observed generation speed and reuse adjust priority without starvation", (t) => {
+  for (const reused of [0, 60000]) {
+    const { pool: p } = fixture(t);
+    for (let i = 0; i < 3; i++) {
+      p.enter(demand("done" + i), i * 1000);
+      const [ticket] = p.offer(i * 1000);
+      p.claim(ticket, i * 1000);
+      p.finish({ ...ticket, duration: 1 }, i * 1000 + 1000);
+    }
+    for (let i = 0; i < 6; i++)
+      p.measure(
+        { network: "test", values: [60000, reused, 1, 10, 5, 0, 0, 0] },
+        3000,
+      );
+    p.enter(demand("fresh"), 3000);
+    p.enter(demand("listen", 0), 10000);
+    assert.equal(p.pressure(10000, 1).stressed, !reused);
+    assert.equal(p.offer(10000)[0].job, reused ? "fresh" : "listen");
+  }
+});

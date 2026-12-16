@@ -197,6 +197,38 @@ async function serve(request, env) {
   return Response.json(status, { status: pending ? 202 : 503 });
 }
 
+async function measure(request, env) {
+  const length = Number(request.headers.get("content-length"));
+  if (!request.body || length > 128 || !env.POOL)
+    return new Response(null, { status: 400 });
+  let values;
+  try {
+    let n = 0;
+    const bytes = new Uint8Array(128);
+    for await (const chunk of request.body) {
+      bytes.set(chunk, n);
+      n += chunk.length;
+    }
+    values = JSON.parse(new TextDecoder().decode(bytes.subarray(0, n)));
+    if (
+      !Array.isArray(values) ||
+      values.length !== 8 ||
+      !values.every(Number.isSafeInteger)
+    )
+      throw Error("Invalid counters");
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+  const network = await hash(
+    (env.ELEVENLABS_API_KEY ?? "") +
+      ":" +
+      Math.floor(Date.now() / 60000) +
+      ":" +
+      (request.headers.get("CF-Connecting-IP") ?? "local"),
+  );
+  const { accepted } = await pool(env)("measure", { network, values });
+  return new Response(null, { status: accepted ? 204 : 400 });
+}
 export default {
   async fetch(request, env, ctx) {
     let response;
@@ -209,7 +241,10 @@ export default {
       response =
         request.method === "OPTIONS"
           ? new Response(null, { status: 204 })
-          : await serve(request, env);
+          : request.method === "POST" &&
+              new URL(request.url).pathname === "/v2/metrics"
+            ? await measure(request, env)
+            : await serve(request, env);
     } catch (error) {
       console.error({ event: "audio_request_failed" });
       const code =

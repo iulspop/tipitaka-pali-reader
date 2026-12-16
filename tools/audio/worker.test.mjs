@@ -82,6 +82,18 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   assert.equal((await get(9)).status, 404);
   assert.equal((await get("0?check=1")).status, 204);
   assert.equal(await db.prepare("SELECT * FROM attempts").first(), null);
+  const report = (values) =>
+    mf.dispatchFetch("https://audio.test/v2/metrics", {
+      method: "POST",
+      body: JSON.stringify(values),
+    });
+  assert.equal((await report([5000, 5000, 1, 400, 0, 0, 0, 0])).status, 204);
+  assert.equal((await report({ document: id })).status, 400);
+  assert.equal(
+    (await report([1, 0, 0, 0, 0, 0, 0, 0, "metadata"])).status,
+    400,
+  );
+  assert.equal(calls.length, 0);
   const answers = await Promise.all(
     Array.from({ length: 25 }, (_, i) => get(i % 2)),
   );
