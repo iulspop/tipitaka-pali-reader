@@ -30,17 +30,6 @@ async function api(request: Request, env: Bindings, path: string) {
     if (!r.ok) throw Error("Pool unavailable");
     return r.json<Record<string, unknown>>();
   }
-  if (path === "/api/trial" && request.method === "POST") {
-    const input = await request.json<{ name: string; confirm: string }>();
-    if (
-      input.name !== "discourse-stream" ||
-      input.confirm !== "private/trials/george-1/discourse-stream"
-    )
-      return new Response(null, { status: 400 });
-    return Response.json(
-      await pool("trial", { name: input.name, confirm: input.confirm }),
-    );
-  }
   if (path === "/api/status" && request.method === "GET") {
     const [status, current, legacy, plans] = await Promise.all([
       pool("status"),
