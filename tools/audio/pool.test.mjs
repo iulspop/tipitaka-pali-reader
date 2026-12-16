@@ -893,3 +893,76 @@ test("one thousand listeners share at most two foreground deadlines and one job"
   p.expire(33000);
   assert.equal(p.q("SELECT count(*) n FROM foreground")[0].n, 0);
 });
+
+test("deep waiting rooms share the daily total but claims recheck the ledger", async (t) => {
+  const { pool: p } = fixture(t);
+  p.q(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000)
+    INSERT INTO ledger(token,job,started,ended,state,chars,duration)
+    SELECT 't'||i,'a'||i,i,i+100,'done',50,1 FROM seq`);
+  p.q(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000)
+    INSERT INTO jobs(job,state,created,expires,ready,priority,owner,chars)
+    SELECT 'j'||i,'waiting',i,40000,i,1,'own'||i,50 FROM seq`);
+  p.q("UPDATE settings SET budget=500050");
+  const query = p.q;
+  let totals = 0;
+  p.q = (sql, ...args) => {
+    if (sql.includes("sum(chars),0")) totals++;
+    return query(sql, ...args);
+  };
+  const [offer] = p.offer(14000);
+  const { receipt } = p.progress("j2", 15000);
+  const start = performance.now();
+  for (let i = 0; i < 500; i++) {
+    assert.equal(p.renew({ receipt, priority: 1 }, 15001 + i).state, "waiting");
+  }
+  const joined = performance.now();
+  p.ctx.storage.setAlarm = async () => {};
+  for (let i = 0; i < 500; i++) {
+    p.expire(16000);
+    assert.equal(p.enter(demand("new" + i), 16000).state, "waiting");
+    await p.pump(16000);
+  }
+  t.diagnostic(
+    `500 polls ${Math.round(joined - start)} ms, 500 distinct joins ${Math.round(performance.now() - joined)} ms`,
+  );
+  assert.equal(totals, 1);
+  // Even if the in-memory snapshot is stale, a fresh claim must fail closed.
+  p.q(
+    "INSERT INTO ledger(token,started,state,chars) VALUES('extra',16001,'uncertain',50)",
+  );
+  assert.equal(p.claim(offer, 16002), null);
+  assert.equal(totals, 2);
+  assert.equal(p.renew({ receipt, priority: 1 }, 16003).state, "paused");
+});
+
+test("reservation snapshots follow refunds, reconciliation, budget edits and UTC rollover", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 1, budget: 50, enabled: true }, 0);
+  for (const [i, outcome] of [
+    { cached: true },
+    { failure: "provider_400_invalid" },
+    { failure: "provider_524_unknown" },
+  ].entries()) {
+    const now = i * 100;
+    assert.equal(p.limits(now).remaining, 50);
+    p.enter(demand("job" + i), now);
+    const [ticket] = p.offer(now);
+    assert(p.claim(ticket, now + 1));
+    assert.equal(p.limits(now + 2).remaining, 0);
+    p.finish({ ...ticket, ...outcome }, now + 3);
+    if (i === 2) {
+      assert.equal(p.limits(now + 4).remaining, 0);
+      assert.equal(restart().limits(now + 4).remaining, 0);
+      assert(p.reconcile({ ...ticket, decision: "confirmed_unbilled" }).ok);
+    }
+    assert.equal(p.limits(now + 5).remaining, 50);
+  }
+  p.enter(demand("final"), 300);
+  const [ticket] = p.offer(300);
+  assert(p.claim(ticket, 301));
+  p.finish(ticket, 302);
+  assert.equal(p.limits(303).remaining, 0);
+  p.configure({ capacity: 1, budget: 100, enabled: true }, 304);
+  assert.equal(p.limits(305).remaining, 50);
+  assert.equal(p.limits(86400000).remaining, 100);
+});

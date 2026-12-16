@@ -28,6 +28,7 @@ export class CapacityPool {
      priority INTEGER, token TEXT, deadline INTEGER, tries INTEGER DEFAULT 0,
      owner TEXT, chars INTEGER, doc TEXT, idx INTEGER, reason TEXT)`);
     this.q("CREATE INDEX IF NOT EXISTS waiting ON jobs(state,created)");
+    this.q("CREATE INDEX IF NOT EXISTS owner_demand ON jobs(owner,state)");
     this.q(`CREATE TABLE IF NOT EXISTS ledger(
      token TEXT PRIMARY KEY, job TEXT, started INTEGER, ended INTEGER, state TEXT,
      chars INTEGER, actual INTEGER, duration REAL, request_id TEXT, failure TEXT)`);
@@ -147,7 +148,7 @@ export class CapacityPool {
       "SELECT settings.*, cause AS hold, until_ms AS retryAt FROM settings LEFT JOIN provider_hold USING(id)",
     )[0];
   }
-  limits(now) {
+  limits(now, recheck = false) {
     const c = this.config;
     const slots = Math.min(
       // After a long provider outage, one fresh request tests recovery.
@@ -156,18 +157,23 @@ export class CapacityPool {
       c.observed ?? c.capacity,
       c.capacity,
     );
-    const spent =
-      c.budget == null
-        ? 0
-        : this.q(
-            "SELECT coalesce(sum(chars),0) n FROM ledger WHERE started>=? AND state NOT IN ('rejected','cached','confirmed_unbilled')",
-            now - (now % day),
-          )[0].n;
+    // Polls and new arrivals share one UTC-day total between ledger changes.
+    // A paid claim always reads SQLite again, even after a process restart
+    // or rollback. A lease expiry keeps the same reservation as running.
+    const since = now - (now % day);
+    if (c.budget != null && (recheck || this.reservations?.since !== since)) {
+      const { n } = this.q(
+        "SELECT coalesce(sum(chars),0) n FROM ledger WHERE started>=? AND state NOT IN ('rejected','cached','confirmed_unbilled')",
+        since,
+      )[0];
+      this.reservations = { since, spent: n };
+    }
     return {
       slots,
       enabled: !!c.enabled && now >= c.resume,
       paused: !c.enabled,
-      remaining: c.budget == null ? Infinity : c.budget - spent,
+      remaining:
+        c.budget == null ? Infinity : c.budget - this.reservations.spent,
     };
   }
   clearUnclaimed(now, expired) {
@@ -514,8 +520,8 @@ export class CapacityPool {
       now,
       now,
     )[0];
-    const { enabled, slots, remaining } = this.limits(now);
     if (!row) return null;
+    const { enabled, slots, remaining } = this.limits(now, true);
     this.forecast = null;
     if (
       job.startsWith(trialRoot) &&
@@ -541,6 +547,7 @@ export class CapacityPool {
       now + lease,
       job,
     );
+    this.reservations = null;
     this.q(
       "INSERT INTO ledger(token,job,started,state,chars) VALUES(?,?,?,'running',?)",
       token,
@@ -642,6 +649,7 @@ export class CapacityPool {
           : outcome === "cached"
             ? "done"
             : outcome;
+    this.reservations = null;
     this.q(
       "UPDATE ledger SET ended=?,state=?,failure=?,actual=?,duration=?,request_id=? WHERE token=?",
       now,
@@ -710,6 +718,7 @@ export class CapacityPool {
     )[0];
     if (!row) return { error: "No open attempt" };
     this.forecast = null;
+    this.reservations = null;
     this.q("UPDATE ledger SET state=? WHERE token=?", decision, token);
     if (decision === "confirmed_unbilled")
       this.q("DELETE FROM jobs WHERE token=? AND state='uncertain'", token);
