@@ -10,6 +10,7 @@ type Config = {
   observed: number | null;
   budget: number | null;
   resume: number;
+  hold?: "credits" | "access" | "rate" | null;
 };
 type Attempt = {
   token: string;
@@ -244,9 +245,13 @@ function Studio() {
             <div class="band">
               <span>
                 <b>
-                  {s().config.enabled
-                    ? "Generation enabled"
-                    : "Generation paused"}
+                  {!s().config.enabled
+                    ? "Generation paused"
+                    : s().config.resume > Date.now()
+                      ? "Provider cooldown"
+                      : s().config.hold
+                        ? "Checking recovery on demand"
+                        : "Generation enabled"}
                 </b>{" "}
                 · George Creative
               </span>
@@ -254,13 +259,24 @@ function Studio() {
                 {s().config.enabled ? "Pause paid work" : "Resume paid work"}
               </button>
             </div>
-            <Show when={jobs("uncertain") || s().config.resume > Date.now()}>
+            <Show when={jobs("uncertain")}>
+              <p role="alert">{jobs("uncertain")} unresolved charges.</p>
+            </Show>
+            <Show when={s().config.resume > Date.now() || s().config.hold}>
               <p role="alert">
-                {jobs("uncertain")} unresolved charges.{" "}
                 {s().config.resume > Date.now()
-                  ? "Provider cooldown until " +
-                    new Date(s().config.resume).toLocaleTimeString()
-                  : ""}
+                  ? (s().config.hold === "credits"
+                      ? "ElevenLabs reported insufficient credits. "
+                      : s().config.hold === "access"
+                        ? "ElevenLabs denied access. Check key permissions. "
+                        : "ElevenLabs requested a slowdown. ") +
+                    "Generation is on hold until " +
+                    new Date(s().config.resume).toLocaleString() +
+                    ". "
+                  : "The cooldown ended. "}
+                {s().config.hold &&
+                  "When enabled, one new request can run at a time until synthesis succeeds. "}
+                Saved audio remains available.
               </p>
             </Show>
             <div class="metrics">

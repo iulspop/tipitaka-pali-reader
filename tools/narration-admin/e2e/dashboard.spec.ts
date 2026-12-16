@@ -55,3 +55,18 @@ test("checks coverage on demand and retries only an expired publication",async (
  await page.setViewportSize({width:375,height:800})
  expect(await page.evaluate(()=>document.body.scrollWidth)).toBeLessThanOrEqual(375)
 })
+
+test("distinguishes depleted credits from recovery and operator pause",async({page})=>{
+ const config={capacity:3,enabled:1,budget:null,observed:5,resume:Date.now()+300000,hold:"credits"}
+ await page.route("**/api/status",route=>route.fulfill({json:{config,plans:1,documents:{},counts:[],attempts:[],legacy:[]}}))
+ await page.goto("/")
+ await expect(page.getByText("Provider cooldown",{exact:true})).toBeVisible()
+ await expect(page.getByRole("alert").filter({hasText:"insufficient credits"})).toContainText("Saved audio remains available")
+ config.resume=Date.now()-1
+ await page.reload()
+ await expect(page.getByText("Checking recovery on demand")).toBeVisible()
+ await expect(page.getByText(/one new request can run/)).toBeVisible()
+ config.enabled=0
+ await page.reload()
+ await expect(page.getByText("Generation paused",{exact:true})).toBeVisible()
+})
