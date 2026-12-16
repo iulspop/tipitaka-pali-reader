@@ -130,10 +130,37 @@ export async function merge(
   additions,
   expectedEtag,
 ) {
-  const current = await bucket.get("v2/current");
-  check(current && (!expectedEtag || current.etag === expectedEtag));
-  const index = await current.json();
-  const previous = index.documents[id];
+  // Five consumers can finish together. Rebase automatic additions only.
+  // A caller with a pinned source must revalidate it before a retry.
+  let staged;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = await bucket.get("v2/current");
+    check(current && (!expectedEtag || current.etag === expectedEtag));
+    const index = await current.json();
+    const previous = index.documents[id];
+    if (!staged || staged.previous !== previous) {
+      const next = await appendEntries(
+        bucket,
+        previous,
+        id,
+        document,
+        count,
+        additions,
+      );
+      if (next === previous) return previous;
+      staged = { previous, next };
+    }
+    index.documents[id] = staged.next;
+    const written = await bucket.put("v2/current", JSON.stringify(index), {
+      onlyIf: { etagMatches: current.etag },
+    });
+    if (written) return staged.next;
+    if (expectedEtag) break;
+  }
+  throw Error("Concurrent publication");
+}
+
+async function appendEntries(bucket, previous, id, document, count, additions) {
   const performance = await hash(encode(JSON.stringify(recipe)));
   const manifest = previous
     ? await read(bucket, "v2/", previous)
@@ -159,14 +186,9 @@ export async function merge(
     }
   }
   if (!changed) return previous;
-  const next = await put(bucket, manifest);
-  index.documents[id] = next;
-  const written = await bucket.put("v2/current", JSON.stringify(index), {
-    onlyIf: { etagMatches: current.etag },
-  });
-  if (!written) throw Error("Concurrent publication");
-  return next;
+  return put(bucket, manifest);
 }
+
 export async function publishBatch(
   bucket,
   release,
