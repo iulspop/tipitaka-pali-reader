@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         - asset: Roboto-Regular.ttf
 ''')
     (stage / 'pubspec.yaml').write_text(''.join(line for line in spec.splitlines(True)
-        if 'assets/database/' not in line and not line.startswith(('  sherpa_onnx:', '  audioplayers:'))))
+        if 'assets/database/' not in line and not line.startswith(('  sherpa_onnx:', '  audioplayers:', '  opus_codec:'))))
     shutil.copy(root / 'pubspec.lock', stage)
     subprocess.run(['flutter', 'pub', 'get', '--offline'], cwd=stage, check=True)
     subprocess.run(['flutter', 'build', 'web', '--no-pub', '--no-wasm-dry-run',

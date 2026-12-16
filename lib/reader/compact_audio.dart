@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'eleven.dart';
-import 'opus_stub.dart' if (dart.library.js_interop) 'opus_web.dart';
+import 'opus_native.dart' if (dart.library.js_interop) 'opus_web.dart';
 
 typedef OpusDecoder = Future<Float32List> Function(Uint8List ogg);
 

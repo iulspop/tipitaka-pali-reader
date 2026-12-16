@@ -272,7 +272,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   late final eleven = widget.elevenFactory();
   late final narrationStore = widget.audioUrl == readerAudioUrl && managedAudio
       ? NarrationStore(widget.audioUrl, eleven.client, () => offlineSpeech,
-          compact: kIsWeb && Uri.base.queryParameters['audio'] != 'pcm')
+          compact: !kIsWeb || Uri.base.queryParameters['audio'] != 'pcm')
       : null;
   late final cloudAudio =
       CloudAudio(widget.audioUrl, eleven.client, store: narrationStore);
