@@ -51,3 +51,36 @@ test("review an alternative and record a private note without publishing", async
   await expect(page.getByText("Check the vowel")).toBeVisible();
   expect(notes).toHaveLength(1);
 });
+test("sample denominators and unknown billing stay distinct", async ({
+  page,
+}) => {
+  await page.route("**/api/status", (route) =>
+    route.fulfill({
+      json: {
+        config: { enabled: 1, capacity: 1 },
+        plans: 1,
+        documents: {},
+        counts: [],
+        attempts: [],
+        legacy: [],
+        usage: { submitted: 120, reported: null, attempts: 1, measured: 0 },
+        pressure: { stressed: true, speed: 2 },
+        playback: {
+          played: 60000,
+          reused: 15000,
+          starts: 2,
+          latency: 4000,
+          transitions: 10,
+          stalls: 1,
+          stalled: 340,
+          fallback: 1,
+        },
+      },
+    }),
+  );
+  await page.goto("/");
+  await expect(page.getByText("25.0%")).toBeVisible();
+  await expect(page.getByText("10.0%")).toBeVisible();
+  await expect(page.getByText(/No reported cost/)).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Queue under pressure");
+});

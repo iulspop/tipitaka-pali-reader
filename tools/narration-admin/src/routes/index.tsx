@@ -22,6 +22,24 @@ type Attempt = {
   request_id: string | null;
 };
 type Status = {
+  playback?: {
+    played: number | null;
+    reused: number | null;
+    starts: number | null;
+    latency: number | null;
+    transitions: number | null;
+    stalls: number | null;
+    stalled: number | null;
+    fallback: number | null;
+  };
+  pressure?: { stressed: boolean; speed: number | null; demand: number };
+  usage?: {
+    submitted: number | null;
+    reported: number | null;
+    measured: number;
+    attempts: number;
+    seconds: number | null;
+  };
   config: Config;
   counts: { state: string; n: number; oldest: number }[];
   attempts: Attempt[];
@@ -44,6 +62,89 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   if (!r.ok)
     throw Error("Could not complete this request. Check access and try again.");
   return r.json();
+}
+const ratio = (
+  n: number | null,
+  d: number | null,
+  multiplier: number,
+  suffix: string,
+) => (d && n !== null ? ((n / d) * multiplier).toFixed(1) + suffix : "—");
+function Playback(props: { status: Status }) {
+  const wait = () =>
+    props.status.counts.find((row) => row.state === "waiting")?.oldest;
+  const age = () =>
+    wait() ? Math.max(0, Math.round((Date.now() - wait()!) / 1000)) : 0;
+  return (
+    <section>
+      <h2>Listening · last 24 hours</h2>
+      <Show when={props.status.pressure?.stressed || age() > 60}>
+        <p role="alert">
+          Queue under pressure. Oldest wait {age()} s. Check provider response
+          times and credit availability.
+        </p>
+      </Show>
+      <Show when={props.status.playback}>
+        {(p) => (
+          <>
+            <Show
+              when={p().played || p().fallback || p().starts}
+              fallback={<p>No playback reports yet.</p>}
+            >
+              <div class="metrics">
+                <For
+                  each={[
+                    ["Minutes", ((p().played ?? 0) / 60000).toFixed(1)],
+                    ["Reused", ratio(p().reused, p().played, 100, "%")],
+                    [
+                      "First group",
+                      ratio(p().latency, p().starts, 0.001, " s"),
+                    ],
+                    ["Stalls", ratio(p().stalls, p().transitions, 100, "%")],
+                    [
+                      "Stalled time",
+                      ((p().stalled ?? 0) / 1000).toFixed(1) + " s",
+                    ],
+                    ["Fallbacks", fmt(p().fallback ?? 0)],
+                  ]}
+                >
+                  {(entry) => (
+                    <div>
+                      <small>{entry[0]}</small>
+                      <strong>{entry[1]}</strong>
+                    </div>
+                  )}
+                </For>
+              </div>
+              <p>
+                Opt-in sample · {fmt(p().starts ?? 0)} starts and{" "}
+                {fmt(p().transitions ?? 0)} group changes. First group measures
+                average audio fetch time. Stalls count waits over 250 ms between
+                groups. Reuse measures completed listening time served from
+                cache.
+              </p>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={props.status.usage}>
+        {(u) => (
+          <p>
+            {fmt(u().submitted ?? 0)} characters submitted ·{" "}
+            {u().reported == null
+              ? "No reported cost"
+              : fmt(u().reported!) + " reported credits"}{" "}
+            across {u().measured} of {u().attempts} attempts ·{" "}
+            {((u().seconds ?? 0) / 60).toFixed(1)} audio minutes generated.
+          </p>
+        )}
+      </Show>
+      <p>
+        Oldest wait {age()} s · Recent generation speed{" "}
+        {props.status.pressure?.speed?.toFixed(1) ?? "unknown"}
+        {props.status.pressure?.speed ? "× real time" : ""}
+      </p>
+    </section>
+  );
 }
 function Studio() {
   const [status, setStatus] = createSignal<Status>(),
@@ -161,6 +262,7 @@ function Studio() {
                 )}
               </For>
             </div>
+            <Playback status={s()} />
             <section>
               <h2>Capacity</h2>
               <form
