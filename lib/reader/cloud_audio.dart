@@ -108,6 +108,7 @@ class CloudAudio {
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
       final check = uri.replace(queryParameters: {'check': '1'});
       final elapsed = Stopwatch()..start();
+      String? receipt;
       for (var i = 0; elapsed.elapsed.inMinutes < 10; i++) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
@@ -118,9 +119,22 @@ class CloudAudio {
         final target = intent == 'start'
             ? uri
             : uri.replace(queryParameters: {'intent': intent});
-        final response = await client
-            .post(i == 0 ? check : target)
-            .timeout(const Duration(minutes: 2));
+        final ticket = receipt;
+        final response = ticket == null
+            ? await client
+                .post(i == 0 ? check : target)
+                .timeout(const Duration(minutes: 2))
+            : await client
+                .post(Uri.parse('$endpoint/v2/wait?intent=$intent'),
+                    body: ticket)
+                .timeout(const Duration(seconds: 12));
+        if (ticket != null &&
+            (response.statusCode == 204 || response.statusCode == 404)) {
+          // Completed, expired or rolled back to a server without receipts.
+          // Resolve the passage again, including any remaining split pieces.
+          receipt = null;
+          continue;
+        }
         if (i == 0 && response.statusCode == 204) {
           clip.missed = true;
           clip.generating = true;
@@ -130,17 +144,18 @@ class CloudAudio {
         if (response.statusCode == 202) {
           final status =
               response.bodyBytes.isEmpty ? {} : jsonDecode(response.body);
+          receipt = status['receipt'] as String?;
           final queued =
               status['state'] == 'waiting' || status['state'] == 'offered';
           final seconds = status['seconds'];
           clip.waiting = queued
               ? (seconds is int && seconds > 0
-                  ? 'Waiting for George · about ${seconds}s'
+                  ? 'Queue · about ${seconds}s until generation'
                   : 'Waiting for George…')
               : null;
           _update(clip);
           final delay =
-              queued && seconds is int ? (seconds ~/ 4).clamp(1, 8) : 1;
+              queued ? (seconds is int ? (seconds ~/ 4).clamp(1, 8) : 3) : 1;
           await Future.any([
             Future<void>.delayed(Duration(seconds: delay)),
             clip.fallback.future

@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
@@ -54,6 +57,54 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     expect(requests, 2);
   });
+  for (final complete in [204, 404]) {
+    testWidgets(
+        'wait receipt stays separate from catalog and resumes on $complete',
+        (tester) async {
+      var probes = 0, polls = 0;
+      final requests = <Request>[];
+      final text = plan.groups.single.text;
+      final header =
+          utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        requests.add(r);
+        if (r.url.path == '/v2/wait') {
+          polls++;
+          if (polls == 1)
+            return Response('{"state":"running","receipt":"anonymous"}', 202);
+          return Response('', complete);
+        }
+
+        if (r.url.query == 'check=1') return Response('', 204);
+        probes++;
+        if (probes == 1)
+          return Response(
+              '{"state":"waiting","receipt":"anonymous","seconds":8}', 202);
+        return Response.bytes([
+          ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+          ...header,
+          ...Uint8List(text.length * 480)
+        ], 200);
+      }));
+      final result = audio.playFrom(plan, 0, () => true);
+      await tester.pump();
+      expect(audio.waiting.value, contains('8s until generation'));
+      await tester.pump(const Duration(seconds: 2));
+      expect(audio.waiting.value, isNull);
+      expect(audio.generating.value, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expect((await result).bounds, isNotEmpty);
+      expect(probes, 2);
+      expect(polls, 2);
+      expect(
+          requests.map((r) => r.body), ['', '', 'anonymous', 'anonymous', '']);
+      for (final r in requests) {
+        expect(r.url.toString(), isNot(contains('anonymous')));
+        if (r.body.isNotEmpty) expect(r.url.queryParameters['intent'], 'start');
+      }
+      expect(audio.generating.value, isFalse);
+    });
+  }
   testWidgets('a seek during a cache probe never asks for synthesis',
       (tester) async {
     var requests = 0;
