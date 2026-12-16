@@ -11,9 +11,20 @@ import config from "./cloudflare.config.ts";
 const parsed = InputConfigSchema.parse(config);
 // Plugin 1.x predates cf's build output format. Export the compiled module
 // through Cloudflare's writer so dev and deploy use the same configuration.
+// cf describes exports separately. Wrangler needs the local binding
+// and a stable, append-only SQLite migration in the deploy artifact.
+const deploy = convertToWranglerConfig(parsed);
+for (const binding of deploy.durable_objects.bindings) {
+  if (binding.script_name === deploy.name) delete binding.script_name;
+}
+delete deploy.exports;
+deploy.migrations = [
+  { tag: "capacity-v1", new_sqlite_classes: ["CapacityPool"] },
+];
+
 export default {
   plugins: [
-    cloudflare({ config: convertToWranglerConfig(parsed) }),
+    cloudflare({ config: deploy }),
     {
       name: "cf-output",
       async writeBundle(_, files) {

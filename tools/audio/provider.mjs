@@ -14,7 +14,7 @@ export const recipe = {
 
 export class NarrationError extends Error {}
 
-export async function generate(env, key, text) {
+export async function generate(env, key, text, report = {}) {
   const { model_id, seed, settings, voice_id, format } = recipe;
   const result = await fetch(
     "https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=" +
@@ -35,6 +35,14 @@ export async function generate(env, key, text) {
       }),
     },
   );
+  function integer(name) {
+    const value = result.headers.get(name);
+    return value !== null && /^\d{1,9}$/.test(value) ? Number(value) : null;
+  }
+  report.maximum = integer("maximum-concurrent-requests");
+  report.actual = integer("character-cost");
+  report.requestId = result.headers.get("request-id")?.slice(0, 128) ?? null;
+  report.retryAfter = integer("retry-after") ?? 0;
   if (!result.ok) {
     const details = (await result.json().catch(() => null))?.detail;
     // Never persist provider messages, which may include account data.
@@ -159,6 +167,46 @@ export async function segment(bucket, take, start, length) {
         controller.enqueue(new Uint8Array(await part.arrayBuffer()));
         offset += length;
         if (offset === right) controller.close();
+      },
+    }),
+  );
+}
+
+// Compose long groups without copying PCM or rewriting their paid masters.
+export function joinedSegment(bucket, parts, length) {
+  const times = [];
+  let bytes = 0;
+  for (const { start, take } of parts) {
+    while (times.length < start) times.push(bytes / 48000);
+    for (const time of take.starts)
+      times.push((bytes + Math.min(take.size, time * 48000)) / 48000);
+    bytes += take.size;
+  }
+  while (times.length < length) times.push(bytes / 48000);
+  if (times.length !== length || !bytes) throw Error("Invalid split alignment");
+  const header = new TextEncoder().encode(JSON.stringify(times));
+  const count = new DataView(new ArrayBuffer(4));
+  count.setUint32(0, header.length);
+  let index = 0,
+    offset = 0;
+  return new Response(
+    new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array(count.buffer));
+        c.enqueue(header);
+      },
+      async pull(c) {
+        const { take } = parts[index];
+        const chunk = await bucket.get(take.prefix + "/" + offset / blockSize);
+        if (!chunk || chunk.size !== Math.min(blockSize, take.size - offset))
+          throw Error("Missing PCM");
+        c.enqueue(new Uint8Array(await chunk.arrayBuffer()));
+        offset += chunk.size;
+        if (offset === take.size) {
+          offset = 0;
+          index++;
+        }
+        if (index === parts.length) c.close();
       },
     }),
   );

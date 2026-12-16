@@ -1,5 +1,14 @@
+import { pool } from "./pool.mjs";
+export { CapacityPool } from "./pool.mjs";
+import { batches, splitInput } from "./batches.mjs";
 import { deliver } from "./delivery.mjs";
-import { generate, recipe, segment, NarrationError } from "./provider.mjs";
+import {
+  joinedSegment,
+  generate,
+  recipe,
+  segment,
+  NarrationError,
+} from "./provider.mjs";
 
 async function hash(value) {
   const bytes = await crypto.subtle.digest(
@@ -53,37 +62,60 @@ export const keyFor = async (text) =>
   "takes/" + (await hash(JSON.stringify([recipe, text])));
 const read = async (env, key) => (await env.AUDIO.get(key))?.json();
 
-async function acquire(env, key, text) {
-  if (!env.ELEVENLABS_API_KEY) return 503;
-  // Reserve the take atomically across listeners and queue deliveries.
-  const result = await env.DB.prepare(
-    `
-    INSERT INTO attempts(job, chars)
-    SELECT ?1, ?2 WHERE NOT EXISTS
-      (SELECT 1 FROM attempts WHERE job=?1 AND failure IS NULL AND started > unixepoch()-900)
-    RETURNING id`,
-  )
-    .bind(key, text.length)
-    .first();
-  if (!result) return 202;
-  // Close the race with a completion between the initial read and reservation.
+function batchFor(doc, index) {
+  if (doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500)
+    return {
+      text: doc.chapters[0].text,
+      start: 0,
+      offset: doc.chapters[0].offsets.get(index),
+    };
+  const batch = batches(doc.groups, "progressive").find(
+    (b) => b.start <= index && index < b.end,
+  );
+  let offset = 0;
+  for (let i = batch.start; i < index; i++) offset += doc.groups[i].length + 2;
+  return { ...batch, offset };
+}
+
+async function consume(env, ticket) {
+  // A retired V1 chain must never resume an entire book.
+  if (!ticket?.token || !ticket.job) return;
+  const call = pool(env);
+  const claim = await call("claim", ticket);
+  if (!claim) return;
+  const report = { ...ticket };
+  let attempt;
   try {
-    return (await read(env, key)) ?? (await generate(env, key, text));
+    const doc = await catalog(env, claim.doc);
+    const [index, start, length] = JSON.parse(claim.idx);
+    const text = length
+      ? doc.groups[index].slice(start, start + length)
+      : batchFor(doc, index).text;
+    if ((await keyFor(text)) !== ticket.job) throw Error("Plan changed");
+    if (await read(env, ticket.job)) {
+      report.cached = true;
+    } else {
+      attempt = await env.DB.prepare(
+        "INSERT INTO attempts(job, chars) VALUES (?,?) RETURNING id",
+      )
+        .bind(ticket.job, text.length)
+        .first();
+      const take = await generate(env, ticket.job, text, report);
+      report.duration = take.size / 48000;
+    }
   } catch (error) {
-    const failure =
-      error instanceof NarrationError
-        ? error.message
-        : error instanceof SyntaxError
-          ? "decode"
-          : error instanceof TypeError
-            ? "transport"
-            : "generation";
-    await env.DB.prepare("UPDATE attempts SET failure=? WHERE id=?")
-      .bind(failure, result.id)
-      .run();
-    console.error({ event: "generation_failed", failure });
-    throw new NarrationError(failure);
+    report.failure =
+      error instanceof NarrationError ? error.message : "transport_or_storage";
+    if (report.failure.startsWith("provider_413_") && attempt) {
+      await env.AUDIO.put("splits/" + ticket.job, "true");
+    }
+    if (attempt)
+      await env.DB.prepare("UPDATE attempts SET failure=? WHERE id=?")
+        .bind(report.failure, attempt.id)
+        .run()
+        .catch(() => {});
   }
+  await call("finish", report);
 }
 
 async function serve(request, env) {
@@ -102,43 +134,67 @@ async function serve(request, env) {
   if (master)
     return segment(env.AUDIO, master, chapter.offsets.get(index), group.length);
   const shortKey = await keyFor(group);
-  const cached = await read(env, shortKey);
-  // Return hits directly. Let the player signal generation before a cold POST.
-  if (!cached && searchParams.get("check") === "1")
-    return new Response(null, { status: 204 });
-  // Enqueue the full document only after a successful start.
-  const take = cached ?? (await acquire(env, shortKey, group));
-  if (typeof take === "number") return new Response(null, { status: take });
-  if (
-    env.ELEVENLABS_API_KEY &&
-    (group !== chapter.text || doc.chapters.length > 1)
-  ) {
-    // One chain per document, even if many listeners seek around at once.
-    const chain = await hash(JSON.stringify([recipe, id]));
-    const slot = await env.DB.prepare(
-      `
-      INSERT INTO chains(id,started) VALUES (?,unixepoch())
-      ON CONFLICT(id) DO UPDATE SET started=excluded.started
-      WHERE started < unixepoch()-900 RETURNING started
-    `,
-    )
-      .bind(chain)
-      .first();
-    if (slot) {
-      try {
-        await env.JOBS.send({
-          id,
-          chain,
-          first: doc.chapters.indexOf(chapter),
-          step: 0,
-        });
-      } catch {
-        await env.DB.prepare("DELETE FROM chains WHERE id=?").bind(chain).run();
-        console.error({ event: "queue_unavailable" });
-      }
-    }
+  const cached = shortKey === key ? null : await read(env, shortKey);
+  if (cached) return segment(env.AUDIO, cached, 0, group.length);
+  const batch = batchFor(doc, index);
+  let job = await keyFor(batch.text);
+  if (job !== key && job !== shortKey) {
+    const ready = await read(env, job);
+    if (ready) return segment(env.AUDIO, ready, batch.offset, group.length);
   }
-  return segment(env.AUDIO, take, 0, group.length);
+  let chars = batch.text.length,
+    locator = [index];
+  if (batch.oversize || (await read(env, "splits/" + job))) {
+    const pieces = splitInput(group);
+    const recordings = [];
+    while (pieces.length) {
+      const piece = pieces.shift();
+      job = await keyFor(piece.text);
+      const take = await read(env, job);
+      if (take) {
+        recordings.push({ start: piece.start, take });
+        continue;
+      }
+      if (piece.text.length > 512 && (await read(env, "splits/" + job))) {
+        const smaller = splitInput(
+          piece.text,
+          Math.ceil(piece.text.length / 2),
+        );
+        pieces.unshift(
+          ...smaller.map((p) => ({ ...p, start: piece.start + p.start })),
+        );
+        continue;
+      }
+      chars = piece.text.length;
+      locator = [index, piece.start, chars];
+      break;
+    }
+    if (locator.length === 1)
+      return joinedSegment(env.AUDIO, recordings, group.length);
+  }
+  if (searchParams.get("check") === "1")
+    return new Response(null, { status: 204 });
+  if (!env.ELEVENLABS_API_KEY || !env.POOL)
+    return new Response(null, { status: 503 });
+  const owner = await hash(
+    env.ELEVENLABS_API_KEY +
+      ":" +
+      Math.floor(Date.now() / 86400000) +
+      ":" +
+      (request.headers.get("CF-Connecting-IP") ?? "local"),
+  );
+  const intent = searchParams.get("intent");
+  const priority = intent === "stall" ? 0 : intent === "prefetch" ? 2 : 1;
+  const status = await pool(env)("enter", {
+    job,
+    doc: id,
+    idx: JSON.stringify(locator),
+    chars,
+    priority,
+    owner,
+  });
+  const pending = ["waiting", "running", "offered"].includes(status.state);
+  return Response.json(status, { status: pending ? 202 : 503 });
 }
 
 export default {
@@ -167,25 +223,6 @@ export default {
     return response;
   },
   async queue(batch, env) {
-    for (const message of batch.messages) {
-      const { id, chain, first, step } = message.body;
-      const doc = await catalog(env, id);
-      if (!doc) continue;
-      const n = doc.chapters.length;
-      const { text } = doc.chapters[(first + step) % n];
-      const key = await keyFor(text);
-      const take = (await read(env, key)) ?? (await acquire(env, key, text));
-      if (typeof take === "number") {
-        if (take === 202) message.retry({ delaySeconds: 900 });
-        else console.warn({ event: "audio_paused", status: take });
-        continue;
-      }
-      if (step + 1 < n) {
-        await env.DB.prepare("UPDATE chains SET started=unixepoch() WHERE id=?")
-          .bind(chain)
-          .run();
-        await env.JOBS.send({ id, chain, first, step: step + 1 });
-      }
-    }
+    for (const message of batch.messages) await consume(env, message.body);
   },
 };

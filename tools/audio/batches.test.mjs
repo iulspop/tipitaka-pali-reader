@@ -21,3 +21,16 @@ test("isolate oversized groups and keep short works together", () => {
     [false, true, false],
   );
 });
+
+import { splitInput } from "./batches.mjs";
+test("oversized groups cut at natural boundaries without breaking Unicode or offsets", () => {
+  const first = "ā".repeat(3000);
+  const text = first + "\n\n" + "😄".repeat(3000) + " is long.";
+  const parts = splitInput(text);
+  assert.equal(parts[0].text, first);
+  assert.equal(parts[1].start, 3002);
+  for (const p of parts) {
+    assert(p.text.length <= 4500 && p.text.isWellFormed());
+    assert.equal(text.slice(p.start, p.start + p.text.length), p.text);
+  }
+});

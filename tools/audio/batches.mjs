@@ -40,3 +40,29 @@ export function batches(groups, policy = "stable", sections = new Set()) {
   }
   return result;
 }
+
+// Split only on a known size rejection or before submission. Keep separator
+// characters in the original UTF-16 coordinate system used by the player.
+export function splitInput(text, limit = 4500) {
+  const parts = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(text.length, start + limit);
+    if (end < text.length) {
+      const slice = text.slice(start, end);
+      const lower = Math.floor(limit * 0.55);
+      for (const pattern of [/\n\n/g, /[.!?。]\s+/gu, /\s+/gu]) {
+        const match = [...slice.matchAll(pattern)].at(-1);
+        if (match && match.index >= lower) {
+          end = start + match.index + match[0].length;
+          break;
+        }
+      }
+      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    }
+    const raw = text.slice(start, end);
+    const clean = raw.trim();
+    if (clean) parts.push({ start: start + raw.indexOf(clean), text: clean });
+    start = end;
+  }
+  return parts;
+}

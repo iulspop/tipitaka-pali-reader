@@ -1,4 +1,9 @@
-import { bindings, defineConfig, triggers } from "@cloudflare/config";
+import {
+  bindings,
+  exports as workerExports,
+  defineConfig,
+  triggers,
+} from "@cloudflare/config";
 
 export default defineConfig({
   worker: {
@@ -6,7 +11,14 @@ export default defineConfig({
     entrypoint: "./worker.mjs",
     compatibilityDate: "2026-09-21",
     observability: { enabled: true, traces: { enabled: true } },
+    exports: {
+      CapacityPool: workerExports.durableObject({ storage: "sqlite" }),
+    },
     env: {
+      POOL: bindings.durableObject({
+        worker: "tpr-audio",
+        exportName: "CapacityPool",
+      }),
       AUDIO: bindings.r2({ name: "tpr-audio" }),
       DB: bindings.d1({
         name: "tpr-audio",
@@ -17,7 +29,7 @@ export default defineConfig({
     triggers: [
       triggers.queue({
         name: "tpr-narration",
-        maxConcurrency: 1,
+        maxConcurrency: 10,
         maxBatchSize: 1,
         maxBatchTimeout: 1,
         maxRetries: 2,

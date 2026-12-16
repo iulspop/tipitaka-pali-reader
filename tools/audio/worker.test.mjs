@@ -5,15 +5,17 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Miniflare } from "miniflare";
 
-test("keyless requests share previews and one background bilingual performance", async (t) => {
+test("concurrent keyless listeners share one bounded bilingual performance", async (t) => {
   const groups = ["Bhikkhū\n\nMonks", "Ānanda\n\nFriend"];
   const calls = [];
-  let authorized = false;
+  let active = 0,
+    peak = 0;
   const mf = new Miniflare({
     modules: true,
     scriptPath: "worker.mjs",
     compatibilityDate: "2026-07-30",
     bindings: { ELEVENLABS_API_KEY: "fake" },
+    durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
     d1Databases: ["DB"],
     r2Buckets: ["AUDIO"],
     queueProducers: { JOBS: "jobs" },
@@ -21,16 +23,9 @@ test("keyless requests share previews and one background bilingual performance",
       jobs: { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 0 },
     },
     outboundService: async (req) => {
-      if (!authorized)
-        return Response.json(
-          {
-            detail: {
-              status: "missing_permissions",
-              message: "API key private_info lacks permission text_to_speech",
-            },
-          },
-          { status: 401 },
-        );
+      peak = Math.max(++active, peak);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      active--;
       const { inputs, settings, model_id } = await req.json();
       assert.equal(settings.stability, 0);
       assert.equal(model_id, "eleven_v4");
@@ -87,31 +82,29 @@ test("keyless requests share previews and one background bilingual performance",
   assert.equal((await get(9)).status, 404);
   assert.equal((await get("0?check=1")).status, 204);
   assert.equal(await db.prepare("SELECT * FROM attempts").first(), null);
-  const denied = await get(0);
-  assert.equal(denied.status, 502);
-  assert.deepEqual(await denied.json(), {
-    code: "provider_401_missing_permissions_text_to_speech",
-  });
-  assert.equal(
-    (await db.prepare("SELECT failure FROM attempts").first()).failure,
-    "provider_401_missing_permissions_text_to_speech",
+  const answers = await Promise.all(
+    Array.from({ length: 25 }, (_, i) => get(i % 2)),
   );
-  // A rejected request must not lock playback after permissions are corrected.
-  authorized = true;
-  const pair = await Promise.all([get(0), get(0)]);
-  const preview = pair.find((r) => r.status === 200);
-  assert.ok(preview, pair.map((r) => r.status).join(","));
-  assert.equal(Buffer.from(await preview.arrayBuffer()).at(-1), 1);
-  for (let i = 0; i < 100; i++) {
-    if ((await bucket.list({ prefix: "takes/" })).objects.length === 5) break;
-    await new Promise((r) => setTimeout(r, 50));
+  assert(
+    answers.every((r) => [200, 202].includes(r.status)),
+    answers.map((r) => r.status).join(","),
+  );
+  async function untilReady(url) {
+    for (let i = 0; i < 150; i++) {
+      const response = await mf.dispatchFetch(url + "?check=1", {
+        method: "POST",
+      });
+      if (response.status === 200) return response;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.fail("Recording did not appear");
   }
-  const response = await get("1?check=1");
+  const response = await untilReady("https://audio.test/v1/" + id + "/1");
   const data = Buffer.from(await response.arrayBuffer());
   const end = data.readUInt32BE() + 4;
   assert.equal(JSON.parse(data.subarray(4, end)).length, groups[1].length);
   assert.equal(data.at(-1), 3);
-  assert.deepEqual(calls, [groups[0], groups.join("\n\n")]);
+  assert.deepEqual(calls, [groups.join("\n\n")]);
   await db
     .prepare("INSERT INTO attempts(job, chars) VALUES ('other',25001)")
     .run();
@@ -125,8 +118,10 @@ test("keyless requests share previews and one background bilingual performance",
         method: "POST",
       })
     ).status,
-    200,
+    202,
   );
+  await untilReady("https://audio.test/v1/" + updated + "/0");
+  assert.equal(peak, 1);
   assert.equal(calls.at(-1), "New translation");
 });
 
@@ -167,4 +162,61 @@ test("V2 immutable delivery needs no provider, queue, catalog or admission", asy
     "no-store",
   );
   assert.equal(calls, 0);
+});
+
+test("413 re-plans only the rejected input and assembles a replay without additional calls", async (t) => {
+  const calls = [];
+  const mf = new Miniflare({
+    modules: true,
+    scriptPath: "worker.mjs",
+    compatibilityDate: "2026-07-30",
+    bindings: { ELEVENLABS_API_KEY: "fake" },
+    d1Databases: ["DB"],
+    r2Buckets: ["AUDIO"],
+    durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
+    queueProducers: { JOBS: "jobs" },
+    queueConsumers: { jobs: { maxBatchSize: 1, maxBatchTimeout: 0 } },
+    outboundService: async (req) => {
+      const {
+        inputs: [{ text }],
+      } = await req.json();
+      calls.push(text.length);
+      if (text.length > 600) return Response.json({}, { status: 413 });
+      return Response.json({
+        audio_base64: Buffer.alloc(48000, 1).toString("base64"),
+        alignment: {
+          characters: [...text],
+          character_start_times_seconds: [...text].map((_, i) => i / 1000),
+        },
+      });
+    },
+  });
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  for (const name of ["0001_audio", "0002_failure", "0003_catalog"])
+    for (const sql of readFileSync("migrations/" + name + ".sql", "utf8").split(
+      ";",
+    ))
+      if (sql.trim()) await db.prepare(sql).run();
+  const text = "a".repeat(500) + "\n\n" + "b".repeat(500);
+  const raw = JSON.stringify([text]);
+  const id = createHash("sha256").update(raw).digest("hex");
+  await (await mf.getR2Bucket("AUDIO")).put("catalog/" + id, raw);
+  const read = () =>
+    mf.dispatchFetch("https://test/v1/" + id + "/0", { method: "POST" });
+  for (let i = 0; i < 120; i++) {
+    const r = await read();
+    if (r.status === 200) break;
+    assert.equal(r.status, 202);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  const response = await read();
+  assert.equal(response.status, 200);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const end = bytes.readUInt32BE() + 4;
+  const times = JSON.parse(bytes.subarray(4, end));
+  assert.equal(times.length, text.length);
+  assert.equal(times[502], 1);
+  assert.equal(bytes.length - end, 96000);
+  assert.deepEqual(calls, [1002, 500, 500]);
 });
