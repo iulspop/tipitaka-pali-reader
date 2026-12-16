@@ -221,3 +221,17 @@ TPR_TEST_LIBOPUS="$PWD/build/macos/Build/Products/Debug/tipitaka_pali_reader.app
 ### 32 kbps delivery default
 
 Worker `f9c3aebe-8534-4aa4-96cd-ef1c0c9eff00` uses 32 kbps mono Opus VBR for new incremental previews and published packets. The local FFmpeg preview uses the same target. Existing variants and offline caches retain their original bitrate. PCM masters, timing and production cuts are unchanged. To revert future encodes, restore DEFAULT_OPUS_BITRATE to 64000 and redeploy the audio Worker.
+
+#### Existing recordings
+
+The December 16 conversion used the delivery-only `compact` queue path, starting with SN 1.8. Each job read the selected PCM groups and timing maps. No provider requests or master replacements were needed. The scope is the primary recording of each populated group. Alternate takes, previous immutable packets and offline copies are retained. A new download can use the smaller packets.
+
+To verify from the repository root, pass a local copy of the R2 `v2/current` index to the following command with the matching private catalog maps available. Node 24 and the audio package dependencies are required. The verifier downloads any missing PCM assets, checks their hashes, reproduces every 32 kbps packet, compares references and sample counts, and downloads one packet per document as a retrieval check. It writes only to the local build directory.
+
+```sh
+node tools/audio/verify-recode.mjs path/to/current.json
+```
+
+At queue drain all 56 documents and 555 populated groups matched the independently encoded 32 kbps references. All 2,798 packet hashes and lengths matched, totaling 53,049,248 bytes and 312,441,600 samples. A public fetch of one packet per document passed SHA-256 and sample count checks. The master index was unchanged.
+
+For a delivery rollback, use the previous variant manifest for each unchanged master. Check the live master hash first and condition the selector write on the current ETag so newer recordings stay selected. To bypass Opus on a single client use the PCM override.
