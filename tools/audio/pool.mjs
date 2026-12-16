@@ -3,7 +3,8 @@ import { reviewDemand } from "./candidate.mjs";
 import { accountCeiling } from "./account.mjs";
 // One SQLite-backed object per provider account. No public route to this class.
 // A queue message is a revocable offer. Only claim() can start a paid attempt.
-const reserved = "state NOT IN ('rejected','cached','confirmed_unbilled')";
+const reserved =
+  "state NOT IN ('rejected','cached','confirmed_unbilled','not_submitted')";
 // Receipts live for 30 s across disconnects. Launch only on recent demand:
 // 8 s maximum client interval + 2 s write coalescing + 2 s network slack.
 // Private operator jobs have no listener heartbeat.
@@ -659,6 +660,8 @@ export class CapacityPool {
       requestId = null,
       duration = null,
       cached = false,
+      replan = false,
+      notSubmitted = false,
       retryAfter = 0,
     },
     now,
@@ -670,6 +673,36 @@ export class CapacityPool {
     )[0];
     if (!row) return false;
     this.forecast = null;
+    if (notSubmitted && failure) {
+      // The consumer failed before entering the provider. Apply the normal
+      // failure cooldown, without charging a reservation or retrying.
+      this.reservations = null;
+      this.q(
+        "UPDATE ledger SET ended=?,state='not_submitted',failure=? WHERE token=?",
+        now,
+        failure,
+        token,
+      );
+      this.q(
+        "UPDATE jobs SET owner=NULL,state='failed',reason=?,expires=? WHERE job=?",
+        failure,
+        now + 300000,
+        job,
+      );
+      return true;
+    }
+    if (replan) {
+      // The original request never reached the provider and produced no
+      // master to publish. Release all shared polls for fresh resolution.
+      this.reservations = null;
+      this.q(
+        "UPDATE ledger SET ended=?,state='cached' WHERE token=?",
+        now,
+        token,
+      );
+      this.q("DELETE FROM jobs WHERE job=?", job);
+      return true;
+    }
     if (Number.isInteger(maximum) && maximum > 0)
       this.q("UPDATE settings SET observed=?", maximum);
     const rejected = /^provider_4(?!08)\d\d_/.test(failure);
@@ -845,7 +878,7 @@ export class CapacityPool {
        sum(chars) FILTER (WHERE state='done' AND actual>0) sampleChars,
        coalesce(sum(chars) FILTER (WHERE actual IS NULL AND state IN ('done','confirmed_billed')),0) unpriced,
        coalesce(sum(chars) FILTER (WHERE actual IS NULL AND state IN ('running','uncertain')),0) pendingChars
-       FROM ledger WHERE started>=? AND state!='cached'`,
+       FROM ledger WHERE started>=? AND state NOT IN ('cached','not_submitted')`,
       now - (now % day),
       now - day,
     );

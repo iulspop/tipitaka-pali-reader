@@ -1176,3 +1176,46 @@ test("a fresh prefetch cannot take the last seat from a start between polls", (t
   assert.equal(ticket.job, "start");
   assert(p.claim(ticket, 18002));
 });
+
+test("a replan releases reservations and shared receipts without publishing a missing master", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 1, budget: 50, enabled: true }, 0);
+  p.enter(demand("full"), 1);
+  const { receipt } = p.progress("full", 2);
+  const [first] = p.offer(3);
+  assert(p.claim(first, 4));
+  assert.equal(p.limits(5).remaining, 0);
+  assert(p.finish({ ...first, replan: true }, 6));
+  const q = restart();
+  assert.equal(q.renew({ receipt, priority: 1 }, 7).state, "refresh");
+  assert.equal(q.status(7).releases.pending, 0);
+  assert.equal(q.status(7).usage.attempts, 0);
+  assert.equal(q.limits(7).remaining, 50);
+  assert.equal(q.enter(demand("full"), 8).state, "waiting");
+  assert.notEqual(q.progress("full", 9).receipt, receipt);
+  assert.equal(q.finish({ ...first, replan: true }, 10), false);
+  assert(q.claim(q.offer(11)[0], 12));
+});
+
+test("failed preflight releases credits, cools down and leaves later transport failures uncertain", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 1, budget: 50, enabled: true }, 0);
+  p.enter(demand("before"), 1);
+  const [first] = p.offer(2);
+  assert(p.claim(first, 3));
+  const failure = "transport_or_storage";
+  assert(p.finish({ ...first, notSubmitted: true, failure }, 4));
+  const q = restart();
+  assert.equal(q.status(5).usage.attempts, 0);
+  assert.equal(q.status(5).attempts[0].state, "not_submitted");
+  assert.equal(q.limits(5).remaining, 50);
+  assert.equal(q.enter(demand("before"), 6).state, "failed");
+  q.enter(demand("after"), 7);
+  const [second] = q.offer(8);
+  assert(q.claim(second, 9));
+  assert(q.finish({ ...second, failure }, 10));
+  assert.equal(q.limits(11).remaining, 0);
+  assert.equal(q.status(11).usage.attempts, 1);
+  assert.equal(q.status(11).attempts[0].state, "uncertain");
+  assert.equal(q.status(11).releases.pending, 0);
+});

@@ -93,6 +93,34 @@ async function resolvePieces(env, group) {
   return { recordings };
 }
 
+// A queued batch may have become partially playable through another
+// publication. Never change text under the original job hash or receipt.
+async function publishedWhileWaiting(env, id, doc, index, length, span, etag) {
+  const selected = await env.AUDIO.get(
+    "v2/current",
+    etag ? { onlyIf: { etagDoesNotMatch: etag } } : undefined,
+  );
+  if (!selected?.body) return false;
+  const current = await selected.json();
+  const { start, end } = length
+    ? { start: index, end: index + 1 }
+    : batchFor(doc, index, span);
+  const revision = current.documents[id];
+  if (revision) {
+    const manifest = await readDigest(env.AUDIO, "v2/", revision);
+    if (manifest.version !== 2 || manifest.edition !== id)
+      throw Error("Incompatible edition");
+    if (manifest.entries.slice(start, end).some((row) => row.length))
+      return true;
+  }
+  const release = await read(env, "private/timings/current");
+  if (!release) return false;
+  const map = await loadMap(env.AUDIO, release.id, id, start, end, {
+    includeVariants: false,
+  });
+  return (await matches(env, current, doc.groups, start, map)).size > 0;
+}
+
 async function consume(env, ticket) {
   // A replay only has permission to publish existing masters. Never pass
   // its token to the paid claim path, even if the recipe changes.
@@ -186,9 +214,10 @@ async function consume(env, ticket) {
   if (!claim) return;
   const report = { ...ticket };
   let attempt;
+  let submitted = false;
   try {
     const doc = await catalog(env, claim.doc);
-    const [index, start, length, edit, span] = JSON.parse(claim.idx);
+    const [index, start, length, edit, span, etag] = JSON.parse(claim.idx);
     const revision = edit
       ? await candidateInput(doc.groups[index], edit)
       : null;
@@ -211,6 +240,21 @@ async function consume(env, ticket) {
       throw Error("Plan changed");
     if (await read(env, ticket.job)) {
       report.cached = true;
+    } else if (
+      !trial &&
+      !revision &&
+      etag !== undefined &&
+      (await publishedWhileWaiting(
+        env,
+        claim.doc,
+        doc,
+        index,
+        length,
+        span,
+        etag,
+      ))
+    ) {
+      report.replan = true;
     } else {
       attempt = await env.DB.prepare(
         "INSERT INTO attempts(job, chars) VALUES (?,?) RETURNING id",
@@ -282,6 +326,8 @@ async function consume(env, ticket) {
           };
         }
       }
+      // Once inside generate, a transport failure can hide a real charge.
+      submitted = true;
       const take = await generate(
         env,
         ticket.job,
@@ -298,6 +344,7 @@ async function consume(env, ticket) {
         );
     }
   } catch (error) {
+    if (!submitted) report.notSubmitted = true;
     report.failure =
       error instanceof NarrationError ? error.message : "transport_or_storage";
     if (
@@ -375,7 +422,8 @@ async function serve(request, env, ctx) {
     index = Number(match[2]);
   // The edition pointer is authoritative even when an old chapter master
   // or split take is still present. A private draft never changes this path.
-  const current = await read(env, "v2/current");
+  const selection = await env.AUDIO.get("v2/current");
+  const current = await selection?.json();
   const revision = current?.documents[id];
   const manifest = revision
     ? await readDigest(env.AUDIO, "v2/", revision)
@@ -463,6 +511,8 @@ async function serve(request, env, ctx) {
       ":" +
       (request.headers.get("CF-Connecting-IP") ?? "local"),
   );
+  // Keep the first five fields compatible with older publication workers.
+  locator[5] = selection?.etag ?? null;
   const status = await pool(env)("enter", {
     job,
     doc: id,

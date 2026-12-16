@@ -843,3 +843,115 @@ test("streaming can be narrowed or switched off without changing admission", asy
     !streamEnabled({ STREAM_EDITION: "a", STREAM_MAX_CHARS: "0" }, "a", 123),
   );
 });
+
+test("a queued edit rechecks a newly published overlapping edition before synthesis", async (t) => {
+  const { remember } = await import("./reuse.mjs");
+  const { recipe } = await import("./provider.mjs");
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const mf = new Miniflare({
+    modules: true,
+    scriptPath: "worker.mjs",
+    compatibilityDate: "2026-07-30",
+    bindings: { ELEVENLABS_API_KEY: "fake" },
+    durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
+    d1Databases: ["DB"],
+    r2Buckets: ["AUDIO"],
+    queueProducers: { JOBS: "jobs" },
+    queueConsumers: {
+      jobs: { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 0 },
+    },
+    outboundService: async (req) => {
+      const text = (await req.json()).inputs[0].text;
+      calls.push(text);
+      await gate.promise;
+      // No successful publication from the blocker or the final test call.
+      return new Response("rejected", { status: 400 });
+    },
+  });
+  t.after(() => {
+    gate.resolve();
+    return mf.dispose();
+  });
+  const db = await mf.getD1Database("DB");
+  for (const name of [
+    "0001_audio",
+    "0002_failure",
+    "0003_catalog",
+    "0004_reusable",
+  ])
+    for (const sql of readFileSync("migrations/" + name + ".sql", "utf8").split(
+      ";",
+    ))
+      if (sql.trim()) await db.prepare(sql).run();
+  const bucket = await mf.getR2Bucket("AUDIO");
+  const save = async (prefix, value) => {
+    const bytes = Buffer.isBuffer(value)
+      ? value
+      : Buffer.from(JSON.stringify(value));
+    const id = createHash("sha256").update(bytes).digest("hex");
+    await bucket.put(prefix + id, bytes);
+    return id;
+  };
+  const post = (path, body) =>
+    mf.dispatchFetch("https://test/" + path, { method: "POST", body });
+  const blocker = await save("catalog/", ["blocker"]);
+  assert.equal((await post("v1/" + blocker + "/0")).status, 202);
+  const groups = ["same", "edited"];
+  const id = await save("catalog/", groups);
+  const rows = groups.map((_, i) => [[i, "Edited:" + i, "en", 0, [[0, 0, 4]]]]);
+  const block = gzipSync(JSON.stringify(rows));
+  const root = "private/timings/";
+  const archive = await save(root, block);
+  const shard = await save(root, {
+    archive,
+    plans: {
+      [id]: { document: "Edited", blocks: [[0, block.length, archive]] },
+    },
+  });
+  const release = await save(root, { [id.slice(0, 2)]: shard });
+  await bucket.put(root + "current", JSON.stringify({ id: release }));
+  const select = (documents) =>
+    bucket.put("v2/current", JSON.stringify({ version: 2, documents }));
+  await select({});
+  const path = "v1/" + id + "/";
+  const queued = await (await post(path + 1)).json();
+  assert.equal(queued.state, "waiting");
+  assert.equal((await (await post(path + 0)).json()).receipt, queued.receipt);
+  const origin = await save("catalog/", ["same"]);
+  const asset = await save("v2/", Buffer.from("existing recording"));
+  const performance = createHash("sha256")
+    .update(JSON.stringify(recipe))
+    .digest("hex");
+  const revision = await save("v2/", {
+    version: 2,
+    performance,
+    edition: origin,
+    entries: [[{ asset }]],
+  });
+  await remember(db, origin, ["same"], 0, { rows: [rows[0]] }, [
+    [0, { asset }],
+  ]);
+  await select({ [origin]: revision });
+  gate.resolve();
+  async function released(receipt) {
+    for (let i = 0; i < 100; i++) {
+      const reply = await post("v2/wait", receipt);
+      if (reply.status === 204) return;
+      assert.equal(reply.status, 202);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    assert.fail("receipt did not release");
+  }
+  await released(queued.receipt);
+  assert.deepEqual(calls, ["blocker"]);
+  assert.equal((await post(path + "0?check=1")).status, 200);
+  const retry = await (await post(path + 1)).json();
+  assert.notEqual(retry.receipt, queued.receipt);
+  await released(retry.receipt);
+  assert.deepEqual(calls, ["blocker", "edited"]);
+  assert.equal(
+    (await db.prepare("SELECT count(*) n FROM attempts").first()).n,
+    2,
+  );
+});
