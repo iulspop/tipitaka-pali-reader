@@ -122,3 +122,35 @@ test("current long waits stay distinct from admitted jobs", async ({page})=>{
   await page.setViewportSize({width:375,height:800});
   expect(await page.evaluate(()=>document.body.scrollWidth)).toBeLessThanOrEqual(375);
 });
+
+test("queue pressure explains active signals without inventing a speed", async ({
+  page,
+}) => {
+  await page.route("**/api/status", (r) =>
+    r.fulfill({
+      json: {
+        config: { capacity: 1, enabled: 1 },
+        documents: {},
+        plans: 1,
+        counts: [],
+        attempts: [],
+        legacy: [],
+        pressure: {
+          stressed: true,
+          reasons: ["age", "stalls"],
+          samples: 2,
+          speed: null,
+          demand: 0,
+        },
+      },
+    }),
+  );
+  await page.goto("/");
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("over 15 seconds");
+  await expect(alert).toContainText("transitions stalled");
+  await expect(alert).not.toContainText("80%");
+  await expect(page.getByText(/Recent generation speed unknown/)).toContainText(
+    "2 timed recordings",
+  );
+});

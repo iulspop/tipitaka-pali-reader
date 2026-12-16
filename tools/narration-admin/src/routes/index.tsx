@@ -25,6 +25,13 @@ type Attempt = {
   failure: string | null;
   request_id: string | null;
 };
+const pressureReasons = {
+  age: "A queued job has waited over 15 seconds.",
+  demand:
+    "Reported uncached listening reached 80% of estimated generation capacity in the last five minutes.",
+  stalls:
+    "More than 5% of reported transitions stalled in the last five minutes.",
+};
 const priorities = {
   start: "New starts",
   stall: "Playback waiting",
@@ -64,7 +71,13 @@ type Status = {
     stalled: number | null;
     fallback: number | null;
   };
-  pressure?: { stressed: boolean; speed: number | null; demand: number };
+  pressure?: {
+    stressed: boolean;
+    speed: number | null;
+    demand: number;
+    samples?: number;
+    reasons?: (keyof typeof pressureReasons)[];
+  };
   usage?: {
     reservedToday?: number;
     samples?: number;
@@ -225,8 +238,14 @@ function Playback(props: { status: Status }) {
       <h2>Listening · last 24 hours</h2>
       <Show when={props.status.pressure?.stressed || age() > 60}>
         <p role="alert">
-          Queue under pressure. Oldest wait {duration(age())}. Check provider
-          response times and credit availability.
+          Queue under pressure.{" "}
+          <For
+            each={props.status.pressure?.reasons}
+            fallback={<>Oldest wait {duration(age())}.</>}
+          >
+            {(reason) => <>{pressureReasons[reason]} </>}
+          </For>{" "}
+          Check provider response times and credit availability.
         </p>
       </Show>
       <Show when={props.status.releases?.pending}>
@@ -315,6 +334,14 @@ function Playback(props: { status: Status }) {
         Oldest wait {duration(age())} · Recent generation speed{" "}
         {props.status.pressure?.speed?.toFixed(1) ?? "unknown"}
         {props.status.pressure?.speed ? "× real time" : ""}
+        <Show when={props.status.pressure?.samples != null}>
+          {" · "}
+          {props.status.pressure?.samples} timed recordings in the last 24 hours
+          (up to 30, excluding benchmarks)
+          <Show when={props.status.pressure!.samples! < 3}>
+            {" · "}At least three are needed for speed estimates.
+          </Show>
+        </Show>
       </p>
     </section>
   );
