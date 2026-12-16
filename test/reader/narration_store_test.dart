@@ -302,8 +302,8 @@ void main() {
     expect(paths, [
       '/v2/documents/book',
       '/v2/reuse/book/0',
-      '/v2/reuse/book/1',
-      '/v2/assets/$id'
+      '/v2/assets/$id',
+      '/v2/reuse/book/1'
     ]);
     offline = true;
     expect(await open().group('book', 64), bytes);
@@ -315,6 +315,68 @@ void main() {
     expect(await store.group('book', 0), bytes);
     expect(await open().group('book', 64), bytes);
     expect(paths.length, 7);
+  });
+  test(
+      'a later reuse page failure leaves verified gaps playable across restart',
+      () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = PackCache(dir);
+    final earlier = Uint8List.fromList([7, 8]),
+        borrowed = Uint8List.fromList([1, 2]);
+    final a = sha256.convert(earlier).toString(),
+        b = sha256.convert(borrowed).toString();
+    final prior = utf8.encode(jsonEncode({
+      'version': 2,
+      'edition': 'book',
+      'entries': List.generate(
+          65,
+          (i) => [
+                if (i == 0) {'asset': a}
+              ])
+    }));
+    await cache.put('audio-$a', earlier);
+    await cache.put('audio-download-book', prior);
+    var offline = false;
+    final requests = <String>[];
+    final client = MockClient((r) async {
+      requests.add('${r.method} ${r.url.path}');
+      if (r.url.path.endsWith('/book')) return Response('', 404);
+      if (r.url.path.endsWith('/0')) {
+        return Response(
+            jsonEncode({
+              'edition': 'book',
+              'start': 0,
+              'total': 65,
+              'assets': List.generate(64, (i) => i < 2 ? b : null)
+            }),
+            200);
+      }
+      if (r.url.path.endsWith(b)) return Response.bytes(borrowed, 200);
+      return Response('', 503);
+    });
+    NarrationStore open() =>
+        NarrationStore('https://test', client, () => offline,
+            open: () async => cache);
+    await expectLater(
+        open().download('book', groupCount: 65), throwsStateError);
+    expect(await cache.read('audio-download-book'), prior);
+    offline = true;
+    final restart = open();
+    expect(await restart.group('book', 0), earlier);
+    expect(await restart.group('book', 1), borrowed);
+    expect(await restart.savedGroup('book', 1), borrowed);
+    expect(await restart.group('book', 64), isNull);
+    expect(await restart.group('other', 1), isNull);
+    await cache.put('audio-$b', Uint8List(2));
+    expect(await open().group('book', 1), isNull);
+    expect(await restart.savedGroup('book', 1), isNull);
+    expect(requests, [
+      'GET /v2/documents/book',
+      'GET /v2/reuse/book/0',
+      'GET /v2/assets/$b',
+      'GET /v2/reuse/book/1'
+    ]);
   });
   test(
       'interrupted refresh keeps downloaded groups and retries only missing bytes',

@@ -189,12 +189,18 @@ class NarrationStore {
     }
   }
 
-  Future<Uint8List?> _played(String plan, int index) async {
-    final pointer = await _read('played-$plan-$index');
+  Future<Uint8List?> _fromPointer(String key) async {
+    final pointer = await _read(key);
     if (pointer == null || pointer.length != 64) return null;
     final id = String.fromCharCodes(pointer);
     return _digest.hasMatch(id) ? _verifiedCopy(id) : null;
   }
+
+  // An interrupted download may have fetched a reusable take that isn't
+  // listed in either local manifest. Prefer the listener's last played take.
+  Future<Uint8List?> _fallback(String plan, int index) async =>
+      await _fromPointer('played-$plan-$index') ??
+      await _fromPointer('borrowed-$plan-$index');
 
   // Recovery is local only. A broken download must not hide a later
   // verified playback of this exact edition and group.
@@ -208,7 +214,7 @@ class NarrationStore {
         if (bytes != null) return bytes;
       }
     }
-    return _played(plan, index);
+    return _fallback(plan, index);
   }
 
   Future<Uint8List?> group(String plan, int index) async {
@@ -220,46 +226,48 @@ class NarrationStore {
         final recent = await _localEntries(plan, 'plan-$plan');
         if (recent != null && recent.length == rows.length) {
           if (recent[index] case [{'asset': String id}, ...]) {
-            return _verifiedCopy(id);
+            if (_digest.hasMatch(id)) {
+              final bytes = await _verifiedCopy(id);
+              if (bytes != null) return bytes;
+            }
           }
         }
       }
-      return offline() ? _played(plan, index) : null;
+      return offline() ? _fallback(plan, index) : null;
     }
     return _asset(rows[index].first['asset'] as String);
   }
 
   // A download never contacts the generation endpoint. The catalog lookup
   // supplies only immutable assets and the current edition always wins.
-  Future<void> _fillGaps(String plan, List rows) async {
-    for (var start = 0; start < rows.length; start += 64) {
-      final end = (start + 64).clamp(0, rows.length);
-      if (rows.getRange(start, end).every((row) => row.isNotEmpty)) continue;
-      if (offline()) throw StateError('Download interrupted');
-      final r = await client
-          .get(Uri.parse('$endpoint/v2/reuse/$plan/${start ~/ 64}'))
-          .timeout(const Duration(seconds: 15));
-      if (r.statusCode == 404) {
-        return; // An older server can still supply published groups.
-      }
-      if (r.statusCode != 200) throw StateError('Lookup unavailable');
-      final page = jsonDecode(r.body);
-      final ids = page['assets'] as List;
-      if (page['edition'] != plan ||
-          page['total'] != rows.length ||
-          page['start'] != start ||
-          ids.length != end - start) {
-        throw const FormatException();
-      }
-      for (var i = start; i < end; i++) {
-        final id = ids[i - start];
-        if (rows[i].isEmpty && id != null) {
-          rows[i] = [
-            {'asset': id as String}
-          ];
-        }
+  Future<bool> _fillPage(String plan, List rows, int start) async {
+    final end = (start + 64).clamp(0, rows.length);
+    if (rows.getRange(start, end).every((row) => row.isNotEmpty)) return true;
+    if (offline()) throw StateError('Download interrupted');
+    final r = await client
+        .get(Uri.parse('$endpoint/v2/reuse/$plan/${start ~/ 64}'))
+        .timeout(const Duration(seconds: 15));
+    if (r.statusCode == 404) {
+      return false; // An older server can still supply published groups.
+    }
+    if (r.statusCode != 200) throw StateError('Lookup unavailable');
+    final page = jsonDecode(r.body);
+    final ids = page['assets'] as List;
+    if (page['edition'] != plan ||
+        page['total'] != rows.length ||
+        page['start'] != start ||
+        ids.length != end - start) {
+      throw const FormatException();
+    }
+    for (var i = start; i < end; i++) {
+      final id = ids[i - start];
+      if (rows[i].isEmpty && id != null) {
+        rows[i] = [
+          {'asset': id as String}
+        ];
       }
     }
+    return true;
   }
 
   Future<(int, int)> download(String plan, {int? groupCount}) async {
@@ -273,7 +281,7 @@ class NarrationStore {
       throw const FormatException();
     }
     final rows = List<dynamic>.generate(total, (i) => published?[i] ?? []);
-    if (!offline() && groupCount != null) await _fillGaps(plan, rows);
+    var checkReuse = !offline() && groupCount != null;
     // A server rollback or partial catalog can omit earlier selections.
     // Keep them only in the offline index, never fetch a withdrawn take.
     final prior = rows.any((row) => row.isEmpty)
@@ -281,6 +289,11 @@ class NarrationStore {
         : null;
     var saved = 0;
     for (var i = 0; i < total; i++) {
+      // Finish one page before requesting the next. A later lookup failure
+      // must not prevent playback of earlier verified groups.
+      if (checkReuse && i % 64 == 0) {
+        checkReuse = await _fillPage(plan, rows, i);
+      }
       final row = rows[i];
       if (row.isEmpty) {
         if (prior == null || prior.length != total) continue;
@@ -301,6 +314,11 @@ class NarrationStore {
         if (await _verifiedCopy(id) == null) {
           throw StateError('Storage unavailable');
         }
+      }
+      if (published == null || published[i].isEmpty) {
+        // Recovery only. A committed download always wins. Failure to save
+        // this optional pointer cannot invalidate a successful full download.
+        await _save('borrowed-$plan-$i', utf8.encode(id));
       }
       saved++;
     }

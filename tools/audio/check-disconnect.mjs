@@ -26,8 +26,10 @@ try {
   const page = await browser.newPage();
   const requests = [];
   const restart = process.argv.includes("--restart");
+  const borrowed = process.argv.includes("--borrowed");
   const outage = process.argv.includes("--outage");
-  assert(!(outage && restart));
+  assert([outage, restart, borrowed].filter(Boolean).length <= 1);
+  let downloading = borrowed;
   let online = restart;
   page.on("pageerror", (error) => console.log(error.message));
   await page.route("**/*", async (route) => {
@@ -35,6 +37,27 @@ try {
     const url = new URL(request.url());
     if (url.hostname === "tpr-audio.polyanova.workers.dev") {
       requests.push(request.method() + " " + url.pathname);
+      if (downloading) {
+        const headers = { "Access-Control-Allow-Origin": "*" };
+        if (request.method() !== "GET") return route.abort();
+        if (url.pathname === "/v2/documents/" + plan)
+          return route.fulfill({ headers, status: 404 });
+        if (url.pathname === "/v2/reuse/" + plan + "/0")
+          return route.fulfill({
+            headers,
+            json: {
+              edition: plan,
+              start: 0,
+              total: entries.length,
+              assets: entries.map((r, i) =>
+                i === 1 || i === 2 ? r[0].asset : null,
+              ),
+            },
+          });
+        if (url.pathname === "/v2/assets/" + asset)
+          return route.fulfill({ headers, body: read(asset) });
+        return route.abort("internetdisconnected");
+      }
       if (outage) {
         const headers = { "Access-Control-Allow-Origin": "*" };
         if (request.method() === "GET")
@@ -110,6 +133,26 @@ try {
     online = false;
     await page.reload();
     assert.equal(await lookup(), entries[0][0].asset);
+    requests.length = 0;
+  } else if (borrowed) {
+    await page.waitForTimeout(5000);
+    await page.touchscreen.tap(326, 619);
+    await page.waitForTimeout(600);
+    await page.touchscreen.tap(123, 392);
+    await page.waitForTimeout(900);
+    await page.touchscreen.tap(172, 430);
+    await expect
+      .poll(() => requests.includes("GET /v2/assets/" + entries[2][0].asset))
+      .toBe(true);
+    assert(requests.every((request) => request.startsWith("GET ")));
+    const pointer = "/__reader_cache/audio-borrowed-" + plan + "-1";
+    const lookup = () =>
+      page.evaluate(async (key) => (await caches.match(key))?.text(), pointer);
+    assert.equal(await lookup(), asset);
+    console.log("Interrupted after first borrowed passage", requests);
+    downloading = false;
+    await page.reload();
+    assert.equal(await lookup(), asset);
     requests.length = 0;
   } else
     await page.evaluate(
