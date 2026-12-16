@@ -766,6 +766,12 @@ export class CapacityPool {
         "SELECT count(*) pending,count(CASE WHEN tries>=3 AND due<=? THEN 1 END) overdue FROM releases",
         now,
       )[0],
+      // Verify the active object revision separately from edge deployment.
+      streaming: {
+        protocol: 1,
+        edition: this.env?.STREAM_EDITION ?? null,
+        comparisonChars: trialDemand("discourse-stream")?.chars ?? null,
+      },
       admissions: this.admissions(now),
       backlog: this.backlog(now),
       playback: this.totals(now, 1440),
