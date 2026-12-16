@@ -195,3 +195,30 @@ The SQLite tests cover receipt reuse after restart, priority promotion, expiry, 
 Cloudflare reported 100% traffic to audio version `59e2f4a9-d1f6-4e47-861c-4e173b2978db` and reader version `8ba769fc-1e83-4545-97cc-9391e6791050`. The previous versions in the publication recovery table are the immediate rollback targets. The reader JavaScript matched the local build. The dashboard still reported one effective slot, a ceiling of five and no daily budget. All 24 Worker tests and 153 Flutter reader tests passed with one Flutter skip. Immutable GET verification passed for a group in each of 15 migrated editions.
 
 Run `node tools/audio/check-wait.mjs` with the migration snapshot and admin Playwright dependencies. Set WEBKIT_PATH if using a custom WebKit executable. The deployed UI in mobile WebKit emulation performed one probe, one admission, two status checks and then scheduled two buffers from local SN 22.59 audio. All audio network traffic was intercepted. A separate live cached playback check blocked V1 and observed successful V2 GETs and a trusted Read from here click followed by rescheduled audio. Neither check measures physical speaker output or live generation latency.
+
+## Coverage and publication repair
+
+Open **Check coverage** in the authenticated console. This reads up to 20 current manifests per page, only on request. The digest and edition must match. Totals count the preferred recording for each published group, including repeats in reading order. The first gap is one-based. Missing groups elsewhere in a partial edition can follow a recorded opening. A group is an audio unit of variable length, so a group fraction is not a time or text percentage. This view measures publication. To verify the actual bytes of the migrated edition set, run the checks below. An intentional change to a migrated edition will fail the snapshot comparison. Investigate version history before updating the baseline.
+
+```sh
+node tools/audio/verify-maps.mjs
+node tools/audio/verify-delivery.mjs --all
+```
+
+The admin build uses the optional local build/identity-documents.json audit to include reference and title labels in the server bundle. Unmatched addresses, including the opening of S-i, show their catalog address. Clicking a title opens its edition for recording review. The dashboard disables links to changed revisions until refreshed.
+
+The December 16 UTC authenticated production response matched the local migration snapshot for all 15 editions, with 285 of 2,466 groups published and 6,754.24 seconds of preferred bilingual audio. Ten editions were complete. These totals cover only editions with published manifests.
+
+| Partial edition | Groups published | Total groups | First missing group |
+|---|---:|---:|---:|
+| Daily Chanting | 68 | 227 | 9 |
+| A Chanting Guide (Dhammayut Order) | 37 | 801 | 4 |
+| Safeguard Recitals | 11 | 979 | 1 |
+| Chanting for Meditators | 10 | 295 | 1 |
+| S-i:1:1 | 3 | 8 | 1 |
+
+After the third automated publication deadline, check queue logs, the private timing selector and the saved master. Correct the underlying issue. Use **Retry publication** on the matching expired row, even if paid work is paused. The server accepts only the current token and deadline, loads the original document and edit from its stored receipt and queues one release message. This action cannot request synthesis or approve a draft. A concurrent retry or stale confirmation is rejected. A send failure restores eligibility. If no acknowledgement arrives after another 15 minutes, investigate before trying again. Setting the timing selector to null now leaves pending receipts outstanding. Treat missing receipts after a pre-completion crash as a separate investigation.
+
+Tests covered a paused scheduler, duplicate confirmations, saved private edits, stale deadlines, queue failure, coverage pagination, digest mismatches and mobile layout. No production repair or paid synthesis was requested. The dashboard returned 401 without credentials, and an authenticated Chrome check opened all 30 groups of SN 22.59 from the coverage table. Cloudflare reported 100% traffic to tpr-audio `e8ace412-1b3b-4773-8b52-bbf7ddd6d7f5` and tpr-narration-admin `05c3e3ab-0bf9-402b-b328-1a1708cfa3ea`. Previous versions are `59e2f4a9-d1f6-4e47-861c-4e173b2978db` and `86e855d3-3c49-40c9-8f54-0bb0df879396` respectively. Revert the admin first if needed.
+
+Full verification matched all 625 immutable objects and 335,217,072 bytes, including the release root, 15 manifests, audio and timing files. The independent timing reconstruction matched 320 renditions including alternatives. The final dashboard check showed zero pending or overdue publications, one effective generation slot, a hard ceiling of five and no daily budget. The Worker suite passed 25 tests. Admin TypeScript checks, eight Vitest tests and four Playwright tests passed.
