@@ -29,7 +29,9 @@ class NarrationStore {
     if (error is! http.ClientException && error is! TimeoutException) {
       return false;
     }
-    _retryAt = now().add(const Duration(seconds: 30));
+    // When the browser already reports an outage, a subsequent online
+    // signal should enable the next playback immediately.
+    _retryAt = _offline() ? null : now().add(const Duration(seconds: 30));
     return true;
   }
 

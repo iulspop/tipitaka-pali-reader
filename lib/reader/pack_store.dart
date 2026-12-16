@@ -16,13 +16,15 @@ class PackStore {
   final PackCache cache;
   final http.Client client;
   bool offline;
+  // A temporary outage must not change the listener's saved offline switch.
+  bool get localOnly => offline || browserOffline;
   final _pending = <String, Future<Uint8List>>{};
   final _decoded = <String, dynamic>{};
   PackStore(this.base, this.cache, this.client, {this.offline = false});
   String get key => sha256.convert(utf8.encode(base.toString())).toString();
 
   Future<Uint8List> _fetch(String path) async {
-    if (offline) throw PackNotDownloaded();
+    if (localOnly) throw PackNotDownloaded();
     final response = await client
         .get(base.resolve(path))
         .timeout(const Duration(seconds: 15));
@@ -43,7 +45,7 @@ class PackStore {
     }
 
     final saved = await cache.read(name);
-    if (!offline) {
+    if (!localOnly) {
       try {
         final bytes = await _fetch('manifest.json');
         final data = parse(bytes);

@@ -316,6 +316,9 @@ class CloudAudio {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
         }
+        // Connectivity may change during a cache probe or a queue delay.
+        // Never start a purchase or renew a receipt while local-only.
+        if (store?.offline() ?? false) throw const OfflineAudioGap();
         if ((!needsProbe || receipt != null) && _generationPaused) {
           throw const AudioGap('Generation is unavailable.');
         }
@@ -450,6 +453,7 @@ class CloudAudio {
           continue;
         }
         if (response.statusCode == 202) {
+          if (store?.offline() ?? false) throw const OfflineAudioGap();
           clip.generating = true;
           final status =
               response.bodyBytes.isEmpty ? {} : jsonDecode(response.body);

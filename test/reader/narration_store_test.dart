@@ -692,6 +692,68 @@ void main() {
       expect(audio.cacheOnly, isFalse);
     });
   }
+  for (final stage in ['probe', 'admission', 'delay', 'transport']) {
+    test('going offline at $stage stops demand until reconnect', () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      final cache = PackCache(dir);
+      final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ me sutaṃ.')]);
+      var offline = false, reconnected = false;
+      final calls = <String>[];
+      final client = MockClient((r) async {
+        if (r.method == 'GET') {
+          calls.add('lookup');
+          return Response('', 404);
+        }
+        if (r.url.query == 'check=1') {
+          calls.add('probe');
+          if (reconnected) return Response('', 503);
+          if (stage == 'probe' || stage == 'transport') offline = true;
+          if (stage == 'transport') throw ClientException('disconnected');
+          return Response('', 204);
+        }
+        if (r.url.path == '/v2/wait') {
+          calls.add('poll');
+          return Response('', 503);
+        }
+        calls.add('admission');
+        if (stage == 'admission') offline = true;
+        return Response(
+            '{"state":"waiting","receipt":"shared","seconds":1}', 202);
+      });
+      final store = NarrationStore('https://test', client, () => offline,
+          open: () async => cache);
+      final audio = CloudAudio('https://test', client, store: store);
+      audio.waiting.addListener(() {
+        if (stage == 'delay' &&
+            audio.waiting.value?.startsWith('In queue') == true) {
+          offline = true;
+        }
+      });
+      Future<void> play() async {
+        audio.beginPlayback();
+        await audio.playFrom(plan, 0, () => true, prefetch: false);
+      }
+
+      await expectLater(play(), throwsA(isA<OfflineAudioGap>()));
+      expect(audio.generating.value, isFalse);
+      expect(audio.waiting.value, isNull);
+      expect(audio.cacheOnly, isTrue);
+      expect(calls, [
+        'lookup',
+        'probe',
+        if (stage == 'admission' || stage == 'delay') 'admission',
+      ]);
+      calls.clear();
+      await expectLater(play(), throwsA(isA<OfflineAudioGap>()));
+      expect(calls, isEmpty);
+      offline = false;
+      reconnected = true;
+      await expectLater(play(), throwsA(isA<AudioGap>()));
+      expect(calls, ['lookup', 'probe']);
+    });
+  }
+
   for (final failure in ['pointer', 'asset', 'cache probe', 'wait']) {
     test(
         'lost connection at $failure recovers saved takes and rechecks on demand',

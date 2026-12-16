@@ -2,6 +2,8 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 import 'package:web/web.dart' as web;
 
+bool get browserOffline => !web.window.navigator.onLine;
+
 class PackCache {
   final web.Cache cache;
   PackCache(this.cache);

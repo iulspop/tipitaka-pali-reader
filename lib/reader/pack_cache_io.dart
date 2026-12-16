@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 
+bool get browserOffline => false;
+
 class PackCache {
   final Directory dir;
   PackCache(this.dir);

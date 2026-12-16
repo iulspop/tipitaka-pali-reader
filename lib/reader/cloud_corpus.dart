@@ -132,7 +132,7 @@ class CloudCorpus extends Corpus {
       }
       i += before ? -1 : 1;
     }
-    if (count >= 100 && i >= 0 && i < packs.length && !store.offline) {
+    if (count >= 100 && i >= 0 && i < packs.length && !store.localOnly) {
       unawaited(
           store.ensure(packs[i][2]).then<void>((_) {}, onError: (Object _) {}));
     }

@@ -309,7 +309,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       (_speechLanguage.isEmpty || _speechLanguage == 'en') &&
       (Prefs.instance.getBool('reader.george') ?? true);
   bool get offlineSpeech =>
-      corpus is CloudCorpus && (corpus as CloudCorpus).store.offline;
+      corpus is CloudCorpus && (corpus as CloudCorpus).store.localOnly;
   bool get reciting => s.chant || isChantingBook(loc.place.book);
   bool get elevenAvailable => eleven.connected && !offlineSpeech;
 

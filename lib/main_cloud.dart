@@ -46,10 +46,10 @@ class _StartState extends State<_Start> {
     } else if (kIsWeb && const bool.fromEnvironment('TPR_INDEXING_PILOT')) {
       initialPlace = (await pilotDocument(corpus, Uri.base.path))?.place;
     }
-    if (!store.offline) {
+    if (!store.localOnly) {
       unawaited(corpus
           .download(corpus.packs(index: true),
-              cancelled: () => !mounted || store.offline)
+              cancelled: () => !mounted || store.localOnly)
           .catchError((Object error) {
         debugPrint('Index download paused: ${error.runtimeType}');
       }));

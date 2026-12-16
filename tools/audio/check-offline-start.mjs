@@ -67,6 +67,16 @@ try {
       },
     );
     const page = context.pages()[0];
+    const offlineReads = [];
+    if (offline) {
+      page.on("request", (r) => {
+        const target = new URL(r.url());
+        if (target.hostname === "tpr-audio.polyanova.workers.dev" ||
+            target.pathname.startsWith("/content/")) {
+          offlineReads.push(target.pathname);
+        }
+      });
+    }
     page.on("pageerror", (e) => console.log(e.message.slice(0, 140)));
     page.on("requestfailed", (r) =>
       console.log("failed", new URL(r.url()).pathname.slice(0, 50)),
@@ -194,6 +204,10 @@ try {
         console.log({ probes, admissions });
         assert(probes.some((p) => p.endsWith("/0")));
         assert.deepEqual(admissions, []);
+      }
+      if (offline) {
+        console.log({ offlineReads });
+        assert.deepEqual(offlineReads, []);
       }
       assert.deepEqual(errors, []);
     }
