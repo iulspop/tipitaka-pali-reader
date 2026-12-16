@@ -209,7 +209,7 @@ The comparison covers 50 lines and 198.72 seconds across these three recordings.
 | 32 | 14.84 | 51% | 1.319 s |
 | 24 | 11.42 | 62% | — |
 
-Run from the repository root with the private catalog index and maps. The comparison script fetches only published assets and writes local files under build/narration/splits. The listening page runs locally, including shuffle and reveal, without serving private recordings. Both Chrome and WebKit passed all 24 join excerpts and five codec buttons. Use the first English join and Pāḷi onset for each document before evaluating compression separately. Keep 64 kbps as the default until listening review.
+Run from the repository root with the private catalog index and maps. The comparison script fetches only published assets and writes local files under build/narration/splits. The listening page runs locally, including shuffle and reveal, without serving private recordings. Both Chrome and WebKit passed all 24 join excerpts and five codec buttons. Use the first English join and Pāḷi onset for each document before evaluating compression separately. Listening review found slight roughness at 24 kbps and no noticeable change at 32 kbps compared with 64 kbps.
 
 ```sh
 node tools/audio/compare-cuts.mjs
@@ -217,3 +217,7 @@ node tools/audio/check-cuts.mjs
 CUT_RATE=40 CITATION=sn1.8 SENTENCES=6 node tools/audio/check-slow.mjs --local --compact
 TPR_TEST_LIBOPUS="$PWD/build/macos/Build/Products/Debug/tipitaka_pali_reader.app/Contents/Frameworks/opus.framework/opus" flutter test --no-pub --dart-define=TPR_TEST_CUTS=true test/reader/opus_native_test.dart
 ```
+
+### 32 kbps delivery default
+
+Worker `f9c3aebe-8534-4aa4-96cd-ef1c0c9eff00` uses 32 kbps mono Opus VBR for new incremental previews and published packets. The local FFmpeg preview uses the same target. Existing variants and offline caches retain their original bitrate. PCM masters, timing and production cuts are unchanged. To revert future encodes, restore DEFAULT_OPUS_BITRATE to 64000 and redeploy the audio Worker.

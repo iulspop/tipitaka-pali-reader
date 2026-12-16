@@ -18,6 +18,13 @@ function tone(n, freq) {
   return pcm;
 }
 
+test("default narration matches explicit 32 kbps Opus", () => {
+  const pcm = tone(24000, 440);
+  const module = new WebAssembly.Module(wasm);
+  assert.deepEqual(encode(pcm), createEncoder(module, 32000)(pcm));
+  assert.notDeepEqual(encode(pcm), createEncoder(module, 64000)(pcm));
+});
+
 test("independent Opus streams preserve exact sample count including near page boundaries", () => {
   for (const n of [480, 805, 19043, 19044, 19045, 48001]) {
     const pcm = tone(n, 440);

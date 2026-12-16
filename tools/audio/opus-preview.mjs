@@ -1,6 +1,7 @@
 // Keep the source sample count and two 10 ms
 // PCM edges alongside each independently encoded 24 kHz mono Ogg file.
 import { execFileSync } from "node:child_process";
+import { DEFAULT_OPUS_BITRATE } from "./opus-encoder.mjs";
 export function encodePreview(pcm) {
   const edge = 240 * 2;
   if (pcm.length % 2 || pcm.length < edge * 2)
@@ -25,7 +26,7 @@ export function encodePreview(pcm) {
       "-flags:a",
       "+bitexact",
       "-b:a",
-      "64k",
+      String(DEFAULT_OPUS_BITRATE),
       "-f",
       "opus",
       "pipe:1",

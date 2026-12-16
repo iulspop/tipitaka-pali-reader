@@ -41,7 +41,9 @@ function page(sequence, flags, granule, packets) {
 function unavailable() {
   throw Error("Unexpected libopus system call");
 }
-export function createEncoder(module, bitrate = 64000) {
+export const DEFAULT_OPUS_BITRATE = 32000;
+
+export function createEncoder(module, bitrate = DEFAULT_OPUS_BITRATE) {
   if (![24000, 32000, 40000, 48000, 64000].includes(bitrate))
     throw new RangeError("Invalid Opus bitrate");
   const w = new WebAssembly.Instance(module, {
