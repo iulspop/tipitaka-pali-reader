@@ -993,3 +993,20 @@ xcrun swiftc -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
   macos/Runner/ReaderAudioStream.swift tools/audio/check-apple-queue.swift \
   -o /tmp/check-apple-queue && /tmp/check-apple-queue
 ```
+
+### Replaying previously heard audio on an unreliable connection
+
+A previous listen now qualifies for the same slow-network recovery as an explicit download. The catalog lookup and compatibility cache probe share one 500 ms head start. If either is still pending, the reader checks local audio for this exact edition and group, verifies the SHA-256 digest and decodes the timings. A local winner never advances to paid admission. A late remote result cannot interrupt playback. The next start checks the preferred take again. This fallback does not race synthesis, receipt polling or an active prefix.
+
+Use `node tools/audio/check-offline-start.mjs --webkit --live --replay` to warm the ordinary playback cache without downloading, close WebKit and restart offline. Add one flag per run to simulate a stalled catalog (`--slow`), a missing catalog plus stalled compatibility check (`--slow-probe`) or both checks missing (`--miss`). These tests intercept narration requests and use the SN 22.59 migration fixture. They time the first two scheduled buffers from the Listen tap, excluding page load.
+
+| Restart scenario | Deployed WebKit result |
+| --- | ---: |
+| Stalled compatibility check | 540 ms |
+| Stalled catalog | 562 ms |
+| Both checks missed | 145 ms |
+| Offline through service worker | 129 ms |
+
+The previous local build exceeded the 12 s timeout on the stalled compatibility check. The fix took 532 ms locally. Neither simulated cache miss nor stalled probe attempted admission. Offline WebKit reported failed fetches for a font and manifests, then played local audio. A separate muted `node tools/audio/check-buffer.mjs --live` run fetched real production assets. First scheduling took 290 ms Pāḷi, 331 ms English and 331 ms interleaved with no measured scheduling gaps or writes. These are individual emulated runs, not physical iPhone timing.
+
+Dart analysis and all 228 reader tests passed with FFmpeg enabled. Commit `9d6c5bf` reached 100% of reader traffic at `01c19cfd-fe69-47ce-89e5-2d6f545abd81`. Both main.dart.js and flutter_service_worker.js matched the build byte for byte. Roll back the reader alone to `18845e02-5937-4635-9141-07fcaaee3d6b` if necessary. No provider, schema or audio service change accompanied this release.
