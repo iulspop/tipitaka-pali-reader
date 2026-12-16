@@ -123,6 +123,68 @@ void main() {
     expect(enters, 1);
   });
 
+  for (final corrupt in [false, true]) {
+    test('resume two previews on the same receipt, wrong prefix = $corrupt',
+        () async {
+      final plan = AudioPlan([
+        Passage(const Place('DN', 1), 'dhamma ' * 10,
+            translation: 'teaching ' * 10),
+        Passage(const Place('DN', 2), 'sati ' * 10,
+            translation: 'mindfulness ' * 5)
+      ]);
+      final text = plan.groups.single.text;
+      final first = recording(text.substring(0, 120), scale: 4).bodyBytes;
+      final second = recording(text.substring(0, 190), scale: 4).bodyBytes;
+      final full = recording(text, scale: 4).bodyBytes;
+      int end(Uint8List data) => 4 + ByteData.sublistView(data).getUint32(0);
+      int length(Uint8List data) => data.length - end(data);
+      if (corrupt) first[end(first) + 2] = 3;
+      var polls = 0, admissions = 0;
+      final client = MockClient((r) async {
+        if (r.url.path != '/v2/wait') {
+          if (r.url.query == 'check=1') return Response('', 204);
+          admissions++;
+          return Response(
+              '{"state":"running","receipt":"shared","part":"0-${text.length}"}',
+              202);
+        }
+        expect(r.body, 'shared');
+        polls++;
+        if (polls == 1) {
+          return Response.bytes(first, 200,
+              headers: {'content-type': 'application/x-tpr-prefix'});
+        }
+        final previous = polls == 2 ? first : second;
+        final next = polls == 2 ? second : full;
+        final q = r.url.queryParameters;
+        if (corrupt && polls == 3) {
+          expect(q.containsKey('pcm'), isFalse);
+          expect(q['after'], first.length.toString());
+          return Response.bytes(full, 200);
+        }
+        expect(q['pcm'], length(previous).toString());
+        expect(q['after'], previous.length.toString());
+        return Response.bytes(
+            [
+              ...sha256.convert(next).bytes,
+              ...next.sublist(0, end(next)),
+              ...next.sublist(end(next) + length(previous))
+            ],
+            200,
+            headers: {
+              'content-type': polls == 2
+                  ? 'application/x-tpr-prefix-delta'
+                  : 'application/x-tpr-group-delta'
+            });
+      });
+      final audio = CloudAudio('https://audio.test', client);
+      final result = await audio.playFrom(plan, 3, () => true);
+      expect(result.pcm.bytes, full.sublist(end(full)));
+      expect(polls, 3);
+      expect(admissions, 1);
+    });
+  }
+
   test('muted translation cannot satisfy opening buffer', () async {
     final plan = AudioPlan([
       Passage(const Place('DN', 1), 'title', translation: 'teaching ' * 10),

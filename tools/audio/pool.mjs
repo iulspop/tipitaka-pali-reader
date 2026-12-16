@@ -20,6 +20,43 @@ export function pool(env) {
     return response.json();
   };
 }
+// Resume only with a new timing table and a digest of the full packet.
+// All listeners share the same snapshot and digest, including late joins.
+export async function previewResponse(entry, skip) {
+  const { bytes, prefix } = entry;
+  const header = 4 + new DataView(bytes).getUint32(0);
+  if (
+    Number.isInteger(skip) &&
+    skip > 32 &&
+    skip % 2 === 0 &&
+    header + skip < bytes.byteLength
+  ) {
+    if (!entry.digest)
+      entry.digest = await crypto.subtle.digest("SHA-256", bytes);
+    return new Response(
+      new Blob([
+        entry.digest,
+        new Uint8Array(bytes, 0, header),
+        new Uint8Array(bytes, header + skip),
+      ]),
+      {
+        headers: {
+          "Content-Type": prefix
+            ? "application/x-tpr-prefix-delta"
+            : "application/x-tpr-group-delta",
+        },
+      },
+    );
+  }
+  return new Response(bytes, {
+    headers: {
+      "Content-Type": prefix
+        ? "application/x-tpr-prefix"
+        : "application/octet-stream",
+    },
+  });
+}
+
 export class CapacityPool {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -768,7 +805,7 @@ export class CapacityPool {
       )[0],
       // Verify the active object revision separately from edge deployment.
       streaming: {
-        protocol: 2,
+        protocol: 3,
         edition: this.env?.STREAM_EDITION ?? null,
         comparisonChars: trialDemand("discourse-stream")?.chars ?? null,
       },
@@ -878,13 +915,7 @@ export class CapacityPool {
             (Number.isInteger(body.after) &&
               body.after < entry.bytes.byteLength))
         )
-          return new Response(entry.bytes, {
-            headers: {
-              "Content-Type": entry.prefix
-                ? "application/x-tpr-prefix"
-                : "application/octet-stream",
-            },
-          });
+          return previewResponse(entry, body.skip);
       }
       return Response.json(status);
     }

@@ -336,6 +336,9 @@ async function serve(request, env, ctx) {
       body: JSON.stringify({
         receipt,
         priority,
+        skip: /^\d{1,7}$/.test(searchParams.get("pcm"))
+          ? Number(searchParams.get("pcm"))
+          : 0,
         after: /^\d{1,7}$/.test(searchParams.get("after"))
           ? Number(searchParams.get("after"))
           : null,
@@ -349,6 +352,8 @@ async function serve(request, env, ctx) {
     const type = response.headers.get("Content-Type");
     if (
       type === "application/octet-stream" ||
+      type === "application/x-tpr-prefix-delta" ||
+      type === "application/x-tpr-group-delta" ||
       type === "application/x-tpr-prefix"
     )
       return new Response(response.body, {

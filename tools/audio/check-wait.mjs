@@ -14,7 +14,9 @@ const { entries } = JSON.parse(
 );
 const longWait = process.argv.includes("--long");
 const published = process.argv.includes("--published");
-const prefix = process.argv.includes("--prefix");
+import { previewResponse } from "./pool.mjs";
+const delta = process.argv.includes("--delta");
+const prefix = delta || process.argv.includes("--prefix");
 const early = prefix || process.argv.includes("--early");
 assert(!(early && published));
 const edition = Buffer.from(
@@ -111,6 +113,19 @@ try {
           timeout: 5000,
         });
         events.push("full");
+        if (delta) {
+          const skip = Number(url.searchParams.get("pcm"));
+          assert.equal(skip, 13.5 * 48000);
+          const bytes = Uint8Array.from(read(entries[0][0].asset)).buffer;
+          const res = await previewResponse({ bytes, prefix: false }, skip);
+          const type = res.headers.get("Content-Type");
+          assert.equal(type, "application/x-tpr-group-delta");
+          return route.fulfill({
+            status: 200,
+            headers: { ...headers, "Content-Type": type },
+            body: Buffer.from(await res.arrayBuffer()),
+          });
+        }
         return answer(200, read(entries[0][0].asset));
       }
       if (early && polls === 2 && url.searchParams.get("part") === "0-343") {

@@ -170,7 +170,9 @@ class GeorgeRecording {
   // Web Audio may already have queued a slice from the earlier snapshot.
   void retainQueued(GeorgeRecording previous) {
     for (final entry in previous._sentences.entries) {
-      if (bounds[entry.key] == previous.bounds[entry.key]) {
+      if (bounds[entry.key] == previous.bounds[entry.key] &&
+          const ListEquality<int>()
+              .equals(sentence(entry.key).bytes, entry.value.bytes)) {
         _sentences[entry.key] = entry.value;
       }
     }

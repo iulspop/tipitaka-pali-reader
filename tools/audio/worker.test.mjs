@@ -782,6 +782,32 @@ test(
     assert.equal((await post(poll, receipt)).status, 202);
     passage.resolve();
     const early = await ready(poll, receipt);
+    const delta = await post(
+      poll + "&after=" + prefix.length + "&pcm=" + 36 * 4800,
+      receipt,
+    );
+    assert.equal(
+      delta.headers.get("Content-Type"),
+      "application/x-tpr-group-delta",
+    );
+    const packet = Buffer.from(await delta.arrayBuffer());
+    assert.equal(packet.length, early.length - 36 * 4800 + 32);
+    assert.deepEqual(
+      packet.subarray(0, 32),
+      createHash("sha256").update(early).digest(),
+    );
+    const end = 36 + packet.readUInt32BE(32);
+    assert.deepEqual(
+      Buffer.concat([
+        packet.subarray(32, end),
+        prefix.subarray(4 + prefix.readUInt32BE()),
+        packet.subarray(end),
+      ]),
+      early,
+    );
+    for (const pcm of ["9999999", "33", "-2", "NaN"]) {
+      assert.deepEqual(await ready(poll + "&pcm=" + pcm, receipt), early);
+    }
     assert.equal((await post(path + "?check=1")).status, 204);
     assert.equal((await post(poll, crypto.randomUUID())).status, 204);
     assert.equal((await post("v2/wait?part=0-1", receipt)).status, 202);

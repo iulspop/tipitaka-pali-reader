@@ -573,3 +573,9 @@ The real cold mobile WebKit emulation on [The Chapter on What is Dear](https://t
 The first group cost 2,587,134 response bytes, including 1,425,402 redundant PCM bytes across three previews. Returning only missing samples with continuity verification could save about 55% here. Each receipt currently repeats the header. Polls and provider queue latency still matter.
 
 All 188 Flutter reader tests and 69 Worker tests passed. Dart analysis passed. Run `node tools/audio/check-wait.mjs --local --prefix` to withhold the full group until two Pāḷi lines schedule from a partial response, then compare all three line durations with complete playback. The deployed browser test `node tools/audio/check-buffer.mjs --metrics` exercised all three language modes with simulated network delay and writes blocked. It reported 63,744 ms played, 43,684 ms reused, zero stalls and zero fallbacks.
+
+### Verified incremental downloads
+
+Protocol 3 allows a reader to send its previous PCM byte count with a preview receipt. When possible, the Worker returns the current timing header, only new samples and a SHA-256 digest of the full packet. A mismatch disables this optimization for that receipt and requests the complete packet from the same job. Older clients and servers still exchange complete packets. Only matching samples and cuts retain their queued Web Audio buffers.
+
+Run `node tools/audio/check-delta.mjs prefix1 prefix2 prefix3 full` on local captures in chronological order. The DHP 209–220 replay reconstructed every packet exactly and transferred 1,161,828 bytes instead of 2,587,134 excluding HTTP headers. Mobile WebKit emulation with `node tools/audio/check-wait.mjs --local --delta` scheduled the same first three Pāḷi durations across the handoff. All 190 Flutter reader tests and 69 Worker tests passed, including corrupt preview recovery. Dart analysis passed.

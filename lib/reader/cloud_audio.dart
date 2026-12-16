@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, listEquals;
 import 'package:http/http.dart' as http;
 
 import 'corpus.dart';
@@ -75,6 +75,22 @@ class AudioGap extends ElevenError {
 
 class OfflineAudioGap extends AudioGap {
   const OfflineAudioGap() : super('Some audio isn’t downloaded.');
+}
+
+// Only a verified reconstruction can replace the previous preview.
+// A failed check disables deltas for the rest of this receipt.
+Uint8List? _resumePreview(Uint8List packet, Uint8List? previous) {
+  if (previous == null || packet.length < 37) return null;
+  final end = 36 + ByteData.sublistView(packet).getUint32(32);
+  if (end >= packet.length || (packet.length - end).isOdd) return null;
+  final data = Uint8List(packet.length - 32 + previous.length);
+  data.setRange(0, end - 32, packet, 32);
+  data.setRange(end - 32, end - 32 + previous.length, previous);
+  data.setRange(end - 32 + previous.length, data.length, packet, end);
+  return listEquals(
+          sha256.convert(data).bytes, Uint8List.sublistView(packet, 0, 32))
+      ? data
+      : null;
 }
 
 class _CloudClip {
@@ -225,6 +241,8 @@ class CloudAudio {
       final elapsed = stopwatch()..start();
       String? receipt, part;
       var received = 0;
+      Uint8List? previous;
+      var resume = true;
       for (var i = 0;; i++) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
@@ -259,6 +277,8 @@ class CloudAudio {
                           part.startsWith('0-') &&
                           !clip.prefetched)
                         'after': received.toString(),
+                      if (previous != null && resume)
+                        'pcm': previous.length.toString(),
                     }),
                     body: ticket)
                 .timeout(const Duration(seconds: 12));
@@ -269,6 +289,8 @@ class CloudAudio {
           receipt = null;
           part = null;
           received = 0;
+          previous = null;
+          resume = true;
           if (response.statusCode == 204 && store != null) {
             if (!clip.current() || clip.fallback.isCompleted) {
               throw const ElevenError('Playback stopped.');
@@ -328,17 +350,32 @@ class CloudAudio {
               'George is not available for this edition yet.');
         }
         if (response.statusCode != 200) break;
-        final data = response.bodyBytes;
+        var data = response.bodyBytes;
+        final type = response.headers['content-type'];
+        if (type == 'application/x-tpr-group-delta' ||
+            type == 'application/x-tpr-prefix-delta') {
+          if (ticket == null || !resume) break;
+          final restored = _resumePreview(data, previous);
+          if (restored == null) {
+            resume = false;
+            previous = null;
+            // Same receipt, same job. Request a complete copy on the next poll.
+            continue;
+          }
+          data = restored;
+        }
         if (ticket != null &&
-            response.headers['content-type'] == 'application/x-tpr-prefix') {
+            (type == 'application/x-tpr-prefix' ||
+                type == 'application/x-tpr-prefix-delta')) {
           if (data.length <= received) {
             throw const FormatException('Repeated audio prefix');
           }
           received = data.length;
           final end = 4 + ByteData.sublistView(data).getUint32(0);
           final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
-          final partial = GeorgeRecording.prefix(
-              plan.groups[group], Uint8List.sublistView(data, end), times);
+          previous = Uint8List.sublistView(data, end);
+          final partial =
+              GeorgeRecording.prefix(plan.groups[group], previous, times);
           if (partial.bounds.isNotEmpty) clip.notify(partial);
           continue;
         }
