@@ -54,6 +54,7 @@ class AudioPlan {
 
 class _CloudClip {
   late final Future<GeorgeRecording> audio;
+  bool missed = false;
   bool generating = false;
   bool ready = false;
   bool prefetched = false;
@@ -121,6 +122,7 @@ class CloudAudio {
             .post(i == 0 ? check : target)
             .timeout(const Duration(minutes: 2));
         if (i == 0 && response.statusCode == 204) {
+          clip.missed = true;
           clip.generating = true;
           _update(clip);
           continue;
@@ -182,6 +184,7 @@ class CloudAudio {
         _networkSeconds =
             .7 * _networkSeconds + .3 * timer.elapsedMilliseconds / 1000;
       }
+      clip.waiting = null;
       clip.ready = true;
       clip.generating = false;
     }, onError: (Object error) {
@@ -206,10 +209,13 @@ class CloudAudio {
       AudioPlan plan, int position, bool Function() current,
       {bool Function(int)? audible,
       double rate = 1,
+      PlaybackTotals? totals,
       bool prefetch = true}) async {
+    final loading = Stopwatch()..start();
     final i = plan.index[position]!;
     // A prefetch may already be generating when playback catches up.
     final clip = _active = _get(plan, i, current);
+    final memoryHit = clip.ready;
     _update(clip);
     try {
       final recording = await Future.any<GeorgeRecording>([
@@ -218,6 +224,9 @@ class CloudAudio {
             (_) => throw const ElevenError('Skipped the wait.'))
       ]);
       if (current() && prefetch) {
+        totals?.ready(
+            cached: memoryHit || !clip.missed,
+            waitMs: loading.elapsedMilliseconds);
         unawaited(
             _buffer(plan, i, position, recording, current, audible, rate));
       }
@@ -268,6 +277,60 @@ class CloudAudio {
       } on ElevenError {
         return;
       }
+    }
+  }
+}
+
+/// One play invocation. Only aggregate counters leave this instance, never
+/// edition keys, passage addresses, positions, language or a listener ID.
+class PlaybackTotals {
+  final CloudAudio audio;
+  final bool Function() enabled;
+  PlaybackTotals(this.audio, this.enabled);
+  final _values = List<int>.filled(8, 0);
+  bool _started = false;
+  bool _cached = false;
+  void ready({required bool cached, required int waitMs}) {
+    _cached = cached;
+    if (!_started) {
+      _values[2] = 1;
+      _values[3] = waitMs.clamp(0, 600000);
+      _started = true;
+    } else {
+      _values[4]++;
+      if (waitMs > 250) {
+        _values[5]++;
+        _values[6] = (_values[6] + waitMs).clamp(0, 600000);
+      }
+    }
+    if (_values[4] >= 256) flush();
+  }
+
+  void completed(int ms) {
+    _values[0] += ms;
+    if (_cached) _values[1] += ms;
+    if (_values[0] >= 60000) flush();
+  }
+
+  void fallback() {
+    _values[7] = 1;
+    flush();
+  }
+
+  void flush() {
+    if (_values.every((x) => x == 0)) return;
+    final payload = jsonEncode(_values);
+    _values.fillRange(0, 8, 0);
+    if (enabled() && audio.store?.offline() == false) unawaited(_send(payload));
+  }
+
+  Future<void> _send(String payload) async {
+    try {
+      await audio.client
+          .post(Uri.parse('${audio.endpoint}/v2/metrics'), body: payload)
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // No persistent outbox or retries for optional reports.
     }
   }
 }

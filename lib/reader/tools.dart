@@ -538,6 +538,13 @@ extension _ReaderTools on _WorkspaceState {
     if (!player) resetFollow();
     player = playing = true;
     final id = ++speechId;
+    bool reporting() =>
+        mounted &&
+        !offlineSpeech &&
+        (Prefs.instance.getBool('reader.playbackStats') ?? false);
+    final totals = cloudGeorge && stopAfterSentence == null && reporting()
+        ? PlaybackTotals(cloudAudio, reporting)
+        : null;
     refresh();
     try {
       await stopEngine();
@@ -591,6 +598,7 @@ extension _ReaderTools on _WorkspaceState {
               try {
                 recording = await cloudAudio.playFrom(
                     plan, position, () => mounted && speechId == id,
+                    totals: totals,
                     prefetch: stopAfterSentence == null,
                     audible: (pos) =>
                         languages.contains(pos.isEven ? TtsPlan.pali : 'en'),
@@ -598,6 +606,7 @@ extension _ReaderTools on _WorkspaceState {
               } on ElevenError catch (error) {
                 if (!mounted || speechId != id) return;
                 if (stopAfterSentence != null) rethrow;
+                totals?.fallback();
                 useDevice = true;
                 recording = null;
                 message('${error.message} Using device speech.');
@@ -691,8 +700,8 @@ extension _ReaderTools on _WorkspaceState {
                 lang
               ]).catchError((_) => false));
             }
-            await eleven.playGeorge(recording, position, start, rate,
-                (a, b) => highlight(a - start, b - start),
+            final playedMs = await eleven.playGeorge(recording, position, start,
+                rate, (a, b) => highlight(a - start, b - start),
                 continues: position != recording.batch.last,
                 next: cloudGeorge && stopAfterSentence == null
                     ? () async {
@@ -707,6 +716,7 @@ extension _ReaderTools on _WorkspaceState {
                             current.audioPlan, next);
                       }
                     : null);
+            if (mounted && id == speechId) totals?.completed(playedMs);
             local = true;
           } else if (voice != null) {
             lastNarrator = 'ElevenLabs · ${voice.label}';
@@ -877,6 +887,8 @@ extension _ReaderTools on _WorkspaceState {
             ? 'Playback stopped. Try reopening this text.'
             : 'Speech unavailable. Check device voices.');
       }
+    } finally {
+      totals?.flush();
     }
   }
 

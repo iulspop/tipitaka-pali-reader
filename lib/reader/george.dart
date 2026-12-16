@@ -90,7 +90,7 @@ extension GeorgeNarration on ElevenReader {
     return GeorgeRecording._(batch, clip);
   }
 
-  Future<void> playGeorge(GeorgeRecording recording, int id, int offset,
+  Future<int> playGeorge(GeorgeRecording recording, int id, int offset,
       double rate, void Function(int, int) highlight,
       {required bool continues, Future<SpeechPcm?> Function()? next}) async {
     final cancel = _cancel ??= Completer<void>();
@@ -125,6 +125,7 @@ extension GeorgeNarration on ElevenReader {
       await audio.play(
           'data:audio/wav;base64,${base64Encode(pcm.wav())}', rate, tick);
     }
+    return ((right - start) * 1000 / SpeechPcm.hz / rate).round();
   }
 }
 

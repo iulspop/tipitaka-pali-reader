@@ -494,6 +494,16 @@ extension _VoiceMenu on _WorkspaceState {
           TextButton(
               onPressed: downloadNarration,
               child: const Text('Download available audio')),
+        if (cloudGeorge && narrationStore != null)
+          SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: serif('Share playback statistics'),
+              subtitle: const Text(
+                  'Send anonymous timing, buffering and cache totals. Your reading history stays here.'),
+              value: Prefs.instance.getBool('reader.playbackStats') ?? false,
+              onChanged: (value) => change(() {
+                    Prefs.instance.setBool('reader.playbackStats', value);
+                  })),
         if (cloudGeorge && _hasResume && lines.isNotEmpty)
           TextButton(
               onPressed: () {
