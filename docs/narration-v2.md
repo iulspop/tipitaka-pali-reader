@@ -7,7 +7,7 @@ Flutter stays the sole reader. George Creative records the bilingual performance
 | Stage | Acceptance gate | Evidence so far |
 |---|---|---|
 | Quality | Compare SN 1.1, SN 22.59 and Daily Chanting. Require listening review before replacing a preferred take. | Cached samples and batch plans below |
-| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 original masters migrated. The live index now has 19 editions |
+| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 original masters migrated. The live index now has 20 editions |
 | Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
 | Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Local resume tested in all three modes |
 | Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Priority adapts to buffer pressure, age and measured speed |
@@ -78,7 +78,7 @@ After the SN 22.59 pilot the cached index expanded to 15 plans. The verification
 
 | Live service | Verified version after the waiting room reader update |
 |---|---|
-| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 277c4546-fc07-4176-b75f-e05d8e2ff427 |
+| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | e5ae89f7-2e94-4e69-8688-99148605de7f |
 | Audio | ed5e0936-bf47-4067-8031-454dd381ec4e |
 | [Admin](https://tpr-narration-admin.polyanova.workers.dev) | f7183c02-e4ff-4327-8fea-421ad3136932 |
 
@@ -525,3 +525,11 @@ All 62 Worker tests passed. Audio version `ed5e0936-bf47-4067-8031-454dd381ec4e`
 Reader commit `7646295` refreshes a missed edition when a receipt ends with HTTP 204. Concurrent completions share the refresh. A published recording loads through verified immutable GETs, with the loading indicator replacing the generation timer. An unpublished group still uses the legacy resolver for pending publication or further split pieces. This adds a pointer lookup for an unpublished group. A receipt ending after ten minutes retains the cache-only fallback.
 
 All 183 reader tests passed with FFmpeg enabled. Analysis passed. Cloudflare reported reader `277c4546-fc07-4176-b75f-e05d8e2ff427` at 100% before the Toronto edge returned the new script. After propagation, the index, bootstrap and main script matched the local hashes. Run `node tools/audio/check-wait.mjs --published --long` to exercise the deployed reader with a mocked waiting room, published first group and unpublished second group. Mobile WebKit emulation passed that check and a separate live cached SN 22.59 Read from here test with generation blocked. Restore reader `97c39bf2-6c0d-4c2b-bbcd-1a2098dcbc56` to roll back.
+
+### First play and actual reuse
+
+Commit `4bf1afa` counts a prefetched miss as uncached on first play even if generation completed early. Subsequent plays and loops within that group count toward reuse. The reader still reports only eight opt-in counters. This measures availability at the initial probe, not whether an individual listener was billed or shared another listener's job.
+
+All 185 reader tests passed. In mobile WebKit emulation, `node tools/audio/check-buffer.mjs --local --metrics` intercepted all audio requests. The bilingual report counted 63,744 ms played, 43,684 ms reused and exactly 20,060 ms for the simulated cold prefetch with no stalls or fallback. The Pāḷi and English controls sent no reports. Cloudflare served reader `e5ae89f7-2e94-4e69-8688-99148605de7f` at 100% with a matching main script hash. Roll back to `277c4546-fc07-4176-b75f-e05d8e2ff427` if needed.
+
+The Dhammapada chapter Daṇḍavaggo exposed the cost of waiting for a complete performance. Its 4,233-character job spent 88.363 seconds from claim to completion and produced 339.52 seconds of speech. The published chapter now has all 14 groups. Public GETs verified the manifest and 28 audio and timing objects by digest. Production still waits for a complete batch on a miss. The private stream experiment has not been promoted.
