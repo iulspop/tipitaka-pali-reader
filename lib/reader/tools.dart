@@ -476,7 +476,29 @@ extension _ReaderTools on _WorkspaceState {
     }
   }
 
+  void _nowPlaying(Passage row) {
+    if (eleven.audio case final NowPlaying media) {
+      final current = track!;
+      final index = _activeSection(current.outline, row.place);
+      final title = names.title(current.document);
+      final heading =
+          index < 0 ? '' : names.branch(current.outline[index].$1).trim();
+      media.announce(title, heading == title ? '' : heading, () {
+        if (mounted && player && !playing) play();
+      }, () {
+        if (mounted && playing) pause();
+      }, () {
+        if (mounted && player && _position > 0) _seek(_position - 1);
+      }, () {
+        if (mounted && player && _position + 1 < (track?.rows.length ?? 0)) {
+          _seek(_position + 1);
+        }
+      });
+    }
+  }
+
   void pause() {
+    if (eleven.audio case final NowPlaying media) media.playbackState('paused');
     speechId++;
     cloudAudio.cancelPackets();
     playing = false;
@@ -486,6 +508,7 @@ extension _ReaderTools on _WorkspaceState {
 
   void stop() {
     pause();
+    if (eleven.audio case final NowPlaying media) media.playbackState('none');
     player = false;
     track = null;
     seekPreview = null;
@@ -686,7 +709,8 @@ extension _ReaderTools on _WorkspaceState {
             end = first.$2;
           }
           refresh();
-          if (follow &&
+          if (!browserHidden &&
+              follow &&
               !userScrolling &&
               scroll.isAttached &&
               !positions.itemPositions.value.any((i) =>
@@ -735,6 +759,7 @@ extension _ReaderTools on _WorkspaceState {
                 lang
               ]).catchError((_) => false));
             }
+            if (stopAfterSentence == null) _nowPlaying(row);
             final playedMs = await eleven.playGeorge(recording, position, start,
                 rate, (a, b) => highlight(a - start, b - start),
                 continues: position != recording.batch.last,
@@ -900,6 +925,7 @@ extension _ReaderTools on _WorkspaceState {
               identifyOpening(section);
               speaking = 0;
               refresh();
+              if (kIsWeb && browserHidden) continue;
               await WidgetsBinding.instance.endOfFrame;
               if (mounted && id == speechId && follow && scroll.isAttached) {
                 scroll.jumpTo(index: 1);

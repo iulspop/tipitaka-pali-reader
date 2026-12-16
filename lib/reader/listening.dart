@@ -262,6 +262,7 @@ extension _Listening on _WorkspaceState {
     end = first?.end ?? 0;
     if (alignment != null) resetFollow();
     refresh();
+    if (browserHidden) return;
     await WidgetsBinding.instance.endOfFrame;
     if (mounted &&
         speechId == id &&

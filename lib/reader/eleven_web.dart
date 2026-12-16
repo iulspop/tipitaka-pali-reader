@@ -34,7 +34,86 @@ class _Scheduled {
   }
 }
 
-class _BrowserAudio implements VoiceAudio, GestureAudio, QueuedAudio {
+@JS('navigator.audioSession.type')
+external set _sessionType(String type);
+
+class _BrowserAudio
+    implements VoiceAudio, GestureAudio, QueuedAudio, NowPlaying {
+  // iPadOS may use the desktop UA. Keep one media element across sentences
+  // so iOS has a real playback source when it suspends Web Audio.
+  final _ios = Uri.base.queryParameters['audioEngine'] != 'web' &&
+      (RegExp('iPhone|iPad|iPod').hasMatch(web.window.navigator.userAgent) ||
+          (web.window.navigator.userAgent.contains('Macintosh') &&
+              web.window.navigator.maxTouchPoints > 1));
+  (String, String)? _metadata;
+  final _actions = <String, void Function()>{};
+
+  @override
+  void announce(String title, String section, void Function() play,
+      void Function() pause, void Function() previous, void Function() next) {
+    if (ClipAudio.play != null) return;
+    final info = (title, section);
+    if (_metadata != info) {
+      _metadata = info;
+      try {
+        web.window.navigator.mediaSession.metadata =
+            web.MediaMetadata(web.MediaMetadataInit(
+                title: title,
+                artist: section.isEmpty ? 'Tipiṭaka Pāḷi Reader' : section,
+                album: 'Tipiṭaka Pāḷi Reader',
+                artwork: [
+                  for (final size in [192, 512])
+                    web.MediaImage(
+                        src:
+                            Uri.base.resolve('icons/Icon-$size.png').toString(),
+                        sizes: '${size}x$size',
+                        type: 'image/png')
+                ].toJS));
+      } catch (_) {}
+    }
+    if (_actions.isEmpty) {
+      _actions.addAll({
+        'play': play,
+        'pause': pause,
+        'previoustrack': previous,
+        'nexttrack': next
+      });
+      for (final entry in _actions.entries) {
+        try {
+          web.window.navigator.mediaSession
+              .setActionHandler(entry.key, entry.value.toJS);
+        } catch (_) {}
+      }
+    }
+    playbackState('playing');
+  }
+
+  @override
+  void playbackState(String state) {
+    if (_metadata == null) return;
+    try {
+      web.window.navigator.mediaSession.playbackState = state;
+    } catch (_) {}
+    if (state != 'none') return;
+    for (final action in _actions.keys) {
+      try {
+        web.window.navigator.mediaSession.setActionHandler(action, null);
+      } catch (_) {}
+    }
+    _actions.clear();
+    _metadata = null;
+    try {
+      web.window.navigator.mediaSession.metadata = null;
+    } catch (_) {}
+    if (_ios) {
+      _player.removeAttribute('src');
+      _player.load();
+      try {
+        _sessionType = 'auto';
+      } catch (_) {}
+    }
+  }
+
   web.AudioContext? _context;
   _Scheduled? _current, _next;
 
@@ -88,6 +167,7 @@ class _BrowserAudio implements VoiceAudio, GestureAudio, QueuedAudio {
   @override
   void dispose() {
     stop();
+    playbackState('none');
     _context?.close();
   }
 
@@ -96,14 +176,22 @@ class _BrowserAudio implements VoiceAudio, GestureAudio, QueuedAudio {
   @override
   void unlock() {
     if (ClipAudio.play != null) return;
-    try {
-      final context = _context ??= web.AudioContext();
-      if (context.state != 'running') {
-        unawaited(
-            context.resume().toDart.then<void>((_) {}, onError: (Object _) {}));
+    if (_ios) {
+      try {
+        _sessionType = 'playback';
+      } catch (_) {}
+    } else {
+      try {
+        final context = _context ??= web.AudioContext();
+        if (context.state != 'running') {
+          unawaited(context
+              .resume()
+              .toDart
+              .then<void>((_) {}, onError: (Object _) {}));
+        }
+      } catch (_) {
+        // Older browsers can still use the unlocked media element.
       }
-    } catch (_) {
-      // Older browsers can still use the unlocked media element.
     }
     if (_unlocked || _done != null) return;
     _unlocked = true;
@@ -127,8 +215,10 @@ class _BrowserAudio implements VoiceAudio, GestureAudio, QueuedAudio {
     _done = null;
     if (done == null) return;
     _player.pause();
-    _player.removeAttribute('src');
-    _player.load();
+    if (!_ios || _metadata == null) {
+      _player.removeAttribute('src');
+      _player.load();
+    }
     if (!done.isCompleted) done.complete();
   }
 
@@ -170,7 +260,15 @@ class _BrowserAudio implements VoiceAudio, GestureAudio, QueuedAudio {
       timer.cancel();
       unawaited(ended.cancel());
       unawaited(error.cancel());
-      if (identical(_done, done)) stop();
+      if (identical(_done, done)) {
+        if (_ios && _player.ended) {
+          // Let the next source replace the finished clip directly. Clearing
+          // and loading an empty source can tear down Now Playing on iOS.
+          _done = null;
+        } else {
+          stop();
+        }
+      }
     }
   }
 }

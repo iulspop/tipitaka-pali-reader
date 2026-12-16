@@ -54,6 +54,12 @@ enum Narrator {
   static String preference(String language) => 'reader.eleven.voice.$language';
 }
 
+abstract interface class NowPlaying {
+  void announce(String title, String section, void Function() play,
+      void Function() pause, void Function() previous, void Function() next);
+  void playbackState(String state);
+}
+
 abstract interface class GestureAudio {
   void unlock();
 }

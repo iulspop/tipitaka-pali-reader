@@ -459,7 +459,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       s.flush();
       // Switching windows or minimizing the reader should leave audio running.
       if (playing &&
-          (state == AppLifecycleState.paused ||
+          ((!kIsWeb && state == AppLifecycleState.paused) ||
               state == AppLifecycleState.detached)) {
         pause();
       }

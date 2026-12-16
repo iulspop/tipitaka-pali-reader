@@ -11,6 +11,7 @@ const { webkit, devices } = createRequire(
   new URL("../narration-admin/package.json", import.meta.url),
 )("@playwright/test");
 const root = "build/narration/";
+const lock = process.argv.includes("--lock");
 const skip = process.argv.includes("--skip");
 const outageAt = Number(process.env.OUTAGE_AT ?? 3000);
 const live = process.argv.includes("--live");
@@ -118,9 +119,16 @@ async function check(name, routeId, kbps, languages) {
         if (req.method() !== "GET") return route.abort();
         if (
           process.argv.includes("--local") &&
-          url.pathname === "/main.dart.js"
-        )
-          return route.fulfill({ path: "build/reader-site/main.dart.js" });
+          url.hostname === "tipitaka-pali-reader.polyanova.workers.dev"
+        ) {
+          const file =
+            url.pathname === "/"
+              ? "/index.html"
+              : decodeURIComponent(url.pathname);
+          if (file.includes("..")) return route.abort();
+          return route.fulfill({ path: "build/reader-site" + file });
+        }
+        if (process.argv.includes("--local")) return route.abort();
         return route.continue();
       }
       const key = url.pathname.split("/").at(-1);
@@ -183,6 +191,25 @@ async function check(name, routeId, kbps, languages) {
         });
     });
     await probe(page, languages);
+    if (lock)
+      await page.addInitScript(() => {
+        window.actions = {};
+        const session = navigator.mediaSession;
+        if (!session)
+          Object.defineProperty(navigator, "mediaSession", { value: {} });
+        const handler = session?.setActionHandler?.bind(session);
+        Object.defineProperty(navigator.mediaSession, "setActionHandler", {
+          value: (key, fn) => {
+            handler?.(key, fn);
+            window.actions[key] = fn;
+          },
+        });
+        window.elements = new Set();
+        document.addEventListener(
+          "visibilitychange",
+          () => (window.hiddenTest = true),
+        );
+      });
     await page.addInitScript(() => {
       window.deviceCalls = [];
       const play = HTMLMediaElement.prototype.play;
@@ -190,6 +217,7 @@ async function check(name, routeId, kbps, languages) {
         if (this.src.startsWith("data:audio/wav;base64,")) {
           const d = (atob(this.src.split(",")[1]).length - 44) / 48000;
           if (d > 0.05) {
+            window.elements?.add(this);
             this.volume = 0;
             this.addEventListener(
               "playing",
@@ -250,7 +278,8 @@ async function check(name, routeId, kbps, languages) {
     await page.goto(
       "https://tipitaka-pali-reader.polyanova.workers.dev/?read=" +
         routeId +
-        (compact ? "&audio=opus" : ""),
+        (compact ? "&audio=opus" : "") +
+        (lock ? "" : "&audioEngine=web"),
     );
     await sleep(5000);
     const before = await page.evaluate(() => performance.now());
@@ -267,8 +296,17 @@ async function check(name, routeId, kbps, languages) {
       });
     advance();
     const startupBytes = Math.round(link.bytes);
+    if (lock) {
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { get: () => true });
+        Object.defineProperty(document, "visibilityState", {
+          get: () => "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    }
     const target = Number(process.env.SENTENCES || 1);
-    if (compact && target > 1) {
+    if ((compact || lock) && target > 1) {
       const deadline =
         performance.now() +
         30000 +
@@ -320,6 +358,39 @@ async function check(name, routeId, kbps, languages) {
       bodies.some((b) => b.kind === 0),
       "Opening audio was not requested",
     );
+    if (lock) {
+      assert(starts.length >= target && starts.every((s) => s.media));
+      const info = await page.evaluate(() => {
+        const { metadata, playbackState } = navigator.mediaSession;
+        return {
+          title: metadata?.title,
+          artist: metadata?.artist,
+          state: playbackState,
+          actions: Object.keys(window.actions),
+          players: window.elements.size,
+        };
+      });
+      console.log(info);
+      assert.equal(info.players, 1);
+      assert(info.title && info.artist && info.state === "playing");
+      assert.deepEqual(info.actions.sort(), [
+        "nexttrack",
+        "pause",
+        "play",
+        "previoustrack",
+      ]);
+      await page.evaluate(() => window.actions.pause());
+      assert.equal(
+        await page.evaluate(() => navigator.mediaSession.playbackState),
+        "paused",
+      );
+      await page.evaluate(() => window.actions.play());
+      await page.waitForFunction(
+        (n) => window.starts.length > n,
+        starts.length,
+        { polling: 100, timeout: 6000 },
+      );
+    }
     if (repeat) {
       assert(compact);
       for (const offline of [false, true]) {

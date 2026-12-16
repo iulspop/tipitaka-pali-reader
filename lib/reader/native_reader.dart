@@ -8,6 +8,8 @@ import 'session.dart';
 import 'windows.dart';
 import 'workspace.dart' show Workspace, readerAudioUrl;
 
+bool get browserHidden => false;
+
 List<String> get installedReaderLanguages => DatabaseHelper.installedLanguages;
 bool get localSearchReady => DatabaseHelper.sentenceSearchAvailable;
 

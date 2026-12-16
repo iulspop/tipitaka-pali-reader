@@ -2,6 +2,8 @@ import 'dart:js_interop';
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
+bool get browserHidden => web.document.hidden;
+
 List<String> get installedReaderLanguages => const [];
 bool get localSearchReady => false;
 Widget nativeDownloads() => const SizedBox.shrink();
