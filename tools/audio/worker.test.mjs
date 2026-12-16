@@ -177,8 +177,53 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     .alternatives["Commentary:0"][0];
   assert.equal(altTiming.place, "Commentary:1");
   assert.equal(altTiming.words[0][0], 42);
-  await bucket.delete("private/timings/current");
   assert.deepEqual(calls, [groups.join("\n\n")]);
+  const ns = await mf.getDurableObjectNamespace("POOL");
+  const stub = ns.get(ns.idFromName("elevenlabs:primary"));
+  const candidate = async (opts) =>
+    (
+      await stub.fetch("https://internal/candidate", {
+        method: "POST",
+        body: JSON.stringify({
+          edition: id,
+          revision: rev,
+          group: 1,
+          from: "Ānanda",
+          to: "Aa-nan-da",
+          ...opts,
+        }),
+      })
+    ).json();
+  assert((await candidate({ from: "Missing" })).error);
+  const { estimate, confirm } = await candidate({});
+  assert.equal(estimate, "Aa-nan-da\n\nFriend".length);
+  assert.equal(calls.length, 1);
+  await Promise.all([candidate({ confirm }), candidate({ confirm })]);
+  let proposal;
+  for (let i = 0; i < 80 && !proposal; i++) {
+    await new Promise((r) => setTimeout(r, 40));
+    proposal = (
+      await bucket.list({ prefix: "private/proposals/" + id + "/1/" })
+    ).objects[0];
+  }
+  assert(proposal);
+  const draft = await (await bucket.get(proposal.key)).json();
+  assert.equal(await bucket.get("v2/" + draft.entry.asset), null);
+  const preview = Buffer.from(
+    await (
+      await bucket.get("private/candidates/" + draft.entry.asset)
+    ).arrayBuffer(),
+  );
+  assert.equal(
+    JSON.parse(preview.subarray(4, 4 + preview.readUInt32BE())).length,
+    groups[1].length,
+  );
+  assert.equal(
+    (await (await bucket.get("v2/current")).json()).documents[id],
+    rev,
+  );
+  assert.deepEqual(calls, [groups.join("\n\n"), "Aa-nan-da\n\nFriend"]);
+  await bucket.delete("private/timings/current");
   await db
     .prepare("INSERT INTO attempts(job, chars) VALUES ('other',25001)")
     .run();

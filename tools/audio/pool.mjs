@@ -1,3 +1,4 @@
+import { reviewDemand } from "./candidate.mjs";
 import { accountCeiling } from "./account.mjs";
 // One SQLite-backed object per provider account. No public route to this class.
 // A queue message is a revocable offer. Only claim() can start a paid attempt.
@@ -409,6 +410,21 @@ export class CapacityPool {
     this.expire(now);
     let result;
     switch (op) {
+      case "/candidate": {
+        let demand;
+        try {
+          demand = await reviewDemand(this.env, body);
+        } catch {
+          return Response.json({
+            error:
+              "Reopen the edition, check word spelling and select a recorded group of at most 4500 characters.",
+          });
+        }
+        if (body.confirm !== demand.job)
+          return Response.json({ estimate: demand.chars, confirm: demand.job });
+        result = this.enter(demand, Date.now());
+        break;
+      }
       case "/enter":
         result = this.enter(body, now);
         break;

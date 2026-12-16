@@ -1,3 +1,5 @@
+import { hash, catalog } from "./catalog.mjs";
+import { candidateInput, stageCandidate } from "./candidate.mjs";
 import { publishBatch } from "./publication.mjs";
 import { pool } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
@@ -10,54 +12,6 @@ import {
   segment,
   NarrationError,
 } from "./provider.mjs";
-
-async function hash(value) {
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
-  return Array.from(new Uint8Array(bytes), (b) =>
-    b.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-async function catalog(env, id) {
-  // Keep individual pilot uploads readable alongside the packed corpus.
-  const entry =
-    env.DB &&
-    (await env.DB.prepare("SELECT archive,offset,size FROM catalog WHERE id=?")
-      .bind(id)
-      .first());
-  let raw;
-  if (entry) {
-    const source = await env.AUDIO.get("plans/" + entry.archive, {
-      range: { offset: entry.offset, length: entry.size },
-    });
-    if (!source) throw Error("Missing archive");
-    raw = await new Response(
-      source.body.pipeThrough(new DecompressionStream("gzip")),
-    ).text();
-  } else {
-    const source = await env.AUDIO.get("catalog/" + id);
-    if (!source) return null;
-    raw = await source.text();
-  }
-  if ((await hash(raw)) !== id) throw Error("Catalog integrity");
-  const groups = JSON.parse(raw);
-  const chapters = [];
-  for (const [i, group] of groups.entries()) {
-    if (!group.length || group.length > 10000) throw Error("Invalid catalog");
-    let chapter = chapters.at(-1);
-    if (!chapter || chapter.text.length + 2 + group.length > 9500) {
-      chapter = { text: "", offsets: new Map() };
-      chapters.push(chapter);
-    }
-    if (chapter.text) chapter.text += "\n\n";
-    chapter.offsets.set(i, chapter.text.length);
-    chapter.text += group;
-  }
-  return { groups, chapters };
-}
 
 export const keyFor = async (text) =>
   "takes/" + (await hash(JSON.stringify([recipe, text])));
@@ -80,6 +34,10 @@ function batchFor(doc, index) {
 }
 
 async function consume(env, ticket) {
+  if (ticket?.kind === "stage") {
+    await stageCandidate(env, ticket);
+    return;
+  }
   if (ticket?.kind === "publish") {
     const doc = await catalog(env, ticket.doc);
     const batch = batchFor(doc, ticket.index);
@@ -104,11 +62,17 @@ async function consume(env, ticket) {
   let attempt;
   try {
     const doc = await catalog(env, claim.doc);
-    const [index, start, length] = JSON.parse(claim.idx);
-    const text = length
-      ? doc.groups[index].slice(start, start + length)
-      : batchFor(doc, index).text;
-    if ((await keyFor(text)) !== ticket.job) throw Error("Plan changed");
+    const [index, start, length, edit] = JSON.parse(claim.idx);
+    const revision = edit
+      ? await candidateInput(doc.groups[index], edit)
+      : null;
+    const text = revision
+      ? revision.text
+      : length
+        ? doc.groups[index].slice(start, start + length)
+        : batchFor(doc, index).text;
+    if ((revision?.job ?? (await keyFor(text))) !== ticket.job)
+      throw Error("Plan changed");
     if (await read(env, ticket.job)) {
       report.cached = true;
     } else {
@@ -117,7 +81,13 @@ async function consume(env, ticket) {
       )
         .bind(ticket.job, text.length)
         .first();
-      const take = await generate(env, ticket.job, text, report);
+      const take = await generate(
+        env,
+        ticket.job,
+        text,
+        report,
+        revision?.seed,
+      );
       report.duration = take.size / 48000;
     }
   } catch (error) {
@@ -135,12 +105,13 @@ async function consume(env, ticket) {
   await call("finish", report);
   // Publication can be retried independently, without a paid claim.
   if (!report.failure) {
-    const [index, , length] = JSON.parse(claim.idx);
+    const [index, , length, edit] = JSON.parse(claim.idx);
     if (!length) {
       const release = await read(env, "private/timings/current");
       if (release)
         await env.JOBS.send({
-          kind: "publish",
+          kind: edit ? "stage" : "publish",
+          edit,
           release: release.id,
           doc: claim.doc,
           index,

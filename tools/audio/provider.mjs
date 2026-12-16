@@ -14,7 +14,7 @@ export const recipe = {
 
 export class NarrationError extends Error {}
 
-export async function generate(env, key, text, report = {}) {
+export async function generate(env, key, text, report = {}, alternateSeed) {
   const { model_id, seed, settings, voice_id, format } = recipe;
   const result = await fetch(
     "https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=" +
@@ -29,7 +29,7 @@ export async function generate(env, key, text, report = {}) {
       },
       body: JSON.stringify({
         model_id,
-        seed,
+        seed: alternateSeed ?? seed,
         settings,
         inputs: [{ voice_id, text }],
       }),
