@@ -461,8 +461,42 @@ export class CapacityPool {
       this.q("DELETE FROM jobs WHERE token=? AND state='uncertain'", token);
     return { ok: true };
   }
+  // A repair can only redeliver an existing expired publication. Never call
+  // offer(), claim(), or pump() here, including while paid work is paused.
+  async republish({ token, due }, now) {
+    if (typeof token !== "string" || !Number.isSafeInteger(due) || due > now)
+      return { error: "Invalid publication" };
+    const row = this.q(
+      `UPDATE releases SET due=?,tries=tries+1
+      WHERE token=? AND due=? AND tries>=3
+      RETURNING token,job,doc,idx`,
+      now + 900000,
+      token,
+      due,
+    )[0];
+    if (!row) return { error: "Refresh publication status" };
+    try {
+      await this.env.JOBS.send({ kind: "release", ...row });
+    } catch {
+      this.q(
+        "UPDATE releases SET due=?,tries=tries-1 WHERE token=? AND due=?",
+        due,
+        token,
+        now + 900000,
+      );
+      return { error: "Queue unavailable" };
+    }
+    return { ok: true };
+  }
   status(now = Date.now()) {
     return {
+      overduePublications: this.q(
+        "SELECT token,doc,idx,due FROM releases WHERE tries>=3 AND due<=? ORDER BY due LIMIT 25",
+        now,
+      ).map(({ token, doc, idx, due }) => {
+        const [group, , , edit] = JSON.parse(idx);
+        return { token, doc, group, due, draft: !!edit };
+      }),
       releases: this.q(
         "SELECT count(*) pending,count(CASE WHEN tries>=3 AND due<=? THEN 1 END) overdue FROM releases",
         now,
@@ -547,6 +581,8 @@ export class CapacityPool {
       case "/claim":
         result = this.claim(body, now);
         break;
+      case "/republish":
+        return Response.json(await this.republish(body, now));
       case "/published":
         this.q("DELETE FROM releases WHERE token=?", body.token);
         return Response.json(true);

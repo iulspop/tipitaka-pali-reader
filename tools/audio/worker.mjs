@@ -72,15 +72,15 @@ async function consume(env, ticket) {
   if (ticket?.kind === "release") {
     const [index, , length, edit] = JSON.parse(ticket.idx);
     const release = await read(env, "private/timings/current");
-    if (release)
-      await consume(env, {
-        kind: edit ? "stage" : length ? "assemble" : "publish",
-        edit,
-        index,
-        release: release.id,
-        doc: ticket.doc,
-        job: ticket.job,
-      });
+    if (!release) throw Error("Publication paused");
+    await consume(env, {
+      kind: edit ? "stage" : length ? "assemble" : "publish",
+      edit,
+      index,
+      release: release.id,
+      doc: ticket.doc,
+      job: ticket.job,
+    });
     await pool(env)("published", { token: ticket.token });
     return;
   }

@@ -304,3 +304,44 @@ test("admission estimate follows stall order, remaining work and concurrent lane
   p.q("UPDATE settings SET resume=60000");
   assert.equal(p.progress("start", 35000).seconds, null);
 });
+
+test("overdue repair replays only the saved release while paid work is paused", async (t) => {
+  const { pool: p, restart } = fixture(t);
+  const idx = JSON.stringify([4, 0, 0, { from: "private", to: "spelling" }]);
+  p.enter({ ...demand("draft"), idx }, 0);
+  const [ticket] = p.offer(0);
+  p.claim(ticket, 1);
+  p.finish(ticket, 2);
+  p.configure({ capacity: 1, enabled: false, budget: null });
+  const due = 100;
+  p.q("UPDATE releases SET tries=3,due=?", due);
+  const next = restart();
+  const sent = [];
+  next.env.JOBS = { send: async (body) => sent.push(body) };
+  assert.equal(next.status(99).overduePublications.length, 0);
+  const [repair] = next.status(100).overduePublications;
+  assert.deepEqual(repair, {
+    token: ticket.token,
+    doc: "draft",
+    group: 4,
+    due,
+    draft: true,
+  });
+  assert.ok((await next.republish(repair, 99)).error);
+  const results = await Promise.all([
+    next.republish({ ...repair, doc: "wrong", idx: "[6]" }, 101),
+    next.republish(repair, 101),
+  ]);
+  assert.equal(results.filter((x) => x.ok).length, 1);
+  assert.deepEqual(sent, [{ kind: "release", ...ticket, doc: "draft", idx }]);
+  assert.equal(next.status(102).releases.overdue, 0);
+  assert.ok((await next.republish(repair, 1000000)).error);
+  const [retry] = next.status(1000000).overduePublications;
+  next.env.JOBS.send = async () => {
+    throw Error("delivery failed");
+  };
+  assert.ok((await next.republish(retry, 1000000)).error);
+  assert.deepEqual(next.status(1000000).overduePublications, [retry]);
+  assert.equal(next.status(1000000).usage.attempts, 1);
+  assert.equal(next.config.enabled, 0);
+});
