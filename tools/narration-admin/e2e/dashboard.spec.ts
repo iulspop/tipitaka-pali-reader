@@ -28,9 +28,9 @@ test("checks coverage on demand and retries only an expired publication",async (
  const requests:unknown[]=[]
  let checks=0
  await page.route("**/api/status",route=>route.fulfill({json:{config:{capacity:1,enabled:0},plans:1,documents:{[edition]:revision},counts:[],attempts:[],legacy:[],overduePublications:requests.length?[]:[overdue]}}))
- await page.route("**/api/coverage",route=>{
+ await page.route("**/api/coverage?*",route=>{
  checks++
- return route.fulfill({json:{rows:[{edition,revision,label:"Daily Chanting",document:"daily",total:3,available:2,firstGap:2,prefixSeconds:59.8,seconds:120}],next:null}})
+ return route.fulfill({json:{rows:[{edition,revision,label:"Daily Chanting",document:"daily",total:3,available:2,runs:[{first:1,last:1,seconds:60},{first:3,last:3,seconds:60}],firstGap:2,prefixSeconds:59.8,seconds:120}],next:null}})
  })
  await page.route("**/api/review",route=>route.fulfill({json:{document:"daily",entries:[[{asset:"a",seconds:120}],[],[]]}}))
  await page.route("**/api/republish",route=>{

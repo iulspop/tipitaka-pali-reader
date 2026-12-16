@@ -67,3 +67,46 @@ it("measures playback from the opening through the first unpublished group", () 
     });
   }
 });
+
+it("groups adjacent preferred takes across multiple missing stretches", () => {
+  const entries = [[], [take, take], [take], [], [], [take], []];
+  const raw = JSON.stringify({ ...JSON.parse(manifest(edition)), entries });
+  expect(summarize(raw, edition, sha(raw), {}).runs).toEqual([
+    { first: 2, last: 3, seconds: 12 },
+    { first: 6, last: 6, seconds: 6 },
+  ]);
+});
+it("limits specific lookup to current public revisions and preserves requested order", async () => {
+  const ids = [sha("first"), sha("second"), sha("third")].sort();
+  const documents = Object.fromEntries(
+    ids.map((id) => [id, sha(manifest(id))]),
+  );
+  const keys: string[] = [];
+  const bucket = {
+    get: async (key: string) => {
+      if (key === "v2/current") return { json: async () => ({ documents }) };
+      keys.push(key);
+      const id = ids.find((id) => "v2/" + documents[id] === key)!;
+      return { text: async () => manifest(id) };
+    },
+  } as unknown as R2Bucket;
+  const read = (query: string) =>
+    coverage(bucket, new URL("https://admin/api/coverage?ids=" + query), {});
+  for (const invalid of [
+    "",
+    "bad",
+    ids[0] + "," + ids[0],
+    ids[0] + "&after=" + ids[1],
+    Array.from({ length: 21 }, (_, i) => sha(String(i))).join(","),
+  ])
+    expect((await read(invalid)).status).toBe(400);
+  expect((await read(ids[0] + "," + sha("private"))).status).toBe(409);
+  expect(keys).toHaveLength(0);
+  const query = [ids[2], ids[0]];
+  const result = await (
+    await read(query.join(","))
+  ).json<{ rows: { edition: string }[]; next: null }>();
+  expect(result.rows.map((row) => row.edition)).toEqual(query);
+  expect(result.next).toBeNull();
+  expect(keys).toEqual(query.map((id) => "v2/" + documents[id]));
+});

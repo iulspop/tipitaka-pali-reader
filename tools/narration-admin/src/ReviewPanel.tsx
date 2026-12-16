@@ -1,13 +1,8 @@
-import type { Coverage } from "./coverage";
+import { LibraryCoverage } from "./LibraryCoverage";
 import { createSignal, For, Show, onCleanup } from "solid-js";
 type Take = { asset: string; seconds: number };
 type Entry = { document: string; entries: Take[][] };
 type Report = { asset: string; seconds: number; note: string; at: number };
-function clock(seconds: number) {
-  if (!Number.isFinite(seconds)) return "—";
-  const rounded = Math.round(seconds);
-  return Math.floor(rounded / 60) + ":" + String(rounded % 60).padStart(2, "0");
-}
 function wav(data: ArrayBuffer) {
   const header = new DataView(data).getUint32(0) + 4;
   const pcm = new Uint8Array(data, header);
@@ -43,22 +38,6 @@ export function ReviewPanel(props: {
     { entry: Take; edit: { from?: string; to?: string } }[]
   >([]);
   const [message, setMessage] = createSignal("");
-  const [rows, setRows] = createSignal<Coverage[]>([]);
-  const [next, setNext] = createSignal<string | null>(null);
-  async function inspect(after = "") {
-    const response = await fetch(
-      "/api/coverage" + (after ? "?after=" + after : ""),
-    );
-    if (!response.ok) throw Error("Coverage unavailable. Try again.");
-    const data = await response.json<{
-      rows: Coverage[];
-      next: string | null;
-    }>();
-    setRows(data.rows);
-    setNext(data.next);
-  }
-  const total = (field: "available" | "total" | "seconds") =>
-    rows().reduce((sum, r) => sum + r[field], 0);
   let picker!: HTMLSelectElement;
   let original!: HTMLInputElement, spoken!: HTMLInputElement;
   async function loadDrafts() {
@@ -193,92 +172,19 @@ export function ReviewPanel(props: {
   }
   return (
     <section>
-      <div class="band">
-        <h2 style={{ margin: "0" }}>Library coverage</h2>
-        <button disabled={busy()} onClick={() => run(() => inspect())}>
-          {rows().length ? "Refresh coverage" : "Check coverage"}
-        </button>
-      </div>
-      <Show when={rows().length}>
-        <p>
-          On this page · {rows().filter((r) => r.total === r.available).length}{" "}
-          of {rows().length} editions complete · {total("available")} of{" "}
-          {total("total")} groups published ·{" "}
-          {(total("seconds") / 60).toFixed(1)} bilingual minutes
-        </p>
-        <p>
-          From start shows bilingual playback until the first unpublished group.
-          Total includes later passages and repeats. Both use preferred takes at
-          normal speed (minutes and seconds). Select a title to review
-          recordings.
-        </p>
-        <div class="scroll coverage">
-          <table>
-            <thead>
-              <tr>
-                <th>Edition</th>
-                <th>Published groups</th>
-                <th>From start</th>
-                <th>Total</th>
-                <th>First gap</th>
-              </tr>
-            </thead>
-            <tbody>
-              <For each={rows()}>
-                {(row) => (
-                  <tr>
-                    <td>
-                      <button
-                        title={row.document}
-                        disabled={
-                          busy() ||
-                          props.documents[row.edition] !== row.revision
-                        }
-                        onClick={() =>
-                          run(async () => {
-                            await open(row.edition);
-                            picker.scrollIntoView({ block: "center" });
-                            picker.focus({ preventScroll: true });
-                          })
-                        }
-                      >
-                        {row.label}
-                      </button>
-                      <Show
-                        when={props.documents[row.edition] !== row.revision}
-                      >
-                        {" "}
-                        · Refresh coverage
-                      </Show>
-                    </td>
-                    <td>
-                      <progress
-                        value={row.available}
-                        max={row.total}
-                        aria-label={row.label}
-                      />{" "}
-                      {row.available} / {row.total}
-                    </td>
-                    <td>{clock(row.prefixSeconds)}</td>
-                    <td>{clock(row.seconds)}</td>
-                    <td>{row.firstGap ?? "Complete"}</td>
-                  </tr>
-                )}
-              </For>
-            </tbody>
-          </table>
-        </div>
-        <Show when={next()}>
-          {(cursor) => (
-            <button
-              disabled={busy()}
-              onClick={() => run(() => inspect(cursor()))}
-            >
-              Next editions
-            </button>
-          )}
-        </Show>
-      </Show>
+      <LibraryCoverage
+        documents={props.documents}
+        refresh={props.refresh}
+        busy={busy()}
+        review={(id, index) =>
+          run(async () => {
+            await open(id);
+            if (index !== undefined) setGroup(index);
+            picker.scrollIntoView({ block: "center" });
+            picker.focus({ preventScroll: true });
+          })
+        }
+      />
       <h2 style={{ "margin-top": "24px" }}>Recording review</h2>
       <fieldset disabled={busy()}>
         <label>

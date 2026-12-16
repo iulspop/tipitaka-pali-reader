@@ -167,3 +167,42 @@ fieldset [aria-pressed="true"] {
   width: 90px;
   margin-right: 8px;
 }
+.coverage-tools {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: #ccbeac;
+  font-size: 0.9rem;
+}
+.coverage-tools input {
+  max-width: 100%;
+  margin: 0;
+}
+.coverage-tools select {
+  padding: 9px;
+}
+.coverage {
+  max-height: 32rem;
+}
+.coverage th {
+  position: sticky;
+  top: 0;
+  background: #171512;
+}
+.coverage summary {
+  cursor: pointer;
+  color: #ccbeac;
+}
+.coverage details button {
+  display: block;
+  padding-left: 14px;
+}
+.coverage td {
+  vertical-align: top;
+}
+.coverage details span {
+  display: block;
+  padding: 4px 0 4px 14px;
+  color: #ccbeac;
+}
