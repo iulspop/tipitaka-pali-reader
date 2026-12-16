@@ -68,15 +68,19 @@ try {
     );
     const page = context.pages()[0];
     const offlineReads = [];
-    if (offline) {
-      page.on("request", (r) => {
-        const target = new URL(r.url());
-        if (target.hostname === "tpr-audio.polyanova.workers.dev" ||
-            target.pathname.startsWith("/content/")) {
-          offlineReads.push(target.pathname);
-        }
-      });
-    }
+    const externalFonts = [];
+    page.on("request", (r) => {
+      const target = new URL(r.url());
+      if (target.hostname === "fonts.gstatic.com")
+        externalFonts.push(target.pathname);
+      if (
+        offline &&
+        (target.hostname === "tpr-audio.polyanova.workers.dev" ||
+          target.pathname.startsWith("/content/"))
+      ) {
+        offlineReads.push(target.pathname);
+      }
+    });
     page.on("pageerror", (e) => console.log(e.message.slice(0, 140)));
     page.on("requestfailed", (r) =>
       console.log("failed", new URL(r.url()).pathname.slice(0, 50)),
@@ -211,6 +215,7 @@ try {
       }
       assert.deepEqual(errors, []);
     }
+    assert.deepEqual(externalFonts, []);
     await context.close();
     context = null;
     if (server && !restart && !intercept) {

@@ -29,6 +29,21 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         entry = 'stream_probe.dart'
         shutil.copy(root / 'tools/audio' / entry, stage)
     spec = (root / 'pubspec.yaml').read_text()
+    # CanvasKit downloads its default font at startup even with the local
+    # renderer. Register the SDK copy in the isolated web build instead.
+    material = Path(shutil.which('flutter')).resolve().parent / 'cache/artifacts/material_fonts'
+    for name in ('Roboto-Regular.ttf', 'Roboto_LICENSE.txt'):
+        shutil.copy(material / name, stage / name)
+    marker = '\n  fonts:\n'
+    if spec.count(marker) != 1:
+        raise SystemExit('Review reader font declarations before staging Roboto')
+    spec = spec.replace(marker, '''
+    - Roboto_LICENSE.txt
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: Roboto-Regular.ttf
+''')
     (stage / 'pubspec.yaml').write_text(''.join(line for line in spec.splitlines(True)
         if 'assets/database/' not in line and not line.startswith(('  sherpa_onnx:', '  audioplayers:'))))
     shutil.copy(root / 'pubspec.lock', stage)
@@ -95,7 +110,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
   }""")
     # These controls may first appear after the listener goes offline.
     controls = ['Previous', 'Next', 'Play', 'Pause', 'Stop', 'Locate', 'Retry']
-    preload = ['./', 'manifest.json', 'reading_clip.js', 'assets/assets/chanting.json.gz']
+    preload = ['./', 'assets/Roboto-Regular.ttf', 'manifest.json', 'reading_clip.js', 'assets/assets/chanting.json.gz']
     for control in controls:
         icon = f'assets/docs/design-system/icons/{control}.svg'
         if not (site / icon).is_file():
