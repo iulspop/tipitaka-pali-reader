@@ -401,17 +401,19 @@ try {
     scheduledBeforeNext,
     { timeout: adjacent ? 10000 : 5000 },
   );
-  if (lostPoll) {
+  if (lostPoll || overlap) {
     const lines = await page.evaluate(() => window.schedule.slice(0, 4));
     assert.equal(lines.length, 4);
     for (let i = 1; i < lines.length; i++)
       assert(
         Math.abs(lines[i].at - lines[i - 1].at - lines[i - 1].seconds) < 0.001,
-        "gap after lost poll",
+        "gap in scheduled playback across the passage transition",
       );
   }
+  // Jitter can put the first background poll after the final line starts.
+  // In that case promotion interrupts the initial sleep directly.
   assert.ok(
-    adjacent || promotionDelay < 7000,
+    adjacent || promotionDelay < (events.includes("prefetch") ? 7000 : 8000),
     "stall should interrupt the eight-second sleep",
   );
 } finally {

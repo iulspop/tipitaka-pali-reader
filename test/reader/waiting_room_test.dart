@@ -418,6 +418,27 @@ void main() {
       expect(requests, ['check=1', if (changeDuringProbe) 'check=1']);
     });
   }
+  testWidgets('last playing line expedites only the existing next receipt',
+      (tester) async {
+    final plan = twoGroups();
+    final requests = <String>[];
+    final audio = CloudAudio('https://test', MockClient((r) async {
+      if (r.url.path.endsWith('/0')) return recording(plan.groups.first.text);
+      requests.add('${r.url.query} ${r.body}');
+      if (r.url.query == 'check=1') return Response('', 204);
+      if (r.url.path.endsWith('/wait')) return recording(plan.groups.last.text);
+      return Response(
+          '{"state":"waiting","seconds":40,"receipt":"shared"}', 202);
+    }));
+    final start = audio.playFrom(plan, 0, () => true);
+    await tester.pump();
+    await start;
+    expect(requests, ['check=1 ', 'intent=prefetch ']);
+    final next = audio.bufferedSentence(plan, 2, imminent: true);
+    await tester.pump();
+    expect(requests, ['check=1 ', 'intent=prefetch ', 'intent=stall shared']);
+    expect(await next, isNotNull);
+  });
   for (final delayed in [false, true]) {
     testWidgets(
         'foreground promotes existing receipt immediately, delayed=$delayed',

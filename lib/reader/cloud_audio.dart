@@ -156,6 +156,12 @@ class _CloudClip {
     }
   }
 
+  void promote() {
+    if (!prefetched || promoted || finished) return;
+    promoted = true;
+    wake();
+  }
+
   void wake() {
     final pending = _sleeping;
     if (pending != null && !pending.isCompleted) pending.complete();
@@ -279,8 +285,11 @@ class CloudAudio {
         if (overdue && !foreground) {
           throw const ElevenError('Prefetch timed out.');
         }
-        final intent =
-            foreground ? (clip.prefetched ? 'stall' : 'start') : 'prefetch';
+        // A scheduled next sentence can expedite an existing receipt.
+        // Keep new admissions and timeouts on background rules until audible.
+        final intent = foreground || (receipt != null && clip.promoted)
+            ? (clip.prefetched ? 'stall' : 'start')
+            : 'prefetch';
         final target = intent == 'start'
             ? uri
             : uri.replace(queryParameters: {'intent': intent});
@@ -556,13 +565,15 @@ class CloudAudio {
 
   // Only use the current or already-prefetching group. Looking ahead must
   // never trigger another synthesis request or change the loading indicator.
-  Future<SpeechPcm?> bufferedSentence(AudioPlan plan, int position) async {
+  Future<SpeechPcm?> bufferedSentence(AudioPlan plan, int position,
+      {bool imminent = false}) async {
     final key = (plan, plan.index[position]);
     final clip = _clips[key];
     if (clip == null) return null;
     try {
       // Web Audio asks once, at the start of the preceding sentence.
       // Let an in-flight prefetch join the schedule while it still can.
+      if (imminent && clip.current()) clip.promote();
       final recording = await clip.at(position);
       if (!identical(_clips[key], clip) ||
           clip.fallback.isCompleted ||
@@ -586,10 +597,7 @@ class CloudAudio {
     final i = plan.index[position]!;
     // A prefetch may already be generating when playback catches up.
     final clip = _active = _get(plan, i, current);
-    if (clip.prefetched && !clip.promoted) {
-      clip.promoted = true;
-      clip.wake();
-    }
+    clip.promote();
     _update(clip);
     try {
       final recording = await Future.any<GeorgeRecording>([

@@ -739,7 +739,8 @@ extension _ReaderTools on _WorkspaceState {
                           return null;
                         }
                         return cloudAudio.bufferedSentence(
-                            current.audioPlan, next);
+                            current.audioPlan, next,
+                            imminent: true);
                       }
                     : null);
             if (mounted && id == speechId) totals?.completed(playedMs);
