@@ -10,6 +10,7 @@ const root = "build/narration/",
 mkdirSync(out, { recursive: true });
 const documents = JSON.parse(readFileSync(process.argv[2]));
 const report = [];
+const timelines = [];
 const review = [];
 const examples = new Map([
   ["S-i:51:1", "SN 1.7"],
@@ -64,6 +65,19 @@ function audit(doc, run) {
   );
   lines += spans.length;
   const before = spans.map((x) => x.start).concat(audio.length / 2);
+  // Private references only. A second, offline detector can inspect the
+  // continuous take without treating the proposed edits as real pauses.
+  timelines.push({
+    doc,
+    assets: run.map((g) => g.asset),
+    before,
+    cuts,
+    lines: spans.map((s) => {
+      const g = run[s.group];
+      const [, place, lang, base] = g.lines[s.line];
+      return { place, lang, group: g.index, line: s.line, base };
+    }),
+  });
   for (const [i, s] of spans.entries()) {
     const g = run[s.group],
       [, place, lang, base, tokens] = g.lines[s.line];
@@ -185,6 +199,7 @@ writeFileSync(
   out + "joins.json",
   JSON.stringify(report.sort((a, b) => b.after - a.after)),
 );
+writeFileSync(out + "timelines.json", JSON.stringify(timelines));
 assert(review.length, "No matching review pairs in this snapshot");
 const page = readFileSync(
   new URL("./review-cuts.html", import.meta.url),

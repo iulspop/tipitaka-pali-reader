@@ -10,7 +10,7 @@ Preserve the full Pāḷi and English of George’s performance in each listenin
 
 Keep the bilingual performance as the master. First review complete Pāḷi and English lines using the existing audio. If listeners confirm missing or foreign syllables, estimate where the last sound of one language finishes and the first sound of the other begins. Only then look for a quiet edit point. Use a separate decision about how much pause to leave when two sentences in the same language become neighbours.
 
-This is a read-only investigation of the existing comparison, code and published research. The timing measurements below are from saved artifacts. No new synthesis, alignment requests or listening trials were run.
+The investigation uses saved recordings and local analysis. No new synthesis or remote alignment requests were needed. Human listening scores are pending.
 
 ## Full-line review
 
@@ -30,6 +30,41 @@ The new guard starts its quiet-region search after the timestamp of the final ch
 The stricter version declines uncertain moves. The five loud joins are S-i 265 into Pāḷi, S-i 278 in both directions, S-i 280 into Pāḷi and Daily Chanting 227 into English. All five appear in the listening page. Thirty word timing conflicts and three additional final-character conflicts remain at original boundaries. The 134 transitions between separate runs remain outside this comparison. All 312,441,600 samples reconstructed in order and the 24,405 word starts retained their absolute positions.
 
 Run the audit from the repository root with the [verified local snapshot](narration-low-bandwidth.md#existing-recordings). Then use `node tools/audio/check-join-review.mjs` with Playwright installed under tools/narration-admin. Set WEBKIT_PATH if the local browser executable differs from Playwright’s default. Chrome and WebKit passed all eight cases offline on macOS at 375 px width. The checks cover metadata, playback startup, order persistence, ratings and export. Human scores are pending. No production edits were made.
+
+## Independent checks before listening
+
+The [offline checker](../tools/audio/check_join_speech.py) reconstructs each verified take and looks for two different risks. Silero sees the uninterrupted performance before any language is removed. The splice check skips the muted language and measures the change between the last retained PCM sample and the first sample that follows it. It checks both playback modes separately within each take.
+
+| Screen | Checked | Original flags | Guarded flags | Newly flagged |
+|---|---:|---:|---:|---:|
+| Sustained speech around a switch | 2,608 | 54 | 4 | 0 |
+| Large Pāḷi splice step | 1,209 | 145 | 4 | 0 |
+| Large English splice step | 1,209 | 148 | 3 | 0 |
+
+The speech check requires five consecutive 32 ms frames at probability 0.5 or higher around the cut. Detector lag and quiet consonants limit its precision. A large step exceeds 184 signed PCM units, about −45 dBFS. This heuristic screens for clicks. It cannot establish whether a syllable survived or whether a click is audible after encoding. The seven remaining steps involve S-i 265, 278 and 280 in both modes and the Pāḷi transition into Daily Chanting 228.
+
+For the 37 distinct loud or timing-conflicted switches, local Whisper base.en found a unique match to the first or last three English words in 30 windows after punctuation and case normalization. **Prioritize S-i 278 and S-i 280.** The recognizer placed the English onset about 140 ms and 200 ms before the retained English respectively. A quiet cut can still land after speech has begun. Check the uninterrupted recording on both sides. The three loud switches into Pāḷi had estimated English endings 1.02–1.30 seconds before the cut. Those times leave room to investigate an earlier boundary, but English recognition cannot locate the first Pāḷi consonant. All such estimates are review hints. No edit uses them automatically.
+
+Reproduce from the repository root with the verified snapshot, matching local audio catalog, Python with faster-whisper 1.2.1 and NumPy, and a cached Systran faster-whisper-base.en model. Omit `--english` for the regression checks alone. Reports in `build/narration/recode/review/` contain private references and transcript fragments. Keep them local.
+
+```sh
+node tools/audio/audit-cuts.mjs build/narration/recode/verified.json
+python tools/audio/test_join_speech.py
+HF_HUB_OFFLINE=1 python tools/audio/check_join_speech.py --english --check
+```
+
+The check fails on incomplete detector windows or a newly flagged speech window or splice, even when the aggregate improves. It compares corresponding joins within the same run. Separate takes and the effects of the decoder remain outside this test.
+
+### Compressed playback
+
+For SN 1.7, 1.8 and 1.9, six sentences per mode scheduled with zero stalls and zero measured scheduling gaps in all nine runs. First scheduling took 1.26–2.07 seconds. Each emulated iPhone WebKit session used a separate 128 kbps audio link and 32 kbps Opus. This checks scheduling on macOS using the local web build. Physical iPhone playback and perceived quality still need review.
+
+```sh
+node tools/audio/compare-cuts.mjs
+for id in sn1.7 sn1.8 sn1.9; do
+  CUT_RATE=32 CITATION="$id" SENTENCES=6 node tools/audio/check-slow.mjs --local --compact --all-modes
+done
+```
 
 ## What the earlier review actually measured
 
