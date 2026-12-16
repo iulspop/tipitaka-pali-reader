@@ -144,6 +144,7 @@ void main() {
 
     final original = take(1), edit = take(2);
     var selected = original;
+    Completer<void>? blocked;
     var clock = DateTime.utc(2026);
     var offline = false;
     final requests = <String>[];
@@ -151,6 +152,7 @@ void main() {
       requests.add(r.method);
       final key = r.url.pathSegments.last;
       if (key == plan.id) {
+        await blocked?.future;
         return Response(jsonEncode({'manifest': selected}), 200);
       }
       return Response.bytes(files[key]!, 200);
@@ -186,6 +188,23 @@ void main() {
     offline = true;
     expect(await play(), 2);
     expect(requests, List.filled(8, 'GET'));
+
+    // Slow catalog after a restart. The downloaded edit should play
+    // without waiting for the pointer, then yield to a confirmed rollback
+    // on the next start, without replacing the playing clip.
+    offline = false;
+    selected = original;
+    blocked = Completer<void>();
+    try {
+      expect(await play().timeout(const Duration(seconds: 2)), 2);
+      expect(requests, List.filled(9, 'GET'));
+    } finally {
+      blocked.complete();
+    }
+    expect((await store.group(plan.id, 0))!.last, 1);
+    expect((await audio.bufferedSentence(plan, 0))!.bytes.first, 2);
+    expect(await play(), 1);
+    expect(requests, List.filled(9, 'GET'));
   });
 
   test('share verified GETs, save only available groups and restart offline',

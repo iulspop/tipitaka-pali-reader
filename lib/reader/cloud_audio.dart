@@ -244,7 +244,36 @@ class CloudAudio {
         return null;
       }
 
-      final cached = await published();
+      // A slow catalog must not hold a downloaded passage hostage. Keep the
+      // original lookup alive for the next start. Never race generation or
+      // switch takes once a streaming prefix has been scheduled.
+      final lookup = published();
+      Future<GeorgeRecording?> downloaded(NarrationStore library) async {
+        try {
+          final data = await library.downloadedGroup(plan.id, group);
+          if (data != null) return decode(data);
+        } catch (_) {
+          // A damaged local copy must not suppress the online result.
+        }
+        return null;
+      }
+
+      final cached = await lookup.timeout(const Duration(milliseconds: 500),
+          onTimeout: () async {
+        final library = store;
+        if (library == null ||
+            library.offline() ||
+            !clip.current() ||
+            clip.fallback.isCompleted) {
+          return lookup;
+        }
+        final result = await Future.any([
+          lookup.then((value) => (value, false)),
+          downloaded(library).then((value) => (value, true)),
+        ]);
+        if (result.$2 && result.$1 != null) clip.recovered = true;
+        return result.$1 ?? await lookup;
+      });
       if (cached != null) return cached;
       var missed = store?.selection(plan.id);
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');

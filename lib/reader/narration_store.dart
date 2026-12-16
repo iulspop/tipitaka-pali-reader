@@ -202,20 +202,25 @@ class NarrationStore {
       await _fromPointer('played-$plan-$index') ??
       await _fromPointer('borrowed-$plan-$index');
 
-  // Recovery is local only. A broken download must not hide a later
-  // verified playback of this exact edition and group.
-  Future<Uint8List?> savedGroup(String plan, int index) async {
-    for (final key in ['download-$plan', 'plan-$plan']) {
-      final rows = await _localEntries(plan, key);
-      if (rows == null || index >= rows.length) continue;
+  Future<Uint8List?> _indexedGroup(String plan, int index, String key) async {
+    final rows = await _localEntries(plan, key);
+    if (rows != null && index < rows.length) {
       if (rows[index] case [{'asset': String id}, ...]) {
-        if (!_digest.hasMatch(id)) continue;
-        final bytes = await _verifiedCopy(id);
-        if (bytes != null) return bytes;
+        if (_digest.hasMatch(id)) return _verifiedCopy(id);
       }
     }
-    return _fallback(plan, index);
+    return null;
   }
+
+  Future<Uint8List?> downloadedGroup(String plan, int index) =>
+      _indexedGroup(plan, index, 'download-$plan');
+
+  // Recovery is local only. A broken download must not hide a later
+  // verified playback of this exact edition and group.
+  Future<Uint8List?> savedGroup(String plan, int index) async =>
+      await downloadedGroup(plan, index) ??
+      await _indexedGroup(plan, index, 'plan-$plan') ??
+      await _fallback(plan, index);
 
   Future<Uint8List?> group(String plan, int index) async {
     final rows = await _entries(plan, index: index);

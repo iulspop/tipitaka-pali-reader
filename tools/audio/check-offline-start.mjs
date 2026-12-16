@@ -6,10 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-const { chromium, devices, expect } = createRequire(
+const { chromium, webkit, devices, expect } = createRequire(
   new URL("../narration-admin/package.json", import.meta.url),
 )("@playwright/test");
 const profile = mkdtempSync(join(tmpdir(), "reader-start-"));
+const safari = process.argv.includes("--webkit");
+const slow = process.argv.includes("--slow");
 const live = process.argv.includes("--live");
 const server = live
   ? null
@@ -36,17 +38,26 @@ try {
     ? "https://tipitaka-pali-reader.polyanova.workers.dev"
     : "http://127.0.0.1:" + port;
   const url = origin + "/?read=sn22.59";
-  for (const offline of [false, true]) {
-    context = await chromium.launchPersistentContext(profile, {
-      ...devices["Pixel 5"],
-      viewport: { width: 369, height: 654 },
-      deviceScaleFactor: 1,
-      offline,
-      args: [
-        "--disable-background-networking",
-        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE tipitaka-pali-reader.polyanova.workers.dev",
-      ],
-    });
+  for (const restart of [false, true]) {
+    const offline = restart && !slow;
+    let pending = false;
+    context = await (safari ? webkit : chromium).launchPersistentContext(
+      profile,
+      {
+        ...devices[safari ? "iPhone 13" : "Pixel 5"],
+        executablePath: safari ? process.env.WEBKIT_PATH : undefined,
+        viewport: { width: 369, height: 654 },
+        deviceScaleFactor: 1,
+        offline,
+        serviceWorkers: slow ? "block" : "allow",
+        args: safari
+          ? []
+          : [
+              "--disable-background-networking",
+              "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE tipitaka-pali-reader.polyanova.workers.dev",
+            ],
+      },
+    );
     const page = context.pages()[0];
     page.on("pageerror", (e) => console.log(e.message.slice(0, 140)));
     page.on("requestfailed", (r) =>
@@ -62,26 +73,32 @@ try {
         return start.apply(this, args);
       };
     });
-    if (!offline)
-      await context.route(
-        "https://tpr-audio.polyanova.workers.dev/**",
-        (route) => {
-          const path = new URL(route.request().url()).pathname;
-          const read = (name) =>
-            readFileSync("build/narration/release/" + name);
-          const headers = { "Access-Control-Allow-Origin": "*" };
-          if (route.request().method() !== "GET") return route.abort();
-          const key = path.split("/").pop();
-          if (path.startsWith("/v2/documents/"))
-            return route.fulfill({
-              headers,
-              json: { manifest: JSON.parse(read("index.json")).documents[key] },
-            });
-          if (path.startsWith("/v2/assets/") && /^[a-f0-9]{64}$/.test(key))
-            return route.fulfill({ headers, body: read(key) });
+    await context.route(
+      "https://tpr-audio.polyanova.workers.dev/**",
+      (route) => {
+        if (restart) {
+          if (slow && route.request().url().includes("/v2/documents/")) {
+            pending = true;
+            // Leave the catalog request unanswered until the context closes.
+            return;
+          }
           return route.abort();
-        },
-      );
+        }
+        const path = new URL(route.request().url()).pathname;
+        const read = (name) => readFileSync("build/narration/release/" + name);
+        const headers = { "Access-Control-Allow-Origin": "*" };
+        if (route.request().method() !== "GET") return route.abort();
+        const key = path.split("/").pop();
+        if (path.startsWith("/v2/documents/"))
+          return route.fulfill({
+            headers,
+            json: { manifest: JSON.parse(read("index.json")).documents[key] },
+          });
+        if (path.startsWith("/v2/assets/") && /^[a-f0-9]{64}$/.test(key))
+          return route.fulfill({ headers, body: read(key) });
+        return route.abort();
+      },
+    );
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const response = await page.goto(offline ? url + "&start=1" : url, {
@@ -89,11 +106,12 @@ try {
     });
     console.log(response.url(), response.fromServiceWorker());
     if (offline) assert(response.fromServiceWorker());
-    await page.waitForFunction(
-      () => navigator.serviceWorker.controller != null,
-      null,
-      { timeout: 10000 },
-    );
+    if (!slow)
+      await page.waitForFunction(
+        () => navigator.serviceWorker.controller != null,
+        null,
+        { timeout: 10000 },
+      );
     await page.waitForTimeout(5000);
     if (offline)
       assert.equal(await page.evaluate(() => navigator.onLine), false);
@@ -102,7 +120,7 @@ try {
       offline,
       cache: await page.evaluate(async () => await caches.keys()),
     });
-    if (!offline) {
+    if (!restart) {
       await page.touchscreen.tap(326, 619);
       await page.waitForTimeout(600);
       await page.touchscreen.tap(123, 392);
@@ -120,17 +138,28 @@ try {
         )
         .toBe(true);
     } else {
+      const start = Date.now();
       await page.touchscreen.tap(280, 575);
       await page.waitForFunction(() => window.played.length >= 2, null, {
         timeout: 12000,
       });
-      console.log(await page.evaluate(() => window.played));
+      const elapsed = Date.now() - start;
+      const played = await page.evaluate(() => window.played);
+      console.log({ elapsed, played, pending });
+      assert.deepEqual(
+        played.slice(0, 2).map((n) => n.toFixed(2)),
+        ["1.80", "6.04"],
+      );
+      if (slow) {
+        assert(pending);
+        assert(elapsed < 2000);
+      }
       await page.waitForTimeout(1000);
       assert.deepEqual(errors, []);
     }
     await context.close();
     context = null;
-    if (server && !offline) {
+    if (server && !restart && !slow) {
       server.kill();
       await once(server, "exit");
     }
@@ -144,6 +173,6 @@ try {
   throw e;
 } finally {
   if (context) await context.close();
-  server?.kill();
+  if (server && server.exitCode === null && !server.killed) server.kill();
   rmSync(profile, { recursive: true, force: true });
 }

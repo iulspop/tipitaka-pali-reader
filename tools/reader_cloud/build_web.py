@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
   }""")
     # These controls may first appear after the listener goes offline.
     controls = ['Previous', 'Next', 'Play', 'Pause', 'Stop', 'Locate', 'Retry']
-    preload = ['./', 'assets/assets/chanting.json.gz']
+    preload = ['./', 'manifest.json', 'reading_clip.js', 'assets/assets/chanting.json.gz']
     for control in controls:
         icon = f'assets/docs/design-system/icons/{control}.svg'
         if not (site / icon).is_file():
