@@ -2,9 +2,21 @@
 
 Research note · 16 December 2026 · Reader revision `2625af6`
 
+## December 16 deployment checkpoint
+
+The approved pilot uses the guarded cuts from `af48efd` for SN 1.7–1.9. Fresh Opus requests select the revised 32 kbps packets through the existing audio Worker. Existing offline copies can keep their original cuts. The PCM masters, live generation, encoder defaults and all other documents are unchanged. The automated checks below support this limited trial. Human listening remains pending before wider rollout.
+
+| Document | Verified packets | Previous manifest | Pilot manifest |
+|---|---:|---|---|
+| sn1.7 | 14 | 9f7362c7ba6249b2ade250c0fa773565d48f9e33dcc7562ed68965a822b84d9f | 3f040e6e88bd8556d13a304489a053f7f98893da77f349c0aab82804eed8cf7f |
+| sn1.8 | 14 | 3a846552bf61340e28017d9e34326a1d96ff158145adbe8c737018495d9aa25a | a1b306cf4f14f30526b670feebbd163484d24b3d060079ef83fe9f3b1189fa92 |
+| sn1.9 | 22 | 266466399c6f09b4d45e8ad5701e42c100c00bd800fb74cb49ceb11918aa1019 | b593eddbb21f8466879b61e1d9fef3b3f4f846d3a74c3113263dcd5120d74136 |
+
+For rollback, resolve the document ID from the catalog and check that the private R2 selector at `private/opus/<id>` still points to the pilot manifest and the current master. Restore the previous variant hash in that selector with an ETag precondition. Verify the public document with and without `?audio=opus`. Leave the immutable files in place.
+
 ## Goal 3 · Bilingual narration quality
 
-Preserve the full Pāḷi and English of George’s performance in each listening mode. Start with complete lines and an uninterrupted reference, then screen proposed cuts for damage to either language. Provide a private, randomized good/bad review with optional notes, run regression checks on the verified corpus and document the results. Human listening is the release gate. Keep the current masters and public delivery unchanged during review.
+Preserve the full Pāḷi and English of George’s performance in each listening mode. Start with complete lines and an uninterrupted reference, then screen proposed cuts for damage to either language. Provide a private, randomized good/bad review with optional notes, run regression checks on the verified corpus and document the results. Keep masters intact and require listening review before expanding the pilot.
 
 ## Decision
 
