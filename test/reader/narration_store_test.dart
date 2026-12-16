@@ -12,7 +12,88 @@ import 'package:tipitaka_pali/reader/corpus.dart';
 import 'package:tipitaka_pali/reader/narration_store.dart';
 import 'package:tipitaka_pali/reader/pack_cache_io.dart';
 
+class _PlaybackCache extends PackCache {
+  _PlaybackCache(super.dir);
+  final saved = Completer<void>();
+  bool full = false;
+
+  @override
+  Future<void> put(String key, Uint8List bytes) async {
+    if (full) throw const FileSystemException('full');
+    await super.put(key, bytes);
+    if (key.startsWith('audio-played-') && !saved.isCompleted) saved.complete();
+  }
+}
+
 void main() {
+  test('play before publication, restart offline and reuse after publication',
+      () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = _PlaybackCache(dir);
+    final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ me sutaṃ.')]);
+    final size = plan.groups.single.text.length;
+    final header = utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+    final bytes = Uint8List.fromList([
+      ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+      ...header,
+      ...List.filled(480 * size, 1),
+    ]);
+    final digest = sha256.convert(bytes).toString();
+    final manifest = utf8.encode(jsonEncode({
+      'version': 2,
+      'edition': plan.id,
+      'entries': [
+        [
+          {'asset': digest}
+        ]
+      ]
+    }));
+    final id = sha256.convert(manifest).toString();
+    var published = false, offline = false;
+    final requests = <String>[];
+    final client = MockClient((r) async {
+      requests.add(r.url.path);
+      if (r.method == 'POST') return Response.bytes(bytes, 200);
+      if (!published) return Response('', 404);
+      if (r.url.path.endsWith(id)) return Response.bytes(manifest, 200);
+      return Response(jsonEncode({'manifest': id}), 200);
+    });
+    const endpoint = 'https://audio.test';
+    NarrationStore restart() => NarrationStore(endpoint, client, () => offline,
+        open: () async => cache);
+    Future<int> play() async {
+      final audio = CloudAudio(endpoint, client, store: restart())
+        ..beginPlayback();
+      return (await audio.playFrom(plan, 0, () => true)).pcm.bytes.first;
+    }
+
+    expect(await play(), 1);
+    await cache.saved.future.timeout(const Duration(seconds: 3));
+    expect(requests, ['/v2/documents/${plan.id}', '/v1/${plan.id}/0']);
+    requests.clear();
+    offline = true;
+    cache.full = true;
+    await restart().rememberPlayback(plan.id, 0, Uint8List(8));
+    cache.full = false;
+    expect(await play(), 1);
+    expect(await restart().group(plan.id, 1), isNull);
+    expect(await restart().group('edited', 0), isNull);
+    await cache.put('audio-$digest', Uint8List(8));
+    expect(await restart().group(plan.id, 0), isNull);
+    await cache.put('audio-$digest', bytes);
+    await cache.put('audio-played-${plan.id}-0', Uint8List(64));
+    expect(await restart().group(plan.id, 0), isNull);
+    expect(requests, isEmpty);
+    offline = false;
+    expect(await restart().group(plan.id, 0), isNull);
+    expect(await restart().download(plan.id, groupCount: 1), (0, 1));
+    published = true;
+    requests.clear();
+    expect(await play(), 1);
+    expect(requests, ['/v2/documents/${plan.id}', '/v2/assets/$id']);
+  });
+
   test(
       'new playback honors a preferred retake and rollback without disrupting the active take',
       () async {

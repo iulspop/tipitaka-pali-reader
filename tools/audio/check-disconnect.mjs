@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-const { webkit, devices } = createRequire(
+const { webkit, devices, expect } = createRequire(
   new URL("../narration-admin/package.json", import.meta.url),
 )("@playwright/test");
 const plan = "9e5095421a81d4e945079967686c8cb7ab6c06c79b39b9ed6223a24c52ccef14";
@@ -13,23 +13,32 @@ const { entries } = JSON.parse(
   read(JSON.parse(read("index.json")).documents[plan]),
 );
 const asset = entries[1][0].asset;
-const browser = await webkit.launch({
+const browser = await webkit.launchPersistentContext("", {
   executablePath: process.env.WEBKIT_PATH,
+
+  ...devices["iPhone 13"],
+  viewport: { width: 369, height: 654 },
+  deviceScaleFactor: 1,
+  serviceWorkers: "block",
 });
 try {
-  const page = await browser.newPage({
-    ...devices["iPhone 13"],
-    viewport: { width: 369, height: 654 },
-    deviceScaleFactor: 1,
-    serviceWorkers: "block",
-  });
+  const page = await browser.newPage();
   const requests = [];
+  const restart = process.argv.includes("--restart");
+  let online = restart;
   page.on("pageerror", (error) => console.log(error.message));
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.hostname === "tpr-audio.polyanova.workers.dev") {
       requests.push(request.method() + " " + url.pathname);
+      if (online) {
+        const headers = { "Access-Control-Allow-Origin": "*" };
+        if (url.pathname === "/v2/documents/" + plan)
+          return route.fulfill({ headers, status: 404 });
+        if (url.pathname === "/v1/" + plan + "/0")
+          return route.fulfill({ headers, body: read(entries[0][0].asset) });
+      }
       return route.abort("internetdisconnected");
     }
     if (request.method() !== "GET") return route.abort();
@@ -66,27 +75,45 @@ try {
   await page.goto(
     "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
   );
-  await page.evaluate(
-    async ({ plan, asset, bytes }) => {
-      const cache = await caches.open("tpr-packs-v1");
-      const prefix = "/__reader_cache/audio-";
-      await cache.put(
-        prefix + asset,
-        new Response(Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))),
-      );
-      await cache.put(
-        prefix + "download-" + plan,
-        new Response(
-          JSON.stringify({
-            version: 2,
-            edition: plan,
-            entries: [[], [{ asset }]],
-          }),
-        ),
-      );
-    },
-    { plan, asset, bytes: read(asset).toString("base64") },
-  );
+  if (restart) {
+    await page.waitForTimeout(5000);
+    await page.touchscreen.tap(280, 575);
+    await page.waitForFunction(
+      () => window.playback.includes("recording"),
+      null,
+      { timeout: 12000 },
+    );
+    const pointer = "/__reader_cache/audio-played-" + plan + "-0";
+    const lookup = () =>
+      page.evaluate(async (key) => (await caches.match(key))?.text(), pointer);
+    await expect.poll(lookup).toBe(entries[0][0].asset);
+    assert.ok(requests.includes("POST /v1/" + plan + "/0"));
+    online = false;
+    await page.reload();
+    assert.equal(await lookup(), entries[0][0].asset);
+    requests.length = 0;
+  } else
+    await page.evaluate(
+      async ({ plan, asset, bytes }) => {
+        const cache = await caches.open("tpr-packs-v1");
+        const prefix = "/__reader_cache/audio-";
+        await cache.put(
+          prefix + asset,
+          new Response(Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))),
+        );
+        await cache.put(
+          prefix + "download-" + plan,
+          new Response(
+            JSON.stringify({
+              version: 2,
+              edition: plan,
+              entries: [[], [{ asset }]],
+            }),
+          ),
+        );
+      },
+      { plan, asset, bytes: read(asset).toString("base64") },
+    );
   await page.waitForTimeout(5000);
   await page.touchscreen.tap(280, 575);
   try {
@@ -103,7 +130,10 @@ try {
       await page.evaluate(() => window.playback.slice(0, 20)),
     );
   }
-  assert.equal(await page.evaluate(() => window.playback[0]), "device");
+  assert.equal(
+    await page.evaluate(() => window.playback[0]),
+    restart ? "recording" : "device",
+  );
   assert.deepEqual(requests, ["GET /v2/documents/" + plan]);
 } finally {
   await browser.close();

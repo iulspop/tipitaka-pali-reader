@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'pack_cache_io.dart' if (dart.library.js_interop) 'pack_cache_web.dart';
 
-/// Resolves approved assets only. No operation here can initiate synthesis.
+/// Resolves catalog assets and local copies of previous playback. No operation here can initiate synthesis.
 class NarrationStore {
   final String endpoint;
   final http.Client client;
@@ -169,6 +169,25 @@ class NarrationStore {
         .rows;
   }
 
+  // Playback can arrive before publication. Commit the pointer last and
+  // keep it separate from approved manifests and explicit downloads.
+  Future<void> rememberPlayback(String plan, int index, Uint8List bytes) async {
+    try {
+      final id = sha256.convert(bytes).toString();
+      await _save(id, bytes, required: true);
+      await _save('played-$plan-$index', utf8.encode(id));
+    } catch (_) {
+      // Storage pressure must never interrupt playback.
+    }
+  }
+
+  Future<Uint8List?> _played(String plan, int index) async {
+    final pointer = await _read('played-$plan-$index');
+    if (pointer == null || pointer.length != 64) return null;
+    final id = String.fromCharCodes(pointer);
+    return _digest.hasMatch(id) ? _verifiedCopy(id) : null;
+  }
+
   Future<Uint8List?> group(String plan, int index) async {
     final rows = await _entries(plan, index: index);
     if (rows == null || index >= rows.length || rows[index].isEmpty) {
@@ -182,7 +201,7 @@ class NarrationStore {
           }
         }
       }
-      return null;
+      return offline() ? _played(plan, index) : null;
     }
     return _asset(rows[index].first['asset'] as String);
   }

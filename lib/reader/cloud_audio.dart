@@ -264,7 +264,9 @@ class CloudAudio {
         }
         if (response.statusCode != 200) break;
         final data = response.bodyBytes;
-        return decode(data);
+        final recording = decode(data);
+        unawaited(store?.rememberPlayback(plan.id, group, data));
+        return recording;
       }
     } on ElevenError {
       rethrow;
