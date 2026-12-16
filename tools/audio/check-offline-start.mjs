@@ -12,6 +12,9 @@ const { chromium, webkit, devices, expect } = createRequire(
 const profile = mkdtempSync(join(tmpdir(), "reader-start-"));
 const safari = process.argv.includes("--webkit");
 const slow = process.argv.includes("--slow");
+const miss = process.argv.includes("--miss");
+assert(!(miss && slow));
+const intercept = slow || miss;
 const live = process.argv.includes("--live");
 const server = live
   ? null
@@ -39,8 +42,10 @@ try {
     : "http://127.0.0.1:" + port;
   const url = origin + "/?read=sn22.59";
   for (const restart of [false, true]) {
-    const offline = restart && !slow;
+    const offline = restart && !intercept;
     let pending = false;
+    const probes = [],
+      admissions = [];
     context = await (safari ? webkit : chromium).launchPersistentContext(
       profile,
       {
@@ -49,7 +54,7 @@ try {
         viewport: { width: 369, height: 654 },
         deviceScaleFactor: 1,
         offline,
-        serviceWorkers: slow ? "block" : "allow",
+        serviceWorkers: intercept ? "block" : "allow",
         args: safari
           ? []
           : [
@@ -77,6 +82,19 @@ try {
       "https://tpr-audio.polyanova.workers.dev/**",
       (route) => {
         if (restart) {
+          if (miss) {
+            const req = route.request();
+            const target = new URL(req.url());
+            const headers = { "Access-Control-Allow-Origin": "*" };
+            if (req.method() === "GET")
+              return route.fulfill({ headers, status: 404 });
+            if (target.search === "?check=1") {
+              probes.push(target.pathname);
+              return route.fulfill({ headers, status: 204 });
+            }
+            admissions.push(target.pathname);
+            return route.abort();
+          }
           if (slow && route.request().url().includes("/v2/documents/")) {
             pending = true;
             // Leave the catalog request unanswered until the context closes.
@@ -106,7 +124,7 @@ try {
     });
     console.log(response.url(), response.fromServiceWorker());
     if (offline) assert(response.fromServiceWorker());
-    if (!slow)
+    if (!intercept)
       await page.waitForFunction(
         () => navigator.serviceWorker.controller != null,
         null,
@@ -155,11 +173,16 @@ try {
         assert(elapsed < 2000);
       }
       await page.waitForTimeout(1000);
+      if (miss) {
+        console.log({ probes, admissions });
+        assert(probes.some((p) => p.endsWith("/0")));
+        assert.deepEqual(admissions, []);
+      }
       assert.deepEqual(errors, []);
     }
     await context.close();
     context = null;
-    if (server && !restart && !slow) {
+    if (server && !restart && !intercept) {
       server.kill();
       await once(server, "exit");
     }

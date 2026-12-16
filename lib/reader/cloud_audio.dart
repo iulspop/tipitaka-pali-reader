@@ -225,6 +225,24 @@ class CloudAudio {
           plan.groups[group], data.sublist(end), times);
     }
 
+    Future<GeorgeRecording?> recover() async {
+      final library = store;
+      if (library != null && !clip.started && clip.partial == null) {
+        try {
+          final saved = await library.savedGroup(plan.id, group);
+          if (saved != null && clip.current() && !clip.fallback.isCompleted) {
+            final recording = decode(saved);
+            clip.recovered = true;
+            clip.missed = false;
+            return recording;
+          }
+        } catch (_) {
+          // Missing, corrupt or evicted local recording.
+        }
+      }
+      return null;
+    }
+
     try {
       if (verified != null) return decode(verified);
       Future<GeorgeRecording?> published() async {
@@ -417,6 +435,10 @@ class CloudAudio {
           throw const AudioGap('The wait for George ended.');
         }
         if (ticket == null && needsProbe && response.statusCode == 204) {
+          // Both public lookups missed. A partial publication or a missing
+          // catalog entry must not trigger a second purchase of local audio.
+          final saved = await recover();
+          if (saved != null) return saved;
           needsProbe = false;
           if (_generationPaused) {
             throw const AudioGap('Generation is unavailable.');
@@ -544,19 +566,8 @@ class CloudAudio {
       if (!lost && error is! AudioGap) _generationPaused = true;
       // Never splice a different performance into a playing prefix. Keep
       // explicit downloads separate from the current online selection.
-      if (library != null && !clip.started && clip.partial == null) {
-        try {
-          final saved = await library.savedGroup(plan.id, group);
-          if (saved != null && clip.current() && !clip.fallback.isCompleted) {
-            final recording = decode(saved);
-            clip.recovered = true;
-            clip.missed = false;
-            return recording;
-          }
-        } catch (_) {
-          // Missing, corrupt or evicted local recording.
-        }
-      }
+      final saved = await recover();
+      if (saved != null) return saved;
       if (lost) throw const OfflineAudioGap();
       if (error is AudioGap) rethrow;
       throw const AudioGap('George is temporarily unavailable.');

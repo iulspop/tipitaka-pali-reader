@@ -500,6 +500,74 @@ void main() {
     expect(await mixed.group(plan.id, 1), files[b]);
     expect(requests, isEmpty);
   });
+  test('cache-only miss uses verified local groups before paid admission',
+      () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = PackCache(dir);
+    final plan = AudioPlan(
+        [for (var i = 1; i <= 4; i++) Passage(Place('SN', i), 'dhamma ' * 40)]);
+    final size = plan.groups.first.text.length;
+    final header = utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+    Uint8List take(int sample) => Uint8List.fromList([
+          ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+          ...header,
+          ...List.filled(480 * size, sample)
+        ]);
+    final bytes = take(1), digest = sha256.convert(bytes).toString();
+    await cache.put('audio-$digest', bytes);
+    await cache.put(
+        'audio-download-${plan.id}',
+        utf8.encode(jsonEncode({
+          'version': 2,
+          'edition': plan.id,
+          'entries': [
+            [
+              {'asset': digest}
+            ],
+            [],
+            [],
+            []
+          ]
+        })));
+    await cache.put('audio-borrowed-${plan.id}-2', utf8.encode(digest));
+    await cache.put('audio-played-${plan.id}-3', utf8.encode('a' * 64));
+    await cache.put('audio-${'a' * 64}', take(3));
+    final admissions = <String>[];
+    var remote = false;
+    final client = MockClient((r) async {
+      if (r.method == 'GET') return Response('', 404);
+      if (r.url.query == 'check=1') {
+        return remote ? Response.bytes(take(5), 200) : Response('', 204);
+      }
+      admissions.add(r.url.pathSegments.last);
+      return Response.bytes(take(4), 200);
+    });
+    final store = _TrackedStore(client, cache);
+    addTearDown(() async {
+      await Future.wait(store.writes);
+    });
+    await store.rememberPlayback(plan.id, 1, take(2));
+    final audio = CloudAudio('https://test', client, store: store)
+      ..beginPlayback();
+    Future<int> play(int i) async =>
+        (await audio.playFrom(plan, i * 2, () => true, prefetch: false))
+            .pcm
+            .bytes
+            .first;
+    expect(await play(0), 1);
+    expect(await play(1), 2);
+    expect(await play(2), 1);
+    expect(admissions, isEmpty);
+    expect(audio.cacheOnly, isFalse);
+    expect(await play(3), 4);
+    expect(admissions, ['3']);
+    remote = true;
+    audio.beginPlayback();
+    expect(await play(0), 5);
+    expect(admissions, ['3']);
+  });
+
   for (final status in [404, 429, 500, 502, 503]) {
     test('HTTP $status preserves local audio beyond gaps without new paid work',
         () async {
@@ -645,6 +713,11 @@ void main() {
       current = manifest(failure == 'asset' ? replacement : null);
       disconnected = true;
       paths.clear();
+      if (failure == 'wait') {
+        // The downloaded group no longer needs admission. Lose the poll
+        // on the missing middle group, then resume from local audio.
+        await expectLater(play(2), throwsA(isA<OfflineAudioGap>()));
+      }
       expect(await play(0), 1);
       expect(store.offline(), isTrue);
       expect(
