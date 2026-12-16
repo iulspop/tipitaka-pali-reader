@@ -904,3 +904,13 @@ The December 16 snapshot covered 26 published editions, including 20 complete ed
 | Safeguard Recitals | 1–11 | 3,637 | 0:27 | 313,237 | 313,237 |
 
 Admin commit `6ee850c` passed type checking, 12 Vitest tests, 11 Playwright tests, production build and Wrangler dry run. Cloudflare routed 100% of admin traffic to `3fe72330-2a7b-4755-b759-c68354c4e224`. An authenticated Chrome session at 375 pixels verified all three sort orders with writes blocked and no page overflow. Unauthenticated dashboard, status and coverage checks returned 401. Usage held at 23 attempts and 22,420 reported credits. Roll back only the admin Worker to `97d6986e-22d7-4c44-b79b-f5f7aab4b55f` if needed. There is no data migration.
+
+### Recovering interrupted downloads
+
+Reader commit `fbaaed8` reached 100% on Cloudflare version `d0ca2043-8995-4d62-ae4c-e54192943bd2`. Each verified passage reused from another edition now gets a local recovery entry before the next download. A failed transfer leaves the previous complete download index intact. Recovery rechecks the digest and never requests a remote asset from a local recovery entry. Local storage quotas and eviction can still prevent recovery.
+
+- Run `flutter test --no-pub tools/audio/check_download_test.dart` for the live read-only fixture. In S-i:1:1, interrupting group 7 left group 6 playable offline. Retrying fetched only missing assets. The regression failed before the fix. Dart analysis and all 217 reader tests passed with FFmpeg enabled.
+- Run `node tools/audio/check-disconnect.mjs --borrowed` with `EXPECT_READER_SHA256=519913584ac35cdfc2042d4f94fd30e543af4b1e35e54a335d79d59b8523d235` for this release. Mobile WebKit matched the deployed build. The test interrupted a simulated shared download through the reader UI and reloaded with audio requests blocked. Three device utterances preceded two scheduled recorded lines. The reader shell still loaded online.
+- Run `node tools/audio/check-buffer.mjs --live` for SN 22.59. The muted WebKit sample scheduled Pāḷi in 474 ms, English in 361 ms and both in 391 ms, with zero measured scheduling gaps or writes. Usage remained at 23 attempts and 22,420 reported credits. Physical iPhone playback still needs verification.
+
+Roll back only the reader to `1ccfdf25-0d37-473a-9479-bb937886d0f0` if necessary. The older build ignores the additional local entries.
