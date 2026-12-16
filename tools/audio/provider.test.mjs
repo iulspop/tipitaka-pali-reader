@@ -1,3 +1,4 @@
+import { trials } from "./trials.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -190,3 +191,56 @@ test("early groups match final cuts across frame boundaries and two cuts in one 
     assert.deepEqual(data, new Uint8Array(await final.arrayBuffer()));
   }
 });
+
+const [edition, from, to] = trials["discourse-stable"];
+const source = new URL("catalog/" + edition, import.meta.url);
+test(
+  "five-minute bilingual take preserves all 13 early passage cuts",
+  {
+    skip:
+      !existsSync(new URL("discourse-stable.take", capture)) ||
+      !existsSync(source),
+  },
+  async () => {
+    const read = (name) =>
+      readFileSync(new URL("discourse-stable." + name, capture));
+    const take = JSON.parse(read("take"));
+    const groups = JSON.parse(readFileSync(source)).slice(from, to);
+    assert.equal(groups.join("\n\n").length, take.starts.length);
+    const blocks = Array.from(
+      { length: Math.ceil(take.size / 1572864) },
+      (_, i) => read("pcm" + i),
+    );
+    const bucket = {
+      get(key, { range }) {
+        const block = blocks[Number(key.split("/").at(-1))];
+        return new Response(
+          block.subarray(range.offset, range.offset + range.length),
+        );
+      },
+    };
+    let count = 0;
+    const feed = earlyGroups(groups, async (part, data) => {
+      const [start, length] = part.split("-").map(Number);
+      assert.equal(length, groups[count++].length);
+      const expected = await segment(bucket, take, start, length);
+      assert.deepEqual(data, new Uint8Array(await expected.arrayBuffer()));
+    });
+    const pcm = Buffer.concat(blocks);
+    let cursor = 0;
+    // Simulate non-aligned frame boundaries over real, non-streamed PCM.
+    for (let offset = 0; offset < pcm.length;) {
+      const end = Math.min(pcm.length, offset + 109322);
+      const first = cursor;
+      while (cursor < take.starts.length && take.starts[cursor] * 48000 < end)
+        cursor++;
+      await feed({
+        offset,
+        pcm: pcm.subarray(offset, end),
+        starts: take.starts.slice(first, cursor),
+      });
+      offset = end;
+    }
+    assert.equal(count, 13);
+  },
+);
