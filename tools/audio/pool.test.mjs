@@ -471,3 +471,59 @@ test("renewed shared demand keeps an offer alive but cannot extend its queue tok
   assert.equal(p.progress("shared", 56000).state, "running");
   assert.equal(p.status(56000).usage.attempts, 1);
 });
+
+test("admission counts are anonymous per shared job and survive restart without counting retries", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("popular", 2), 0);
+  const { receipt } = p.progress("popular", 1);
+  for (let i = 0; i < 100; i++) p.enter(demand("popular", 2), i);
+  p.renew({ receipt, priority: 0 }, 1000);
+  const [offer] = p.offer(1000);
+  p.claim(offer, 1501);
+  p.finish({ ...offer, failure: "provider_429_unknown" }, 1600);
+  const [retry] = p.offer(4000);
+  p.claim(retry, 4100);
+  p.finish(retry, 4200);
+  p.enter({ ...demand("trial"), owner: "admin" }, 5000);
+  const [trial] = p.offer(5000);
+  p.claim(trial, 5001);
+  p.finish(trial, 5002);
+  p.enter(demand("gone", 2), 6000);
+  p.offer(6001);
+  const next = restart();
+  next.expire(36000);
+  next.enter(demand("paused"), 37000);
+  next.configure({ enabled: false, capacity: 1, budget: null }, 37500);
+  assert.deepEqual(next.status(38000).admissions, [
+    { intent: "stall", admitted: 1, expired: 0, cleared: 0, p95: 2 },
+    { intent: "start", admitted: 0, expired: 0, cleared: 1, p95: null },
+    { intent: "prefetch", admitted: 0, expired: 1, cleared: 0, p95: null },
+  ]);
+  assert.deepEqual(Object.keys(next.q("SELECT * FROM admissions LIMIT 1")[0]), [
+    "minute",
+    "priority",
+    "bucket",
+    "n",
+  ]);
+  next.expire(86400000);
+  assert.equal(next.q("SELECT count(*) n FROM admissions")[0].n, 0);
+});
+test("admission p95 is weighted by jobs and excludes expired, private and cleared work", (t) => {
+  const { pool: p } = fixture(t);
+  for (let i = 0; i < 20; i++) {
+    const now = i * 20000;
+    p.enter(demand("start" + i), now);
+    const [ticket] = p.offer(now);
+    p.claim(ticket, now + (i === 19 ? 15001 : i === 18 ? 2001 : 500));
+    p.finish(ticket, now + 16000);
+  }
+  p.enter(demand("lost"), 400000);
+  p.expire(430000);
+  assert.deepEqual(p.status(430001).admissions[1], {
+    intent: "start",
+    admitted: 20,
+    expired: 1,
+    cleared: 0,
+    p95: 3,
+  });
+});

@@ -38,6 +38,12 @@ export class CapacityPool {
     this.q(`CREATE TABLE IF NOT EXISTS playback(
       minute INTEGER PRIMARY KEY, played INTEGER, reused INTEGER, starts INTEGER,
       latency INTEGER, transitions INTEGER, stalls INTEGER, stalled INTEGER, fallback INTEGER)`);
+    // Minute counts only. Negative buckets are terminal outcomes before
+    // first claim. Nonnegative buckets round the first wait up to seconds.
+    this.q(`CREATE TABLE IF NOT EXISTS admissions(
+      minute INTEGER, priority INTEGER, bucket INTEGER, n INTEGER,
+      PRIMARY KEY(minute,priority,bucket))`);
+    this.q("CREATE INDEX IF NOT EXISTS demand_expiry ON jobs(state,expires)");
     this.q(`CREATE TABLE IF NOT EXISTS releases(
       token TEXT PRIMARY KEY, job TEXT, doc TEXT, idx TEXT, due INTEGER, tries INTEGER DEFAULT 0)`);
     this.q(
@@ -147,7 +153,57 @@ export class CapacityPool {
       remaining: c.budget == null ? Infinity : c.budget - spent,
     };
   }
+  clearUnclaimed(now, expired) {
+    const minute = Math.floor(now / 60000);
+    const filter =
+      "state IN ('waiting','offered')" + (expired ? " AND expires<=?" : "");
+    const args = expired ? [now] : [];
+    this.q(
+      `INSERT INTO admissions(minute,priority,bucket,n)
+       SELECT ?,priority,?,count(*) FROM jobs
+       WHERE ${filter} AND owner!='admin' AND tries=0 GROUP BY priority
+       ON CONFLICT(minute,priority,bucket) DO UPDATE SET n=n+excluded.n`,
+      minute,
+      expired ? -1 : -2,
+      ...args,
+    );
+    this.q("DELETE FROM jobs WHERE " + filter, ...args);
+  }
+  admissions(now) {
+    const rows = this.q(
+      `SELECT priority,bucket,sum(n) n FROM admissions
+       WHERE minute>? GROUP BY priority,bucket ORDER BY bucket`,
+      Math.floor(now / 60000) - 1440,
+    );
+    return ["stall", "start", "prefetch"].map((intent, priority) => {
+      let admitted = 0,
+        expired = 0,
+        cleared = 0;
+      for (const row of rows) {
+        if (row.priority !== priority) continue;
+        if (row.bucket === -1) expired += row.n;
+        else if (row.bucket === -2) cleared += row.n;
+        else admitted += row.n;
+      }
+      let rank = Math.ceil(admitted * 0.95);
+      let p95 = null;
+      for (const row of rows) {
+        if (row.priority !== priority || row.bucket < 0) continue;
+        rank -= row.n;
+        if (rank <= 0) {
+          p95 = row.bucket;
+          break;
+        }
+      }
+      return { intent, admitted, expired, cleared, p95 };
+    });
+  }
   expire(now) {
+    const minute = Math.floor(now / 60000);
+    if (this.admissionMinute !== minute) {
+      this.q("DELETE FROM admissions WHERE minute<=?", minute - 1440);
+      this.admissionMinute = minute;
+    }
     // A worker may have died after being charged. Never infer failure from silence.
     this.q(
       "UPDATE ledger SET state='uncertain',failure='lease_expired',ended=? WHERE state='running' AND started<=?",
@@ -162,8 +218,9 @@ export class CapacityPool {
       "UPDATE jobs SET state='waiting',token=NULL WHERE state='offered' AND deadline<=?",
       now,
     );
+    this.clearUnclaimed(now, true);
     this.q(
-      "DELETE FROM jobs WHERE state IN ('waiting','offered','failed','done') AND expires<=?",
+      "DELETE FROM jobs WHERE state IN ('failed','done') AND expires<=?",
       now,
     );
   }
@@ -367,6 +424,15 @@ export class CapacityPool {
       now,
       row.chars,
     );
+    if (row.tries === 0 && row.owner !== "admin") {
+      this.q(
+        `INSERT INTO admissions VALUES(?,?,?,1)
+         ON CONFLICT(minute,priority,bucket) DO UPDATE SET n=n+1`,
+        Math.floor(now / 60000),
+        row.priority,
+        Math.min(601, Math.max(0, Math.ceil((now - row.created) / 1000))),
+      );
+    }
     return { doc: row.doc, idx: row.idx };
   }
   finish(
@@ -418,7 +484,7 @@ export class CapacityPool {
         );
         // Waiters switch to device speech. Neither queued tickets nor old
         // heartbeats may spend credits when the account becomes usable again.
-        this.q("DELETE FROM jobs WHERE state IN ('waiting','offered')");
+        this.clearUnclaimed(now, false);
       }
     }
     if (!failure && !cached) {
@@ -482,7 +548,7 @@ export class CapacityPool {
       );
     return true;
   }
-  configure({ capacity, budget, enabled }) {
+  configure({ capacity, budget, enabled }, now = Date.now()) {
     if (
       !Number.isInteger(capacity) ||
       capacity < 1 ||
@@ -497,8 +563,7 @@ export class CapacityPool {
       budget,
       Number(enabled),
     );
-    if (!enabled)
-      this.q("DELETE FROM jobs WHERE state IN ('offered','waiting')");
+    if (!enabled) this.clearUnclaimed(now, false);
     return this.config;
   }
   reconcile({ token, decision }) {
@@ -554,6 +619,7 @@ export class CapacityPool {
         "SELECT count(*) pending,count(CASE WHEN tries>=3 AND due<=? THEN 1 END) overdue FROM releases",
         now,
       )[0],
+      admissions: this.admissions(now),
       playback: this.totals(now, 1440),
       pressure: this.pressure(now, this.limits(now).slots),
       usage: this.q(
@@ -661,7 +727,7 @@ export class CapacityPool {
         result = this.finish(body, now);
         break;
       case "/configure":
-        result = this.configure(body);
+        result = this.configure(body, now);
         break;
       case "/reconcile":
         result = this.reconcile(body);

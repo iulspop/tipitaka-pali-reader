@@ -137,21 +137,18 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     400,
   );
   assert.equal(calls.length, 0);
-  const answers = await Promise.all(
-    Array.from({ length: 25 }, (_, i) => get(i % 2)),
-  );
-  assert(
-    answers.every((r) => [200, 202].includes(r.status)),
-    answers.map((r) => r.status).join(","),
-  );
   const receipts = await Promise.all(
-    answers
-      .filter((r) => r.status === 202)
-      .map(async (r) => (await r.json()).receipt),
+    Array.from({ length: 25 }, async (_, i) => {
+      const response = await get(i % 2);
+      // Synthesis is held behind the gate, so every listener must join.
+      assert.equal(response.status, 202);
+      const { receipt } = await response.json();
+      assert.ok(receipt);
+      return receipt;
+    }),
   );
-  const receipt = receipts.find(Boolean);
-  assert.ok(receipt);
-  assert.ok(receipts.every((x) => !x || x === receipt));
+  const receipt = receipts[0];
+  assert.ok(receipts.every((x) => x === receipt));
   const poll = (token) =>
     mf.dispatchFetch("https://audio.test/v2/wait", {
       method: "POST",

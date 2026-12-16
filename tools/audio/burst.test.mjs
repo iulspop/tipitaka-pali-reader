@@ -255,7 +255,19 @@ test(
       assert.equal(get.status, 200);
       assert.ok(bytes.equals(Buffer.from(await get.arrayBuffer())));
     }
-    assert.equal((await admin("status")).releases.pending, 0);
+    const status = await admin("status");
+    assert.equal(status.releases.pending, 0);
+    assert.equal(
+      status.admissions.find((row) => row.intent === "start").admitted,
+      10,
+    );
+    assert.equal(
+      status.admissions.reduce(
+        (sum, row) => sum + row.expired + row.cleared,
+        0,
+      ),
+      0,
+    );
     assert.equal(
       (await db.prepare("SELECT count(*) n FROM attempts").first()).n,
       10,
