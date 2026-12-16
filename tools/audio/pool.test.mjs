@@ -527,3 +527,88 @@ test("admission p95 is weighted by jobs and excludes expired, private and cleare
     p95: 3,
   });
 });
+
+test("1,000 distinct waiters share bounded estimates without sharing live admission decisions", (t) => {
+  const { pool: p, restart } = fixture(t);
+  for (let i = 0; i < 3; i++) {
+    p.enter(demand("sample" + i), i * 10000);
+    const [ticket] = p.offer(i * 10000);
+    p.claim(ticket, i * 10000);
+    p.finish({ ...ticket, duration: 50 }, i * 10000 + 10000);
+  }
+  p.enter(demand("active"), 30000);
+  const [active] = p.offer(30000);
+  p.claim(active, 30000);
+  const jobs = Array.from({ length: 1000 }, (_, i) => "listener" + i);
+  for (const id of jobs) p.enter(demand(id), 31000);
+  const receipts = jobs.map((id) => p.progress(id, 31000).receipt);
+  const q = restart();
+  const ranked = q.ranked.bind(q);
+  let rankings = 0;
+  q.ranked = (...args) => {
+    rankings++;
+    return ranked(...args);
+  };
+  for (let i = 0; i < 3; i++) {
+    const started = performance.now();
+    const waits = receipts.map((receipt) =>
+      q.renew({ receipt, priority: 1 }, 32000 + i * 1000),
+    );
+    t.diagnostic(
+      `1000 polls in ${(performance.now() - started).toFixed(1)} ms`,
+    );
+    assert.equal(rankings, i + 1);
+    assert.equal(waits[0].seconds, 8 - i);
+    assert.equal(waits[127].seconds, 8 - i + 1270);
+    assert.ok(waits.slice(128).every((row) => row.seconds === null));
+    assert.ok(
+      waits.every(
+        (row, j) => row.receipt === receipts[j] && row.state === "waiting",
+      ),
+    );
+  }
+  const promoted = { receipt: receipts.at(-1), priority: 0 };
+  assert.equal(q.renew(promoted, 34100).seconds, 6);
+  assert.equal(
+    q.renew({ receipt: receipts[0], priority: 1 }, 34100).seconds,
+    16,
+  );
+  assert.equal(rankings, 4);
+  assert.deepEqual(q.offer(34100), []);
+  q.finish(active, 34200);
+  assert.equal(q.renew(promoted, 34200).seconds, null);
+  const [offer] = q.offer(34200);
+  assert.equal(offer.job, jobs.at(-1));
+  assert.equal(q.renew(promoted, 34201).state, "offered");
+  q.configure({ capacity: 1, budget: 0, enabled: true }, 34202);
+  assert.equal(q.renew(promoted, 34203).state, "paused");
+  assert.equal(q.claim(offer, 34204), null);
+  q.configure({ capacity: 1, budget: null, enabled: false }, 34205);
+  assert.equal(q.renew(promoted, 34206).state, "refresh");
+  assert.equal(q.status(34207).usage.attempts, 4);
+});
+
+test("maintenance wakes for the earliest live demand or claim deadline", async (t) => {
+  const { pool } = fixture(t);
+  const alarms = [];
+  pool.ctx.storage.setAlarm = async (time) => alarms.push(time);
+  await pool.pump(0);
+  assert.deepEqual(alarms, []);
+  pool.enter(demand("running"), 0);
+  const [ticket] = pool.offer(0);
+  pool.claim(ticket, 1);
+  await pool.pump(2);
+  assert.equal(alarms.at(-1), 660001);
+  pool.enter(demand("earliest"), 100);
+  pool.enter(demand("later"), 5000);
+  await pool.pump(5001);
+  assert.equal(alarms.at(-1), 7001);
+  await pool.pump(29000);
+  assert.equal(alarms.at(-1), 30100);
+  pool.expire(30100);
+  await pool.pump(30100);
+  assert.equal(alarms.at(-1), 32100);
+  pool.expire(35000);
+  await pool.pump(35000);
+  assert.equal(alarms.at(-1), 660001);
+});

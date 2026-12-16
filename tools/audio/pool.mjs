@@ -150,6 +150,7 @@ export class CapacityPool {
     return {
       slots,
       enabled: !!c.enabled && now >= c.resume,
+      paused: !c.enabled,
       remaining: c.budget == null ? Infinity : c.budget - spent,
     };
   }
@@ -226,15 +227,14 @@ export class CapacityPool {
   }
   enter({ job, owner, chars, doc, idx, priority }, now) {
     const existing = this.q(
-      "SELECT state,reason FROM jobs WHERE job=?",
+      "SELECT state,reason,priority FROM jobs WHERE job=?",
       job,
     )[0];
     if (existing?.state === "done") return { state: "running" };
-    if (existing?.state === "uncertain" || existing?.state === "failed")
-      return existing;
-    const { enabled, remaining } = this.limits(now);
-    if (existing?.state === "running") return existing;
-    if ((!enabled && (!existing || !this.config.enabled)) || remaining < chars)
+    if (["uncertain", "failed", "running"].includes(existing?.state))
+      return { state: existing.state, reason: existing.reason };
+    const { enabled, paused, remaining } = this.limits(now);
+    if ((!enabled && (!existing || paused)) || remaining < chars)
       return { state: "paused" };
     if (!existing) {
       // Limit outstanding distinct requests per rotating anonymous network key.
@@ -258,6 +258,7 @@ export class CapacityPool {
         idx,
       );
     } else {
+      if (existing.priority > priority) this.forecast = null;
       this.q(
         "UPDATE jobs SET expires=?,priority=min(priority,?) WHERE job=?",
         now + heartbeat,
@@ -287,15 +288,25 @@ export class CapacityPool {
   }
   // This is time to admission, excluding synthesis of the listener's own audio.
   // Don't extrapolate a deep queue, a missed deadline, or an unknown service rate.
-  estimate(job, now) {
-    const { slots, remaining, enabled } = this.limits(now);
-    if (!enabled) return null;
+  estimate(job, now, limits = this.limits(now)) {
+    if (!limits.enabled) return null;
+    // Approximate display only. One bounded snapshot per second serves a
+    // burst of polls. New arrivals can wait a tick for their first estimate.
+    const second = Math.floor(now / 1000);
+    if (this.forecast?.second !== second) {
+      const waits = new Map();
+      this.projectWaits(now, limits, waits);
+      this.forecast = { second, waits };
+    }
+    return this.forecast.waits.get(job) ?? null;
+  }
+  projectWaits(now, { slots, remaining }, waits) {
     const recent = this.q(
       `SELECT count(*) n,sum(ms)*1.0/sum(chars) cost FROM
       (SELECT chars,ended-started ms FROM ledger WHERE state='done' AND chars>0 AND ended>started AND started>=? ORDER BY started DESC LIMIT 30)`,
       now - day,
     )[0];
-    if (recent.n < 3) return null;
+    if (recent.n < 3) return;
     const active = this.q(
       `SELECT jobs.chars,ledger.started FROM jobs LEFT JOIN ledger ON ledger.token=jobs.token WHERE jobs.state IN ('running','offered')`,
     );
@@ -303,19 +314,18 @@ export class CapacityPool {
       (row) =>
         row.chars * recent.cost - (row.started == null ? 0 : now - row.started),
     );
-    if (lanes.length > slots || lanes.some((ms) => ms <= 0)) return null;
+    if (lanes.length > slots || lanes.some((ms) => ms <= 0)) return;
     while (lanes.length < slots) lanes.push(0);
     let budget =
       remaining -
       active.reduce((n, row) => n + (row.started == null ? row.chars : 0), 0);
     for (const row of this.ranked(now, slots, remaining, 128)) {
-      if (row.deferred || row.chars > budget) return null;
+      if (row.deferred || row.chars > budget) return;
       const wait = Math.min(...lanes);
-      if (row.job === job) return wait > 0 ? Math.ceil(wait / 1000) : null;
+      if (wait > 0) waits.set(row.job, Math.ceil(wait / 1000));
       lanes[lanes.indexOf(wait)] += recent.cost * row.chars;
       budget -= row.chars;
     }
-    return null;
   }
   // One anonymous status handle per shared job, separate from paid claim tokens.
   // It can renew live demand but cannot create a job or resurrect a finished one.
@@ -353,8 +363,10 @@ export class CapacityPool {
         ? { state: "running", receipt, seconds: null }
         : { state: "refresh" };
     if (row.expires <= now) return { state: "refresh" };
-    if (!this.config.enabled || this.limits(now).remaining < row.chars)
+    const limits = this.limits(now);
+    if (limits.paused || limits.remaining < row.chars)
       return { state: "paused" };
+    if (row.priority > priority) this.forecast = null;
     if (row.priority > priority || row.expires - now < heartbeat - 2000) {
       this.q(
         "UPDATE jobs SET expires=?,priority=min(priority,?) WHERE job=?",
@@ -363,7 +375,12 @@ export class CapacityPool {
         row.job,
       );
     }
-    return this.progress(row.job, now);
+    return {
+      state: row.state,
+      receipt,
+      seconds:
+        row.state === "waiting" ? this.estimate(row.job, now, limits) : null,
+    };
   }
   offer(now) {
     const { enabled, slots, remaining } = this.limits(now);
@@ -387,6 +404,7 @@ export class CapacityPool {
       offers.push({ token, job: row.job });
       free--;
     }
+    if (offers.length) this.forecast = null;
     return offers;
   }
   claim({ job, token }, now) {
@@ -399,6 +417,7 @@ export class CapacityPool {
     )[0];
     const { enabled, slots, remaining } = this.limits(now);
     if (!row) return null;
+    this.forecast = null;
     if (
       job.startsWith(trialRoot) &&
       this.q("SELECT 1 FROM ledger WHERE job=?", job).length
@@ -455,6 +474,7 @@ export class CapacityPool {
       token,
     )[0];
     if (!row) return false;
+    this.forecast = null;
     if (Number.isInteger(maximum) && maximum > 0)
       this.q("UPDATE settings SET observed=?", maximum);
     const rejected = /^provider_4(?!08)\d\d_/.test(failure);
@@ -563,6 +583,7 @@ export class CapacityPool {
       budget,
       Number(enabled),
     );
+    this.forecast = null;
     if (!enabled) this.clearUnclaimed(now, false);
     return this.config;
   }
@@ -574,6 +595,7 @@ export class CapacityPool {
       token,
     )[0];
     if (!row) return { error: "No open attempt" };
+    this.forecast = null;
     this.q("UPDATE ledger SET state=? WHERE token=?", decision, token);
     if (decision === "confirmed_unbilled")
       this.q("DELETE FROM jobs WHERE token=? AND state='uncertain'", token);
@@ -658,11 +680,11 @@ export class CapacityPool {
     const next = this.q(
       // A queue ticket may outlive its listeners. Only an already claimed
       // attempt runs to the provider deadline independently of demand.
-      `SELECT min(CASE state
-         WHEN 'waiting' THEN min(expires,?)
-         WHEN 'offered' THEN min(expires,deadline)
-         ELSE deadline END) due
-       FROM jobs WHERE state IN ('running','waiting','offered')`,
+      `SELECT min(at_ms) due FROM (
+         SELECT min(min(expires),?) at_ms FROM jobs WHERE state='waiting'
+         UNION ALL SELECT min(min(expires,deadline)) FROM jobs WHERE state='offered'
+         UNION ALL SELECT min(deadline) FROM jobs WHERE state='running'
+       )`,
       now + 2000,
     )[0].due;
     const due = Math.min(next ?? Infinity, releaseDue ?? Infinity);
