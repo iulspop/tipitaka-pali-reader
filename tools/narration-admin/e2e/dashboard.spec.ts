@@ -89,3 +89,30 @@ test("shared queue outcomes are visible without opt-in playback reports",async({
   await page.setViewportSize({width:375,height:800});
   expect(await page.evaluate(()=>document.body.scrollWidth)).toBeLessThanOrEqual(375);
 });
+
+test("current long waits stay distinct from admitted jobs", async ({page})=>{
+  await page.route("**/api/status",route=>route.fulfill({json:{
+    config:{capacity:1,enabled:1,budget:null},plans:1,documents:{},counts:[{state:"offered",n:1,oldest:0}],attempts:[],legacy:[],
+    backlog:[
+      {intent:"stall",pending:1,oldestSeconds:721,overTen:1},
+      {intent:"start",pending:0,oldestSeconds:null,overTen:0},
+      {intent:"prefetch",pending:0,oldestSeconds:null,overTen:0},
+    ],
+    admissions:[
+      {intent:"stall",admitted:100,p95:30,expired:2,cleared:4,overTen:1},
+      {intent:"start",admitted:10,p95:780,expired:0,cleared:0,overTen:3},
+      {intent:"prefetch",admitted:1,p95:601,expired:0,cleared:0,overTen:1},
+    ],
+  }}));
+  await page.goto("/");
+  const live=page.getByRole("table",{name:"Waiting now"});
+  await expect(live.getByRole("row").nth(1).getByRole("cell")).toHaveText(["Playback waiting","1","12 min 1 s","1"]);
+  await expect(live.getByRole("row").nth(2).getByRole("cell")).toHaveText(["New starts","0","—","0"]);
+  const history=page.getByRole("table",{name:"Generation queue"});
+  await expect(history.getByRole("row").nth(1).getByRole("cell")).toHaveText(["Playback waiting","100","30 s","1","2","4"]);
+  await expect(history.getByRole("row").nth(2).getByRole("cell")).toHaveText(["New starts","10","13 min","3","0","0"]);
+  await expect(history.getByText(">10 min")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Oldest wait 12 min 1 s");
+  await page.setViewportSize({width:375,height:800});
+  expect(await page.evaluate(()=>document.body.scrollWidth)).toBeLessThanOrEqual(375);
+});

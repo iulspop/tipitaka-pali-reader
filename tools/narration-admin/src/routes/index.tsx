@@ -24,6 +24,11 @@ type Attempt = {
   failure: string | null;
   request_id: string | null;
 };
+const priorities = {
+  start: "New starts",
+  stall: "Playback waiting",
+  prefetch: "Upcoming audio",
+};
 type Status = {
   overduePublications?: {
     token: string;
@@ -33,8 +38,15 @@ type Status = {
     due: number;
   }[];
   releases?: { pending: number; overdue: number };
+  backlog?: {
+    intent: keyof typeof priorities;
+    pending: number;
+    oldestSeconds: number | null;
+    overTen: number;
+  }[];
   admissions?: {
-    intent: "start" | "stall" | "prefetch";
+    intent: keyof typeof priorities;
+    overTen?: number;
     admitted: number;
     expired: number;
     cleared: number;
@@ -87,12 +99,50 @@ const ratio = (
   multiplier: number,
   suffix: string,
 ) => (d && n !== null ? ((n / d) * multiplier).toFixed(1) + suffix : "—");
+function duration(seconds: number | null) {
+  if (seconds === null) return "—";
+  if (seconds < 60) return seconds + " s";
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return minutes + " min" + (rest ? " " + rest + " s" : "");
+}
+function Backlog(props: { rows: NonNullable<Status["backlog"]> }) {
+  return (
+    <section>
+      <h2>Waiting now</h2>
+      <div class="scroll">
+        <table aria-label="Waiting now">
+          <thead>
+            <tr>
+              <th>Priority</th>
+              <th>Jobs</th>
+              <th>Oldest wait</th>
+              <th>Over 10 min</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={props.rows}>
+              {(row) => (
+                <tr>
+                  <td>{priorities[row.intent]}</td>
+                  <td>{fmt(row.pending)}</td>
+                  <td>{duration(row.oldestSeconds)}</td>
+                  <td>{fmt(row.overTen)}</td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Public jobs waiting for their first generation slot, including offers
+        awaiting a claim. Each shared job counts once.
+      </p>
+    </section>
+  );
+}
 function Admissions(props: { rows: NonNullable<Status["admissions"]> }) {
-  const labels = {
-    start: "New starts",
-    stall: "Playback waiting",
-    prefetch: "Upcoming audio",
-  };
+  const detail = () => props.rows.some((row) => row.overTen !== undefined);
   return (
     <section>
       <h2>Generation queue · last 24 hours</h2>
@@ -103,6 +153,9 @@ function Admissions(props: { rows: NonNullable<Status["admissions"]> }) {
               <th>Priority</th>
               <th>Admitted</th>
               <th>Wait p95</th>
+              <Show when={detail()}>
+                <th>Admitted after 10 min</th>
+              </Show>
               <th>Expired</th>
               <th>Cleared</th>
             </tr>
@@ -111,15 +164,14 @@ function Admissions(props: { rows: NonNullable<Status["admissions"]> }) {
             <For each={props.rows}>
               {(row) => (
                 <tr>
-                  <td>{labels[row.intent]}</td>
+                  <td>{priorities[row.intent]}</td>
                   <td>{fmt(row.admitted)}</td>
-                  <td>
-                    {row.p95 === null
-                      ? "—"
-                      : row.p95 > 600
-                        ? ">10 min"
-                        : row.p95 + " s"}
-                  </td>
+                  <td>{row.p95 === 601 ? ">10 min" : duration(row.p95)}</td>
+                  <Show when={detail()}>
+                    <td>
+                      {row.overTen === undefined ? "—" : fmt(row.overTen)}
+                    </td>
+                  </Show>
                   <td>{fmt(row.expired)}</td>
                   <td>{fmt(row.cleared)}</td>
                 </tr>
@@ -130,8 +182,8 @@ function Admissions(props: { rows: NonNullable<Status["admissions"]> }) {
       </div>
       <p>
         Each shared job counts once at its final queue priority. Wait p95 shows
-        how long 95% of admitted jobs waited for a slot, rounded up to seconds.
-        Generation time is excluded.
+        how long 95% of admitted jobs waited for a slot. We round up to seconds
+        through ten minutes, then to minutes. Generation time is excluded.
       </p>
       <p>
         Expired jobs lost demand before admission. A pause or provider hold
@@ -144,14 +196,21 @@ function Playback(props: { status: Status }) {
   const wait = () =>
     props.status.counts.find((row) => row.state === "waiting")?.oldest;
   const age = () =>
-    wait() ? Math.max(0, Math.round((Date.now() - wait()!) / 1000)) : 0;
+    props.status.backlog
+      ? Math.max(
+          0,
+          ...props.status.backlog.map((row) => row.oldestSeconds ?? 0),
+        )
+      : wait()
+        ? Math.max(0, Math.round((Date.now() - wait()!) / 1000))
+        : 0;
   return (
     <section>
       <h2>Listening · last 24 hours</h2>
       <Show when={props.status.pressure?.stressed || age() > 60}>
         <p role="alert">
-          Queue under pressure. Oldest wait {age()} s. Check provider response
-          times and credit availability.
+          Queue under pressure. Oldest wait {duration(age())}. Check provider
+          response times and credit availability.
         </p>
       </Show>
       <Show when={props.status.releases?.pending}>
@@ -200,7 +259,8 @@ function Playback(props: { status: Status }) {
                 {fmt(p().transitions ?? 0)} group changes. First group measures
                 average audio fetch time. Stalls count waits over 250 ms between
                 groups. Reuse measures completed listening time served from
-                cache.
+                cache. Each report caps first-group wait and total stalled time
+                at ten minutes.
               </p>
             </Show>
           </>
@@ -219,7 +279,7 @@ function Playback(props: { status: Status }) {
         )}
       </Show>
       <p>
-        Oldest wait {age()} s · Recent generation speed{" "}
+        Oldest wait {duration(age())} · Recent generation speed{" "}
         {props.status.pressure?.speed?.toFixed(1) ?? "unknown"}
         {props.status.pressure?.speed ? "× real time" : ""}
       </p>
@@ -357,6 +417,9 @@ function Studio() {
                 )}
               </For>
             </div>
+            <Show when={s().backlog}>
+              {(rows) => <Backlog rows={rows()} />}
+            </Show>
             <Show when={s().admissions}>
               {(rows) => <Admissions rows={rows()} />}
             </Show>
