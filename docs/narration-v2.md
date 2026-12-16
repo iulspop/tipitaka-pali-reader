@@ -2,7 +2,7 @@
 
 ## Operator summary, 16 December 2026
 
-[Open the dashboard](https://tpr-narration-admin.polyanova.workers.dev/) to check generation, capacity and publication. [Check recovery steps](#incident-and-rollback-gate) before intervening in a failed job. [Review the daily demand replay](#daily-demand-and-abandoned-starts) before increasing traffic.
+[Open the dashboard](https://tpr-narration-admin.polyanova.workers.dev/) to check generation, capacity and publication. [Check recovery steps](#incident-and-rollback-gate) before intervening in a failed job. [Review the latest demand replay](#confirming-active-demand-under-pressure) before increasing traffic.
 
 The reader, audio service and admin dashboard are live. Cached playback and incremental generation are enabled. The last verified configuration had one effective synthesis slot, a hard account ceiling of five and no daily character budget. Preserve that ceiling until the owner confirms a change. Stop new generation with the dashboard switch if failed jobs, costs or unexpected traffic accumulate. Keep delivery online. Reconcile uncertain charges before considering another submission.
 
@@ -708,7 +708,7 @@ Cloudflare served reader commit `605ddfb` at 100% on version `69527f63-8ca1-40d9
 
 ### Daily demand and abandoned starts
 
-Run `node tools/audio/simulate-demand.mjs` at commit `648bde3` for the baseline and again on the current branch. The seeded replay uses the production CapacityPool in local SQLite. Each listener wants one chapter, has a separate network identity and stops polling after 60 seconds without audio. This patience assumption is synthetic. Flutter has no such foreground deadline. Arrivals are uniform over a day except for the indicated simultaneous burst. Shared runs cycle through ten chapters. Other runs request distinct chapters. Warm requests bypass the queue.
+Run `node tools/audio/simulate-demand.mjs` at commit `648bde3` for the baseline and again at commit `8fb0bfb`. The seeded replay uses the production CapacityPool in local SQLite. Each listener wants one chapter, has a separate network identity and stops polling after 60 seconds without audio. This patience assumption is synthetic. Flutter has no such foreground deadline. Arrivals are uniform over a day except for the indicated simultaneous burst. Shared runs cycle through ten chapters. Other runs request distinct chapters. Warm requests bypass the queue.
 
 The model cycles through the three Dhammapada samples above for credits, service time and first scheduled playback. It assumes successful generation, 250 ms queue delivery, instantaneous publication and no subsequent listening or failures. Pending counts only listeners still waiting for first audio, including those sharing work. Late counts submissions made after the last listener left. Work already started finishes and becomes reusable. Both wait and startup p95 exclude abandonments. Wait also excludes warm starts. Credits are projections, with no real synthesis during replay.
 
@@ -739,7 +739,7 @@ Cloudflare routed 100% of audio traffic to `cf017aa5-6c4b-46a1-87d3-bebddcc3250d
 
 ### How much does the abandonment assumption matter?
 
-Run `node tools/audio/simulate-demand.mjs --patience`. Each scenario spreads waiting tolerance uniformly from 25% to 175% of the indicated mean using a deterministic sequence independent of arrival order. Requests are distinct and cold with no initial burst. Started counts listeners who reach first scheduled audio before leaving. Late excludes listeners who left between claim and first audio.
+At commit `763d681`, run `node tools/audio/simulate-demand.mjs --patience`. Each scenario spreads waiting tolerance uniformly from 25% to 175% of the indicated mean using a deterministic sequence independent of arrival order. Requests are distinct and cold with no initial burst. Started counts listeners who reach first scheduled audio before leaving. Late excludes listeners who left between claim and first audio.
 
 | Daily | Slots | Mean patience | Peak pending | Started | Late claims / all claims | First audio p95 among starts |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -757,3 +757,32 @@ Run `node tools/audio/simulate-demand.mjs --patience`. Each scenario spreads wai
 | 10,000 | 5 | 120 s | 26 | 5,560 | 574 / 6,619 | 146.0 s |
 
 With 10,000 starts and five slots, changing from a fixed minute to a 15–105 second range raised successful starts from 2,412 to 4,616. The latter run still spent a projected 1,657,211 of 10,479,259 credits on claims without a waiting listener. Both runs kept completed audio for future reuse. Report successful starts alongside latency because early exits remove the slowest listeners from the percentile. The 83 Worker tests include a deterministic mixed-patience replay with a shared recording.
+
+### Confirming active demand under pressure
+
+At commit `9565645`, run `node tools/audio/simulate-demand.mjs` and repeat with `--patience`. Compare to `763d681`. The [daily replay assumptions](#daily-demand-and-abandoned-starts) still apply. Each row below models distinct chapters, uniformly distributed arrivals and one chapter requested per listener. The fixed case assumes everyone waits up to one minute. Mixed cases give the range of waiting tolerance in seconds.
+
+When the scheduler detects pressure, a start or prefetch normally needs a recorded poll or join in the preceding three seconds to receive a new offer. Maintenance checks every two seconds. A newer request can pass someone between polls. Any shared listener can restore eligibility without changing queue age. After twice the mean duration of recent generation calls, bounded to 60–120 seconds, the listener qualifies under the usual 12-second rule. That rule also protects stalled playback and queue deliveries already in transit. The final seat stays available when a foreground request between polls would normally outrank a prefetch. Forecasts still include everyone within the ordinary window, since excluding slow pollers would understate queue length. No extra client requests are needed.
+
+| Daily | Slots | Warm | Patience (s) | Started before → after | Late before → after | Started within 10 s | Startup p95 (s) | Total credits (late subset) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 1 | 0% | 60 | 668 → 708 | 65 → 13 | 398 | 55.1 | 1,249,302 (22,173) |
+| 1,000 | 1 | 20% | 60 | 805 → 821 | 38 → 12 | 587 | 54.0 | 1,076,425 (18,844) |
+| 1,000 | 5 | 0% | 60 | 1,000 → 1,000 | 0 → 0 | 1,000 | 9.5 | 1,592,749 (0) |
+| 1,000 | 5 | 20% | 60 | 1,000 → 1,000 | 0 → 0 | 1,000 | 9.5 | 1,274,515 (0) |
+| 10,000 | 1 | 0% | 60 | 181 → 715 | 842 → 145 | 13 | 58.8 | 2,104,457 (226,813) |
+| 10,000 | 1 | 20% | 60 | 2,258 → 2,774 | 719 → 116 | 2,023 | 56.6 | 2,102,700 (181,692) |
+| 10,000 | 5 | 0% | 60 | 2,412 → 4,153 | 2,653 → 548 | 155 | 59.0 | 10,492,610 (874,930) |
+| 10,000 | 5 | 20% | 60 | 5,902 → 6,880 | 1,439 → 386 | 2,552 | 57.6 | 10,316,216 (610,631) |
+| 10,000 | 1 | 0% | 7.5–52.5 | 337 → 698 | 601 → 125 | 79 | 46.7 | 2,091,371 (195,674) |
+| 10,000 | 1 | 0% | 15–105 | 535 → 851 | 492 → 86 | 7 | 95.9 | 2,106,879 (137,594) |
+| 10,000 | 1 | 0% | 30–210 | 701 → 702 | 372 → 349 | 1 | 198.4 | 2,109,710 (555,351) |
+| 10,000 | 5 | 0% | 7.5–52.5 | 3,278 → 3,987 | 1,749 → 915 | 823 | 43.1 | 10,273,703 (1,461,884) |
+| 10,000 | 5 | 0% | 15–105 | 4,616 → 5,328 | 1,028 → 338 | 256 | 79.0 | 10,465,706 (537,796) |
+| 10,000 | 5 | 0% | 30–210 | 5,560 → 5,947 | 574 → 188 | 45 | 142.5 | 10,535,039 (301,314) |
+
+Across 28 seeded scenarios the number of successful starts held steady or increased. In the fixed 10,000-listener, five-slot cold scenario, credits for starts with no remaining listener fell from 4,222,183 to 874,930. Total credits fell only from 10,510,376 to 10,492,610 as other listeners used those slots. With ten shared chapters and a simultaneous burst of 1,000 among 10,000 arrivals, the same five slots still served 9,500 listeners with ten calls. In a separate regression with 100 simultaneous distinct listeners willing to wait two hours, all 100 started, five within ten seconds, with p95 startup of 1,212.571 seconds. This shows how long a deep queue can take even when nobody leaves. These simulations use no paid provider calls.
+
+All 89 Worker tests passed. Build and Wrangler dry run succeeded. Cloudflare served audio commit `9565645` at 100% on `99730a99-c728-4ffc-992b-04d9ad789dde`. The first status response lacked the new field immediately after deployment. The subsequent authenticated response confirmed `busyDemandMs` 3,000, `freshDemandMs` 12,000, one effective slot, a ceiling of five and unlimited daily budget. The rolling ledger still showed 23 attempts and 22,420 reported credits. No paid requests were made for this rollout. Unauthenticated dashboard and status requests returned 401. No queued work or publications were pending.
+
+GET checks verified a preferred recording from each of 26 editions. The separate coverage check matched dashboard data to manifests for 20 complete editions, 401 of 2,600 groups and 9,583.36 seconds. Mobile WebKit emulation on cached SN 22.59 scheduled Pāḷi in 337 ms, English in 407 ms and both in 302 ms with no writes and no gaps on the sampled audio clock. Production contention was not induced. For rollback drain work and restore audio version `cf017aa5-6c4b-46a1-87d3-bebddcc3250d`. This rollout leaves storage and reader installations unchanged.
