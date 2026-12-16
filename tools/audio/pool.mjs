@@ -56,6 +56,21 @@ export class CapacityPool {
     this.q(
       "CREATE TRIGGER IF NOT EXISTS clear_poll AFTER DELETE ON jobs BEGIN DELETE FROM polls WHERE job=old.job; END",
     );
+    // A shared receipt has no listener identity. Track only the last live
+    // deadline per foreground intent. Prefetch needs just the job deadline.
+    this.q(`CREATE TABLE IF NOT EXISTS foreground(
+      job TEXT, intent INTEGER, until_ms INTEGER, PRIMARY KEY(job,intent))`);
+    this.q(
+      "CREATE INDEX IF NOT EXISTS foreground_expiry ON foreground(until_ms)",
+    );
+    this.q(
+      "CREATE TRIGGER IF NOT EXISTS clear_foreground AFTER DELETE ON jobs BEGIN DELETE FROM foreground WHERE job=old.job; END",
+    );
+    // Carry active reservations across the first upgrade. On restart never
+    // extend an existing deadline with another listener's background poll.
+    this.q(`INSERT OR IGNORE INTO foreground(job,intent,until_ms)
+      SELECT job,priority,expires FROM jobs
+      WHERE state IN ('waiting','offered','running') AND priority<2`);
     // Keep settings compatible with earlier Workers during a rollback.
     this.q(
       "CREATE TABLE IF NOT EXISTS provider_hold(id INTEGER PRIMARY KEY, cause TEXT, until_ms INTEGER)",
@@ -251,6 +266,23 @@ export class CapacityPool {
       "UPDATE jobs SET state='waiting',token=NULL WHERE state='offered' AND deadline<=?",
       now,
     );
+    // Drop stale boosts before ranking or claiming an offer, retaining
+    // the original queue age, receipt, and any live lower-priority demand.
+    if (
+      this.q("SELECT 1 FROM foreground WHERE until_ms<=? LIMIT 1", now).length
+    ) {
+      this.q(
+        `UPDATE jobs SET priority=coalesce(
+        (SELECT min(intent) FROM foreground WHERE job=jobs.job AND until_ms>?),2)
+        WHERE job IN (SELECT job FROM foreground WHERE until_ms<=?)
+        AND ((state IN ('waiting','offered') AND expires>?) OR state='running')`,
+        now,
+        now,
+        now,
+      );
+      this.q("DELETE FROM foreground WHERE until_ms<=?", now);
+      this.forecast = null;
+    }
     this.clearUnclaimed(now, true);
     this.q(
       "DELETE FROM jobs WHERE state IN ('failed','done') AND expires<=?",
@@ -259,10 +291,14 @@ export class CapacityPool {
   }
   enter({ job, owner, chars, doc, idx, priority }, now) {
     const existing = this.q(
-      "SELECT state,reason,priority FROM jobs WHERE job=?",
+      `SELECT jobs.job,state,reason,priority,expires,until_ms FROM jobs
+       LEFT JOIN foreground ON foreground.job=jobs.job AND intent=? WHERE jobs.job=?`,
+      priority,
       job,
     )[0];
     if (existing?.state === "done") return { state: "running" };
+    if (existing?.state === "running")
+      this.refreshDemand(existing, priority, now, 10000);
     if (["uncertain", "failed", "running"].includes(existing?.state))
       return { state: existing.state, reason: existing.reason };
     const { enabled, paused, remaining } = this.limits(now);
@@ -289,14 +325,9 @@ export class CapacityPool {
         doc,
         idx,
       );
+      this.foreground(job, priority, now);
     } else {
-      if (existing.priority > priority) this.forecast = null;
-      this.q(
-        "UPDATE jobs SET expires=?,priority=min(priority,?) WHERE job=?",
-        now + heartbeat,
-        priority,
-        job,
-      );
+      this.refreshDemand(existing, priority, now, 0);
     }
     return { state: "waiting" };
   }
@@ -379,7 +410,9 @@ export class CapacityPool {
   }
   renew({ receipt, priority }, now) {
     const row = this.q(
-      "SELECT jobs.job,state,chars,expires,priority,deadline FROM polls JOIN jobs USING(job) WHERE receipt=?",
+      `SELECT jobs.job,state,chars,expires,priority,deadline,until_ms FROM polls JOIN jobs USING(job)
+       LEFT JOIN foreground ON foreground.job=jobs.job AND intent=? WHERE receipt=?`,
+      priority,
       receipt,
     )[0];
     if (!row || row.state === "failed") {
@@ -410,9 +443,26 @@ export class CapacityPool {
         row.state === "waiting" ? this.estimate(row.job, now, limits) : null,
     };
   }
+  foreground(job, priority, now) {
+    if (priority < 2)
+      this.q(
+        "INSERT OR REPLACE INTO foreground VALUES(?,?,?)",
+        job,
+        priority,
+        now + heartbeat,
+      );
+  }
   refreshDemand(row, priority, now, interval) {
+    const refreshIntent =
+      priority < 2 &&
+      (row.until_ms == null || row.until_ms - now < heartbeat - interval);
+    if (refreshIntent) this.foreground(row.job, priority, now);
     if (row.priority > priority) this.forecast = null;
-    if (row.priority > priority || row.expires - now < heartbeat - interval) {
+    if (
+      refreshIntent ||
+      row.priority > priority ||
+      row.expires - now < heartbeat - interval
+    ) {
       this.q(
         "UPDATE jobs SET expires=?,priority=min(priority,?) WHERE job=?",
         now + heartbeat,

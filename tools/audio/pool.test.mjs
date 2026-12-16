@@ -793,3 +793,103 @@ test("a pause cancels retries even if a delayed rejection arrives after re-enabl
   assert.equal(q.enter(demand("old"), 18002).state, "waiting");
   assert.equal(q.status(18002).usage.attempts, 1);
 });
+
+test("a shared prefetch cannot keep an absent foreground listener's priority", (t) => {
+  const { pool, restart } = fixture(t);
+  pool.enter(demand("shared", 0), 0);
+  const { receipt } = pool.progress("shared", 1);
+  pool.renew({ receipt, priority: 1 }, 10000);
+  pool.renew({ receipt, priority: 2 }, 20000);
+  const p = restart();
+  const pending = (time) => {
+    p.expire(time);
+    return p.status(time).backlog.map((r) => r.pending);
+  };
+  assert.deepEqual(pending(29999), [1, 0, 0]);
+  assert.deepEqual(pending(30000), [0, 1, 0]);
+  assert.deepEqual(pending(40000), [0, 0, 1]);
+  assert.equal(p.progress("shared", 40001).receipt, receipt);
+  assert.equal(p.status(40001).backlog[2].oldestSeconds, 40);
+  assert.deepEqual(pending(50000), [0, 0, 0]);
+  assert.equal(p.renew({ receipt, priority: 0 }, 50001).state, "refresh");
+  assert.equal(p.status(50001).usage.attempts, 0);
+});
+
+test("a delayed offer yields to a live stall when only background demand remains", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("early", 1), 0);
+  p.enter(demand("shared", 0), 1000);
+  const { receipt } = p.progress("shared", 1001);
+  p.enter(demand("shared", 2), 18000);
+  p.enter(demand("early", 1), 18001);
+  const [ticket] = p.offer(19000);
+  assert.equal(ticket.job, "shared");
+  p.enter(demand("live", 0), 25000);
+  const q = restart();
+  q.expire(31000);
+  assert.equal(q.claim(ticket, 31000), null);
+  assert.equal(q.progress("shared", 31000).receipt, receipt);
+  assert.equal(q.offer(31001)[0].job, "live");
+  assert.equal(q.status(31002).usage.attempts, 0);
+});
+
+test("foreground heartbeats remain independent under mixed polling through a slow retry", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("shared", 0), 0);
+  const { receipt } = p.progress("shared", 1);
+  const [ticket] = p.offer(2);
+  assert(p.claim(ticket, 3));
+  p.renew({ receipt, priority: 2 }, 15000);
+  p.renew({ receipt, priority: 0 }, 15001);
+  p.renew({ receipt, priority: 1 }, 26000);
+  const q = restart();
+  const priority = (now) => {
+    q.expire(now);
+    return q.q("SELECT priority FROM jobs WHERE job='shared'")[0].priority;
+  };
+  assert.equal(priority(30000), 0);
+  q.renew({ receipt, priority: 2 }, 40000);
+  q.finish({ ...ticket, failure: "provider_429_busy" }, 41000);
+  assert.equal(priority(45001), 1);
+  assert.equal(priority(56000), 2);
+  assert.equal(q.progress("shared", 56000).receipt, receipt);
+  assert.equal(q.status(56000).usage.attempts, 1);
+});
+
+test("upgrading an old offer preserves demand and cleans it up on pause", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("old", 0), 0);
+  const { receipt } = p.progress("old", 1);
+  const [ticket] = p.offer(2);
+  p.q("DROP TRIGGER clear_foreground");
+  p.q("DROP TABLE foreground");
+  const q = restart();
+  q.renew({ receipt, priority: 2 }, 10000);
+  q.expire(29000);
+  assert.equal(q.status(29000).backlog[0].pending, 1);
+  q.configure({ enabled: false, capacity: 1, budget: null }, 29001);
+  assert.equal(q.q("SELECT count(*) n FROM foreground")[0].n, 0);
+  assert.equal(q.claim(ticket, 29002), null);
+});
+
+test("one thousand listeners share at most two foreground deadlines and one job", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter(demand("popular", 2), 0);
+  const { receipt } = p.progress("popular", 1);
+  const [ticket] = p.offer(3);
+  assert(p.claim(ticket, 4));
+  const changes = () => p.q("SELECT total_changes() AS n")[0].n;
+  const initial = changes();
+  for (let i = 0; i < 1000; i++) {
+    const priority = i % 3;
+    const now = 1000 + i;
+    if (i % 2) p.renew({ receipt, priority }, now);
+    else p.enter(demand("popular", priority), now);
+  }
+  assert.equal(changes() - initial, 4);
+  assert.equal(p.q("SELECT count(*) n FROM foreground")[0].n, 2);
+  assert.equal(p.status(2000).usage.attempts, 1);
+  p.finish(ticket, 2001);
+  p.expire(33000);
+  assert.equal(p.q("SELECT count(*) n FROM foreground")[0].n, 0);
+});
