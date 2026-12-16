@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -36,6 +37,46 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(sent, ['[60000,25000,1,910,1,1,1500,0]']);
   });
+  for (final cancel in [false, true]) {
+    test('join an existing late prefetch without new demand, cancel=$cancel',
+        () async {
+      final plan = AudioPlan([
+        Passage(const Place('DN', 1), 'dhamma ' * 40),
+        Passage(const Place('DN', 2), 'bhikkhu ' * 40)
+      ]);
+      expect(plan.groups, hasLength(2));
+      final gate = Completer<void>();
+      final calls = <int>[];
+      var current = true;
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        final index = int.parse(r.url.pathSegments.last);
+        calls.add(index);
+        if (index == 1) await gate.future;
+        final text = plan.groups[index].text;
+        final header =
+            utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
+        return Response.bytes([
+          ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+          ...header,
+          ...Uint8List(text.length * 480)
+        ], 200);
+      }));
+      await audio.playFrom(plan, 0, () => current);
+      final next = audio.bufferedSentence(plan, 2);
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, [0, 1]);
+      current = !cancel;
+      gate.complete();
+      final queued = await next;
+      if (cancel) {
+        expect(queued, isNull);
+      } else {
+        final foreground = await audio.playFrom(plan, 2, () => current);
+        expect(queued, same(foreground.sentence(2)));
+      }
+      expect(calls, [0, 1]);
+    });
+  }
   final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ me sutaṃ.')]);
   testWidgets(
       'waiting has a separate estimate and device fallback stops polling immediately',

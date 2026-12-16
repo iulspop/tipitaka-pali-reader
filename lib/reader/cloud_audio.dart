@@ -211,10 +211,19 @@ class CloudAudio {
   // Only use the current or already-prefetching group. Looking ahead must
   // never trigger another synthesis request or change the loading indicator.
   Future<SpeechPcm?> bufferedSentence(AudioPlan plan, int position) async {
-    final clip = _clips[(plan, plan.index[position])];
-    if (clip == null || !clip.ready) return null;
+    final key = (plan, plan.index[position]);
+    final clip = _clips[key];
+    if (clip == null) return null;
     try {
-      return (await clip.audio).sentence(position);
+      // Web Audio asks once, at the start of the preceding sentence.
+      // Let an in-flight prefetch join the schedule while it still can.
+      final recording = await clip.audio;
+      if (!identical(_clips[key], clip) ||
+          clip.fallback.isCompleted ||
+          !clip.current()) {
+        return null;
+      }
+      return recording.sentence(position);
     } on ElevenError {
       return null; // Foreground playback handles retries and device fallback.
     }
