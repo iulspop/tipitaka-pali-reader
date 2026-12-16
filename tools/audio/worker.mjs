@@ -1,3 +1,4 @@
+import { previewType, previewEncoder } from "./opus-preview-wire.mjs";
 import { longTrial, trialRoot, trialDemand } from "./trials.mjs";
 import { remember, matches, groupKeys, lookupKeys } from "./reuse.mjs";
 import { hash, catalog } from "./catalog.mjs";
@@ -346,7 +347,21 @@ async function consume(env, ticket) {
         const batch = batchFor(doc, index, span);
         const groups = doc.groups.slice(batch.start, batch.end);
         if (groups.length > 1 && groups.join("\n\n") === text) {
+          let compact =
+            env.OPUS_PREVIEW === "1"
+              ? await previewEncoder(env, claim.doc, batch, groups).catch(
+                  () => null,
+                )
+              : null;
           const deliverPart = async (part, body, prefix = false) => {
+            let packed;
+            if (compact) {
+              try {
+                packed = await compact(part, body, prefix);
+              } catch {
+                compact = null;
+              }
+            }
             await scheduler(env).fetch(
               "https://internal/preview?part=" + part,
               {
@@ -354,8 +369,11 @@ async function consume(env, ticket) {
                 headers: {
                   "X-Attempt": ticket.token,
                   "X-Prefix": prefix ? "1" : "0",
+                  ...(packed
+                    ? { "X-PCM-Length": String(body.byteLength) }
+                    : {}),
                 },
-                body,
+                body: packed ?? body,
                 signal: AbortSignal.timeout(1500),
               },
             );
@@ -439,6 +457,14 @@ async function serve(request, env, ctx) {
       body: JSON.stringify({
         receipt,
         priority,
+        opus:
+          env.OPUS_PREVIEW === "1" &&
+          ["pi", "en", "both"].includes(searchParams.get("opus"))
+            ? searchParams.get("opus")
+            : undefined,
+        cursor: /^\d{1,4}$/.test(searchParams.get("cursor"))
+          ? Number(searchParams.get("cursor"))
+          : 0,
         skip: /^\d{1,7}$/.test(searchParams.get("pcm"))
           ? Number(searchParams.get("pcm"))
           : 0,
@@ -453,6 +479,7 @@ async function serve(request, env, ctx) {
     const type = response.headers.get("Content-Type");
     if (
       type === "application/octet-stream" ||
+      type === previewType ||
       type === "application/x-tpr-prefix-delta" ||
       type === "application/x-tpr-group-delta" ||
       type === "application/x-tpr-prefix"

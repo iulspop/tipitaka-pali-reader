@@ -5,6 +5,9 @@ import { createEncoder } from "./opus-encoder.mjs";
 import { sentencePackets } from "./opus-packets.mjs";
 
 let encoder;
+export function encoderFor(env) {
+  return (encoder ??= createEncoder(env.OPUS_MODULE));
+}
 async function digest(bytes) {
   return Array.from(
     new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
@@ -53,8 +56,12 @@ export async function publishOpus(env, { doc, release, start, end }) {
     const lines = map.rows[i - start];
     if (!lines.length || lines.some((l) => l[0] !== i))
       throw Error("Invalid Opus alignment");
-    encoder ??= createEncoder(env.OPUS_MODULE);
-    const packets = sentencePackets(encoder, wire.subarray(at), times, lines);
+    const packets = sentencePackets(
+      encoderFor(env),
+      wire.subarray(at),
+      times,
+      lines,
+    );
     const opus = [];
     for (const { samples, bytes } of packets)
       opus.push([await put(bucket, bytes), samples]);

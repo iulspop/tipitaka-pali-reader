@@ -18,6 +18,7 @@ export default defineConfig({
     env: {
       // Remove to stop new streams. STREAM_EDITION may restrict a rollout.
       // Set to "1" to publish and select generated Opus variants on opt-in requests.
+      OPUS_PREVIEW: bindings.text("0"),
       OPUS_PUBLICATION: bindings.text("0"),
       STREAM_MAX_CHARS: bindings.text("4500"),
       POOL: bindings.durableObject({

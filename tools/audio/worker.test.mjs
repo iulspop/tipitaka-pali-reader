@@ -787,9 +787,18 @@ for (const timeout of [524, 413, 0])
       const submitted = [];
       const mf = new Miniflare({
         modules: true,
-        scriptPath: "worker.mjs",
+        scriptPath: "edge.mjs",
+        script: readFileSync("edge.mjs", "utf8").replace(
+          "@evan/opus/wasm/opus.wasm",
+          "./node_modules/@evan/opus/wasm/opus.wasm",
+        ),
+        modulesRules: [{ type: "CompiledWasm", include: ["**/*.wasm"] }],
         compatibilityDate: "2026-07-30",
-        bindings: { ELEVENLABS_API_KEY: "fake", STREAM_MAX_CHARS: "4500" },
+        bindings: {
+          ELEVENLABS_API_KEY: "fake",
+          STREAM_MAX_CHARS: "4500",
+          OPUS_PREVIEW: "1",
+        },
         durableObjects: {
           POOL: { className: "CapacityPool", useSQLite: true },
         },
@@ -891,7 +900,17 @@ for (const timeout of [524, 413, 0])
       ]) {
         const block = gzipSync(
           JSON.stringify(
-            texts.map((_, i) => [[i, edition + ":" + i, "pi", 0, [[0, 0, 4]]]]),
+            texts.map((text, i) =>
+              text
+                .split("\n\n")
+                .map((_, j) => [
+                  i,
+                  edition + ":" + i,
+                  j ? "en" : "pi",
+                  j ? text.indexOf("\n\n") + 2 : 0,
+                  [[0, 0, 4]],
+                ]),
+            ),
           ),
         );
         const archive = await save(block);
@@ -968,6 +987,34 @@ for (const timeout of [524, 413, 0])
         return;
       }
       const prefix = await ready(poll + "&after=0", receipt);
+      async function packed(cursor, after) {
+        const r = await post(
+          poll + "&after=" + after + "&opus=both&cursor=" + cursor,
+          receipt,
+        );
+        assert.equal(r.headers.get("content-type"), "application/x-tpr-opus");
+        const b = Buffer.from(await r.arrayBuffer()),
+          at = 4 + b.readUInt32BE();
+        const h = JSON.parse(b.subarray(4, at));
+        assert.equal(h.packets.length, 1);
+        assert.equal(h.packets[0][1], b.length - at);
+        assert.equal(
+          h.packets[0][0],
+          (await import("node:crypto"))
+            .createHash("sha256")
+            .update(b.subarray(at))
+            .digest("hex"),
+        );
+        return h;
+      }
+      const firstPacket = await packed(0, 0);
+      assert.equal(firstPacket.done, false);
+      assert.deepEqual(firstPacket.previous, []);
+      assert.equal(firstPacket.after, prefix.length);
+      assert.equal(
+        (await post(poll + "&after=0&opus=en", receipt)).status,
+        202,
+      );
       const again = await post(poll + "&after=0", receipt);
       assert.deepEqual(Buffer.from(await again.arrayBuffer()), prefix);
       assert.equal(
@@ -988,6 +1035,9 @@ for (const timeout of [524, 413, 0])
       assert.equal((await post(cross + "&after=0", other.receipt)).status, 202);
       passage.resolve();
       const early = await ready(poll, receipt);
+      const secondPacket = await packed(1, prefix.length);
+      assert.deepEqual(secondPacket.previous, [firstPacket.packets[0][0]]);
+      assert.equal(secondPacket.done, true);
       const shared = await post(cross, other.receipt);
       assert.equal(shared.status, 200);
       assert.equal(

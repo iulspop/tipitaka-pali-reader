@@ -1,3 +1,4 @@
+import { splitPreview, opusResponse } from "./opus-preview-wire.mjs";
 import { trialRoot, trialDemand } from "./trials.mjs";
 import { reviewDemand } from "./candidate.mjs";
 import { accountCeiling } from "./account.mjs";
@@ -1171,7 +1172,7 @@ export class CapacityPool {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/preview") {
-      const bytes = await request.arrayBuffer();
+      const buffer = await request.arrayBuffer();
       const token = request.headers.get("X-Attempt");
       const part = url.searchParams.get("part");
       const now = Date.now();
@@ -1183,15 +1184,16 @@ export class CapacityPool {
         part,
       )[0];
       if (row) {
-        let total = bytes.byteLength;
+        let total = buffer.byteLength;
         for (const [key, entry] of this.previews) {
           if (entry.deadline <= now || key === token + "/" + part)
             this.previews.delete(key);
-          else total += entry.bytes.byteLength;
+          else total += entry.size;
         }
         if (total <= 20 * 1024 * 1024)
           this.previews.set(token + "/" + part, {
-            bytes,
+            ...splitPreview(buffer, request.headers.get("X-PCM-Length")),
+            size: buffer.byteLength,
             fp: row.fp,
             prefix: request.headers.get("X-Prefix") === "1",
             deadline: row.deadline,
@@ -1216,8 +1218,13 @@ export class CapacityPool {
           (!entry.prefix ||
             (Number.isInteger(body.after) &&
               body.after < entry.bytes.byteLength))
-        )
+        ) {
+          const packed = opusResponse(entry, body.opus, body.cursor);
+          if (packed) return packed;
+          if (body.opus && entry.packets && entry.prefix)
+            return Response.json(status);
           return previewResponse(entry, body.skip);
+        }
       }
       // Never transfer a partial performance or splice another take onto
       // audio already received. The waiting receipt keeps its own offsets.
