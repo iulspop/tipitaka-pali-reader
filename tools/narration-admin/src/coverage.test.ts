@@ -110,3 +110,51 @@ it("limits specific lookup to current public revisions and preserves requested o
   expect(result.next).toBeNull();
   expect(keys).toEqual(query.map((id) => "v2/" + documents[id]));
 });
+
+it("measures the first missing stretch and remaining text without sharing source data", async () => {
+  const groups = ["private", "a", "bc", "def", "ghij"];
+  for (const [published, first, remaining] of [
+    [[0, 2, 4], 1, 4],
+    [[1, 4], 7, 12],
+    [[0, 1, 2], 7, 7],
+    [[], 17, 17],
+    [[0, 1, 2, 3, 4], 0, 0],
+  ] as const) {
+    const raw = JSON.stringify({
+      ...JSON.parse(manifest(edition)),
+      entries: groups.map((_, i) =>
+        published.some((n) => n === i) ? [take] : [],
+      ),
+    });
+    const bucket = {
+      get: async (key: string) =>
+        key === "v2/current"
+          ? { json: async () => ({ documents: { [edition]: sha(raw) } }) }
+          : { text: async () => raw },
+    } as unknown as R2Bucket;
+    let reads = 0;
+    const read = async (fn: () => Promise<string[]>) =>
+      (
+        await coverage(bucket, new URL("https://admin/api/coverage"), {}, fn)
+      ).text();
+    const text = await read(async () => {
+      reads++;
+      return groups;
+    });
+    expect(text).not.toContain("private");
+    expect(reads).toBe(remaining ? 1 : 0);
+    expect(JSON.parse(text).rows[0].work).toEqual(
+      remaining ? { first, remaining } : undefined,
+    );
+    for (const invalid of [
+      async () => groups.slice(1),
+      async () => {
+        throw Error("offline");
+      },
+    ]) {
+      const row = JSON.parse(await read(invalid)).rows[0];
+      expect(row.available).toEqual(published.length);
+      expect(row.work).toBeUndefined();
+    }
+  }
+});

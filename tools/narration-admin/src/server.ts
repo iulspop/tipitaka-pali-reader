@@ -1,3 +1,4 @@
+import { catalog } from "../../audio/catalog.mjs";
 import { coverage } from "./coverage";
 declare const __TPR_LABELS__: Record<string, string>;
 import { review } from "./review";
@@ -18,7 +19,12 @@ const safeHeaders = {
 };
 async function api(request: Request, env: Bindings, path: string) {
   if (path === "/api/coverage" && request.method === "GET")
-    return coverage(env.AUDIO, new URL(request.url), __TPR_LABELS__);
+    return coverage(
+      env.AUDIO,
+      new URL(request.url),
+      __TPR_LABELS__,
+      async (id) => (await catalog(env, id))?.groups,
+    );
   if (path === "/api/review" && request.method === "POST")
     return review(request, env.AUDIO);
   const stub = env.POOL.get(env.POOL.idFromName("elevenlabs:primary"));

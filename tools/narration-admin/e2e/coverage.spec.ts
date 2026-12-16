@@ -33,6 +33,7 @@ test("combines pages, locates partial recordings and updates only changed editio
               ? "DHP 1 · Paṇḍita"
               : "Test " + ids.indexOf(edition),
           document: "DHP",
+          work: edition === partial ? { first: 37, remaining: 37 } : undefined,
           available: edition === partial ? 3 : 4,
           total: 4,
           firstGap: edition === partial ? 2 : null,
@@ -63,6 +64,14 @@ test("combines pages, locates partial recordings and updates only changed editio
   await page.getByText("Check coverage").click();
   await expect(page.getByText(/25 of 26 editions complete/)).toBeVisible();
   expect(pages).toEqual([ids.slice(0, 20), ids.slice(20)]);
+  await page.getByLabel("Recording coverage").selectOption("plan");
+  await expect(page.getByRole("cell", { name: "37", exact: true })).toHaveCount(
+    2,
+  );
+  await page.getByRole("button", { name: "0:40 · Groups 3–4" }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Group", exact: true }),
+  ).toHaveValue("2");
   await page.getByLabel("Recording coverage").selectOption("partial");
   await expect(page.getByText("1 shown")).toBeVisible();
   await page.getByLabel("Search recordings").fill("pandita");
@@ -136,4 +145,81 @@ test("large libraries retain earlier totals and recover from a changed selection
   await page.getByRole("button", { name: "Refresh coverage" }).click();
   await expect(page.getByText(/105 of 105 editions complete/)).toBeVisible();
   expect(calls).toEqual([20, 20, 20, 20, 20, 5, 5]);
+});
+
+test("rank incomplete editions and retry unknown lengths without requesting audio", async ({
+  page,
+}) => {
+  const docs = Object.fromEntries(
+    ["a", "b", "c"].map((k) => [k.repeat(64), "d".repeat(64)]),
+  );
+  const visits: string[][] = [];
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET") posts.push(r.url());
+  });
+  await page.route("**/api/status", (r) =>
+    r.fulfill({
+      json: {
+        config: { capacity: 1, enabled: 0 },
+        plans: 3,
+        documents: docs,
+        counts: [],
+        attempts: [],
+        legacy: [],
+      },
+    }),
+  );
+  await page.route("**/api/coverage?*", (r) => {
+    const ids = new URL(r.request().url()).searchParams.get("ids")!.split(",");
+    visits.push(ids);
+    return r.fulfill({
+      json: {
+        rows: ids.map((edition) => {
+          const key = edition[0],
+            seconds = key === "b" ? 60 : 30;
+          return {
+            edition,
+            revision: docs[edition],
+            document: key,
+            label: "Title " + key,
+            available: 1,
+            total: 3,
+            firstGap: 1,
+            seconds,
+            prefixSeconds: 0,
+            runs: [{ first: 2, last: 2, seconds }],
+            work:
+              key === "a"
+                ? { first: 5, remaining: 80 }
+                : key === "b"
+                  ? { first: 20, remaining: 32 }
+                  : visits.length > 1
+                    ? { first: 1, remaining: 2 }
+                    : undefined,
+          };
+        }),
+      },
+    });
+  });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await page.getByText("Check coverage").click();
+  await page.getByLabel("Recording coverage").selectOption("plan");
+  const first = page.locator(".coverage tbody tr").first();
+  await expect(first).toContainText("Title b");
+  await expect(page.getByText("Unknown", { exact: true })).toHaveCount(2);
+  await page.getByLabel("Prioritize gaps").selectOption("first");
+  await expect(first).toContainText("Title a");
+  await page.getByLabel("Prioritize gaps").selectOption("connect");
+  await expect(first).toContainText("Title b");
+  await page.getByRole("button", { name: "Refresh coverage" }).click();
+  await expect(page.getByText("Unknown", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Prioritize gaps").selectOption("remaining");
+  await expect(first).toContainText("Title c");
+  expect(visits).toEqual([Object.keys(docs), ["c".repeat(64)]]);
+  expect(posts).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    375,
+  );
 });

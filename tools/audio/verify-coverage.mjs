@@ -95,7 +95,33 @@ for (let i = 0; i < ids.length; i += 20) {
       runs++;
     }
     assert.deepEqual(mask, durations.map(Boolean), edition);
-    if (gap < 0) complete++;
+    if (gap < 0) {
+      complete++;
+      assert.equal(row.work, undefined);
+    } else if (process.argv.includes("--gaps")) {
+      const path = Array.from(
+        { length: 8 },
+        (_, i) => "build/audio-catalog/" + i + "/" + edition,
+      ).find((p) => fs.existsSync(p));
+      assert(path, "Missing local catalog shard for " + edition);
+      const raw = fs.readFileSync(path);
+      assert.equal(createHash("sha256").update(raw).digest("hex"), edition);
+      const texts = JSON.parse(raw);
+      assert.equal(texts.length, mask.length);
+      const next = mask.indexOf(true, gap);
+      const end = next === -1 ? mask.length : next;
+      const first = sum(texts.slice(gap, end).map((t) => t.length));
+      const remaining = sum(texts.map((t, i) => (mask[i] ? 0 : t.length)));
+      assert.deepEqual(row.work, { first, remaining }, edition);
+      console.log({
+        title: row.label,
+        missing: [gap + 1, end],
+        first,
+        remaining,
+        connectedSeconds:
+          row.runs.find((run) => run.first === end + 1)?.seconds ?? 0,
+      });
+    }
     groups += row.available;
     total += row.total;
     seconds += row.seconds;

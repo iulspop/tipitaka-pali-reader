@@ -67,8 +67,34 @@ export function summarize(
     seconds,
   };
 }
-export type Coverage = ReturnType<typeof summarize>;
-export async function coverage(bucket: R2Bucket, url: URL, labels: Labels) {
+type Summary = ReturnType<typeof summarize>;
+export type Coverage = Summary & {
+  work?: { first: number; remaining: number };
+};
+
+// Sum provider input lengths without batch separators. Use the same UTF-16
+// units as the scheduler. Never send source text to the dashboard.
+export function missingText(row: Summary, groups?: string[]) {
+  if (!Array.isArray(groups) || groups.length !== row.total) return;
+  let remaining = 0,
+    first = 0,
+    next = 0;
+  for (const [i, group] of groups.entries()) {
+    if (typeof group !== "string" || !group.length) return;
+    if (row.runs[next]?.last === i) next++;
+    if (row.runs[next]?.first <= i + 1) continue;
+    remaining += group.length;
+    if (next === (row.firstGap === 1 ? 0 : 1)) first += group.length;
+  }
+  return { first, remaining };
+}
+
+export async function coverage(
+  bucket: R2Bucket,
+  url: URL,
+  labels: Labels,
+  readGroups?: (id: string) => Promise<string[] | undefined>,
+) {
   const after = url.searchParams.get("after") ?? "";
   if (after && !digest.test(after)) return new Response(null, { status: 400 });
   const requested = url.searchParams.get("ids")?.split(",");
@@ -105,7 +131,20 @@ export async function coverage(bucket: R2Bucket, url: URL, labels: Labels) {
             throw Error("Invalid pointer");
           const file = await bucket.get("v2/" + rev);
           if (!file) throw Error("Missing manifest");
-          return summarize(await file.text(), edition, rev, labels);
+          const row: Coverage = summarize(
+            await file.text(),
+            edition,
+            rev,
+            labels,
+          );
+          if (row.firstGap !== null && readGroups) {
+            try {
+              row.work = missingText(row, await readGroups(edition));
+            } catch {
+              // Keep verified manifest coverage usable during a catalog outage.
+            }
+          }
+          return row;
         }),
       )),
     );
