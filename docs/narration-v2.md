@@ -9,9 +9,9 @@ Flutter stays the sole reader. George Creative records the bilingual performance
 | Quality | Compare SN 1.1, SN 22.59 and Daily Chanting. Require listening review before replacing a preferred take. | Cached samples and batch plans below |
 | Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 masters migrated and 15 plans activated |
 | Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
-| Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Resume pending |
+| Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Local resume tested in all three modes |
 | Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Adaptation pending |
-| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Review and analytics pending |
+| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Recording review live. Regeneration and analytics pending |
 | Scale | Simulate 1k and 10k daily users independently of peak sessions, 0–20% initial reuse, popular and distinct demand. Report stalls, waits and costs. | Capacity scenarios below |
 | Rollout | Pilot before expansion. Verify live versions, playback and rollback. Retest iOS selection, follow, locate, repeat, continuous playback, preferences and video export. | Cached pilot widened. Physical iOS pending |
 
@@ -78,13 +78,13 @@ After the SN 22.59 pilot the cached index expanded to 15 plans. The verification
 
 | Live service | Verified version |
 |---|---|
-| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 17348b5e-d025-40d9-b973-b4c7f8e1223b |
+| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 4c6ceb7e-ff92-4938-8878-aba7b5c7e8d8 |
 | Audio | 6104a05c-9f65-4eb3-aee6-2bd494764a74 |
-| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 4a877485-1446-458f-ae68-8564bfd456c7 |
+| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 06616502-4fc4-49ad-b690-d0d94347ca0c |
 
 Anonymous page and API requests returned 401. Authenticated requests returned 200. Sign in as admin with the separately provisioned password. Rotate ADMIN_PASSWORD through Wrangler if compromised. Disable generation in the console for unexpected spend, unresolved charges or sustained failures. Already claimed attempts may finish. Check queue age, actual usage against the provider, unknown ledger outcomes and available credits before resuming. Re-enable conservatively and verify delivery independently with the GET script. Keep the daily budget blank for unlimited generation within provider billing settings.
 
-Reader tests passed 150 with one skip. Emulated WebKit verified production selection and cached playback with V1 blocked. Two admin unit tests and the mocked Playwright flow passed. The audio suite passed 13 tests including Miniflare and capacity simulation.
+Reader tests passed 150 with one skip. Emulated WebKit verified production selection and cached playback with V1 blocked. Five admin unit tests and two mocked Playwright flows passed. The audio suite passed 13 tests including Miniflare and capacity simulation.
 
 ## Capacity experiment
 
@@ -110,3 +110,12 @@ Generation takes 5–9.6 seconds per 25 seconds of bilingual audio rounded up to
 | 10000 | mono | 20 | 10 | 495 | 2312 | 71781 | 66388 | 59.3 | 566 | 548 | 38.4 | 45.52 |
 
 Start and queue percentiles exclude abandoned requests. Hit rate counts served minutes already cached at request time. Heavy abandonment inflates it because warm sessions finish while cold ones leave. Track completion and stalls alongside reuse. Multiply submitted characters by the contracted credits per character and effective cost per credit for an illustrative spend. Reconcile charges with provider reports. Neither one nor ten slots sustains the simulated 10,000 distinct mostly cold sessions. Protect active playback, show waits and offer device speech. Keep the pilot slot setting until live observations and provider capacity justify expansion.
+
+
+## Listener and operator checks
+
+Voice and speed offers **Resume last passage** for an interrupted George reading. The checkpoint contains an edition digest, passage address and language in local preferences. Playback restarts at that passage, respecting the current language setting. Finishing removes the checkpoint. Explicit word selection and recording a clip bypass the resume action. The reader suite exercises all three language modes. The live WebKit test on reader 4c6ceb7e confirmed a trusted menu tap, audio restart and successful asset GET with legacy requests blocked.
+
+In Recording review choose the edition by the first twelve characters of its plan digest. SN 22.59 starts with 9e5095421a81. Choose a group and audition each alternative, pausing to record notes at the playhead. The panel loads the latest 20 group notes and shows those for the selected take. Notes are private and remain outside the public digest namespace. Confirm approval only after listening across both joins in all three modes. Reopening the same group and approving its prior take restores it. A concurrent index change rejects the write. Reopen the edition before trying again. Previously downloaded offline copies can remain on the older take.
+
+Production review returned the 30-group SN 22.59 manifest and a matching asset digest. Publication, reversal, stale writes, invalid assets and private notes were tested with fixtures only. No preferred recording changed in this check.
