@@ -95,3 +95,15 @@ node tools/audio/check-buffer.mjs --live
 ```
 
 The Flutter reader suite passed 240 tests including FFmpeg, and the audio suite passed 121 tests. The ledger stayed at 30 attempts and 23,870 reported credits during the playback pilot. The throttled tests use intercepted audio GETs. The live checks use real GETs without network shaping. No physical phone was tested.
+
+### Interruptions and skips in mobile WebKit
+
+Before adding cancellation, the ten-sentence run at 128 and 256 kbps covered 18 combinations of the three openings and three language modes. All 162 scheduled transitions measured zero gap. With the local cancellation build, cutting the shared 128 kbps link from second 5 to 10 in bilingual SN 22.59 caused gaps of 3,407 and 107 ms. The remaining six transitions were gapless without device speech or master requests.
+
+During the opening packet an ArrowRight seek moved to the next bilingual passage. WebKit signaled abort after 7 ms. The model counted 4,140 discarded body bytes, including 113 after the key press, and 13,352 bytes avoided. The next three scheduled lines matched the destination and had zero gaps. The calculation stops the modeled transfer on the browser abort signal. Actual bytes already buffered by a carrier may differ. Flutter tests separately cover cancelling prefetch, switching to device speech, muted lines, bounded lookahead and cache verification. The reader suite passed 243 tests. These cancellation results use the local build.
+
+```sh
+SENTENCES=10 node tools/audio/check-slow.mjs --local --compact
+FIXTURE=sn22_59 PAIR=1 OUTAGE_AT=5000 SENTENCES=9 node tools/audio/check-slow.mjs --local --compact --outage
+FIXTURE=sn22_59 PAIR=1 SENTENCES=3 node tools/audio/check-slow.mjs --local --compact --skip
+```

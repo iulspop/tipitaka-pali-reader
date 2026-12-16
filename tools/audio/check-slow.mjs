@@ -11,9 +11,12 @@ const { webkit, devices } = createRequire(
   new URL("../narration-admin/package.json", import.meta.url),
 )("@playwright/test");
 const root = "build/narration/";
+const skip = process.argv.includes("--skip");
+const outageAt = Number(process.env.OUTAGE_AT ?? 3000);
 const live = process.argv.includes("--live");
 const repeat = process.argv.includes("--repeat");
 const compact = process.argv.includes("--compact");
+if (skip) assert(compact && !live && !repeat && process.env.PAIR);
 if (live) assert(compact && !process.argv.includes("--outage"));
 const study = compact
   ? JSON.parse(readFileSync(root + "compact/index.json"))
@@ -47,7 +50,8 @@ async function check(name, routeId, kbps, languages) {
       for (const [j, [digest, samples]] of row[0].opus.entries()) {
         const lang = group[j][2] === "pi" ? "pali" : "en";
         ordinals.set(digest, { i, lang });
-        if (languages.includes(lang)) wanted.push({ digest, samples });
+        if (languages.includes(lang))
+          wanted.push({ digest, samples, row: group[j][1] });
       }
     }
   const options = {
@@ -71,13 +75,41 @@ async function check(name, routeId, kbps, languages) {
     page.on("console", (m) => console.warn(m.text().slice(0, 160)));
   }
   const link = new SlowLink(kbps, {
-    outage: process.argv.includes("--outage") ? [3000, 8000] : [],
+    outage: process.argv.includes("--outage")
+      ? [outageAt, outageAt + 5000]
+      : [],
   });
   let start,
     closed = false;
   const bodies = [],
     blocked = [];
   const advance = () => link.advance(performance.now() - start);
+  let skipping, skipped;
+  if (skip) {
+    await page.exposeFunction("cancelAudio", (url) => {
+      if (!skipping || !url.endsWith(skipping.digest)) return;
+      advance();
+      const { job, size, time, left } = skipping;
+      link.pending.delete(job);
+      skipped = {
+        abortMs: Math.round(link.time - time),
+        discardedBytes: Math.round(size - job.left),
+        afterSkipBytes: Math.round(left - job.left),
+        savedBytes: Math.round(job.left),
+      };
+    });
+    await page.addInitScript(() => {
+      const fetch = window.fetch;
+      window.fetch = function (input, init) {
+        const signal = init?.signal ?? input.signal;
+        const url = String(input.url ?? input);
+        signal?.addEventListener("abort", () => window.cancelAudio(url), {
+          once: true,
+        });
+        return fetch.call(this, input, init);
+      };
+    });
+  }
   try {
     await page.route("**/*", async (route) => {
       const req = route.request(),
@@ -121,10 +153,26 @@ async function check(name, routeId, kbps, languages) {
       });
       if (live) return route.continue();
       const job = link.add(body.length);
-      while (!closed && job.left > 0) {
+      while (!closed && job.left > 0 && link.pending.has(job)) {
+        if (
+          skip &&
+          !skipping &&
+          key === wanted[0].digest &&
+          body.length - job.left >= 4000
+        ) {
+          skipping = {
+            digest: key,
+            job,
+            time: link.time,
+            left: job.left,
+            size: body.length,
+          };
+          await page.keyboard.press("ArrowRight");
+        }
         await sleep(20);
         advance();
       }
+      if (!closed && job.left > 0) return route.abort();
       if (!closed)
         await route.fulfill({
           headers: {
@@ -221,7 +269,10 @@ async function check(name, routeId, kbps, languages) {
     const startupBytes = Math.round(link.bytes);
     const target = Number(process.env.SENTENCES || 1);
     if (compact && target > 1) {
-      const deadline = performance.now() + 90000;
+      const deadline =
+        performance.now() +
+        30000 +
+        wanted.slice(0, target).reduce((n, w) => n + w.samples / 24, 0);
       while (
         performance.now() < deadline &&
         !(await page.evaluate(
@@ -252,6 +303,9 @@ async function check(name, routeId, kbps, languages) {
         media: starts.filter((s) => s.media).map((s) => s.d),
         scheduled: starts.length,
         gaps,
+        skipped,
+        stalls: gaps.filter((g) => g > 20).length,
+        stalledMs: gaps.reduce((n, g) => (g > 20 ? n + g : n), 0),
         blocked,
         bytes: live ? null : Math.round(link.bytes),
         firstScheduledMs: starts.length
@@ -314,6 +368,12 @@ async function check(name, routeId, kbps, languages) {
     }
     assert.deepEqual(blocked, []);
     if (compact) {
+      if (skip) {
+        assert(skipped?.savedBytes > 0, "Expected an aborted packet");
+        // Next moves by passage, including both sides of the skipped pair.
+        const first = wanted[0].row;
+        while (wanted[0]?.row === first) wanted.shift();
+      }
       assert(starts.length >= target, "George failed to start");
       assert.deepEqual(
         starts.map((a) => Math.round(a.d * 24000)),

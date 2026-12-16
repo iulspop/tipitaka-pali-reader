@@ -71,13 +71,29 @@ class NarrationStore {
         : null;
   }
 
-  Future<_Asset> _fetch(String digest) async {
+  Future<_Asset> _fetch(String digest,
+      {Completer<void>? abort, int samples = 0}) async {
     final data = await _verifiedCopy(digest);
     if (data != null) return (bytes: data, saved: true);
     if (offline()) throw StateError('Audio not downloaded');
-    final r = await client
-        .get(Uri.parse('$endpoint/v2/assets/$digest'))
-        .timeout(const Duration(seconds: 15));
+    final uri = Uri.parse('$endpoint/v2/assets/$digest');
+    final http.Response r;
+    if (abort == null) {
+      r = await client.get(uri).timeout(const Duration(seconds: 15));
+    } else {
+      if (abort.isCompleted) throw http.RequestAbortedException(uri);
+      final request =
+          http.AbortableRequest('GET', uri, abortTrigger: abort.future);
+      // Allow a long sentence to arrive at roughly real time plus jitter.
+      r = await client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(Duration(seconds: 15 + (samples ~/ 24000).clamp(0, 105)),
+              onTimeout: () {
+        if (!abort.isCompleted) abort.complete();
+        throw TimeoutException('Sentence transfer timed out');
+      });
+    }
     if (r.statusCode != 200 ||
         sha256.convert(r.bodyBytes).toString() != digest) {
       throw const FormatException();
@@ -245,7 +261,11 @@ class NarrationStore {
     return null;
   }
 
-  Future<Uint8List> packet(String digest) async => (await _asset(digest)).bytes;
+  // CloudAudio coalesces these within a playback session. Never share a
+  // cancelled HTTP future with the next seek or an explicit download.
+  Future<Uint8List> packet(
+          String digest, int samples, Completer<void> abort) async =>
+      (await _fetch(digest, abort: abort, samples: samples)).bytes;
 
   Future<Uint8List?> group(String plan, int index) async {
     final rows = await _entries(plan, index: index);

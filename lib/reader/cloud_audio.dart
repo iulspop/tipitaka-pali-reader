@@ -19,6 +19,9 @@ import 'speech_pcm.dart';
 class AudioPlan {
   final groups = <GeorgeBatch>[];
   final index = <int, int>{};
+  late final _ordered = index.keys.toList(growable: false);
+  late final _offsets = _ordered.asMap().map((i, pos) => MapEntry(pos, i));
+  Iterable<int> following(int pos) => _ordered.skip(_offsets[pos]! + 1);
   late final String catalog = jsonEncode(groups.map((b) => b.text).toList());
   late final String id = sha256.convert(utf8.encode(catalog)).toString();
 
@@ -179,9 +182,13 @@ class CloudAudio {
   final String endpoint;
   final http.Client client;
   final NarrationStore? store;
+  final OpusDecoder? decoder;
   final Stopwatch Function() stopwatch;
   CloudAudio(this.endpoint, this.client,
-      {this.store, this.stopwatch = Stopwatch.new, int Function(int)? jitter})
+      {this.store,
+      this.decoder,
+      this.stopwatch = Stopwatch.new,
+      int Function(int)? jitter})
       : _jitter = jitter ?? Random().nextInt;
   final _clips = <(AudioPlan, int), _CloudClip>{};
   final generating = ValueNotifier(false);
@@ -192,12 +199,28 @@ class CloudAudio {
   bool get cacheOnly => _generationPaused || (store?.offline() ?? false);
 
   final _sentences = <(AudioPlan, int), Future<GeorgeRecording?>>{};
-  int _lookahead = 0;
+  int _lookahead = 0, _session = 0;
   double _transfer = 0.0, _downloadRatio = 0.0;
   bool _starting = true;
+  final _transfers = <Completer<void>>{};
+  Completer<void>? _opening;
+
+  void cancelPackets() {
+    _lookahead++;
+    _session++;
+    _sentences.clear();
+    final opening = _opening;
+    _opening = null;
+    if (opening != null) opening.complete();
+    for (final abort in _transfers) {
+      if (!abort.isCompleted) abort.complete();
+    }
+    _transfers.clear();
+  }
 
   Future<GeorgeRecording?> _compact(
       AudioPlan plan, int pos, bool Function() current) {
+    final session = _session;
     final key = (plan, pos);
     if (_sentences.length >= 8 && !_sentences.containsKey(key)) {
       _sentences.remove(_sentences.keys.first);
@@ -208,11 +231,20 @@ class CloudAudio {
         final batch = plan.groups[group];
         final ordinal = batch.positions.toList().indexOf(pos);
         final entry = await store!.sentence(plan.id, group, ordinal);
-        if (entry == null || !current()) return null;
+        if (entry == null || session != _session || !current()) return null;
         final timer = Stopwatch()..start();
-        final data = await store!.packet(entry.$1);
-        if (!current()) return null;
-        final recording = await decodeSentence(batch, pos, data, entry.$2);
+        final abort = Completer<void>();
+        _transfers.add(abort);
+        final Uint8List data;
+        try {
+          data = await store!.packet(entry.$1, entry.$2, abort);
+        } finally {
+          _transfers.remove(abort);
+        }
+        if (session != _session || !current()) return null;
+        final recording =
+            await decodeSentence(batch, pos, data, entry.$2, decoder: decoder);
+        if (session != _session || !current()) return null;
         final elapsed = timer.elapsedMilliseconds / 1000;
         _transfer = .7 * _transfer + .3 * elapsed;
         _downloadRatio = elapsed * 24000 / entry.$2;
@@ -234,8 +266,8 @@ class CloudAudio {
       double rate,
       int token) async {
     var seconds = 0.0, queued = 0;
-    for (final next in plan.index.keys) {
-      if (next <= pos || !(audible?.call(next) ?? true)) continue;
+    for (final next in plan.following(pos)) {
+      if (!(audible?.call(next) ?? true)) continue;
       if (!current() || token != _lookahead || !(within?.call(next) ?? true)) {
         return;
       }
@@ -252,8 +284,7 @@ class CloudAudio {
 
   void beginPlayback() {
     _starting = true;
-    _lookahead++;
-    _sentences.clear();
+    cancelPackets();
     _generationPaused = false;
     final library = store;
     if (library == null) return;
@@ -265,6 +296,7 @@ class CloudAudio {
   }
 
   void useDevice() {
+    cancelPackets();
     final clip = _active;
     if (clip != null && !clip.fallback.isCompleted) {
       clip.fallback.complete();
@@ -738,42 +770,52 @@ class CloudAudio {
     final i = plan.index[position]!;
     if (store?.compact == true && !_clips.containsKey((plan, i))) {
       final token = ++_lookahead;
-      final compact = await _compact(plan, position, current);
-      if (!current()) throw const ElevenError('Playback changed.');
-      if (compact != null) {
-        if (prefetch) {
-          // Estimate whether either of the next two responses will arrive
-          // late. Start those requests immediately and wait only for the
-          // projected deficit. Never wait for a missing or muted line.
-          var delay = Duration.zero;
-          if (_starting && _downloadRatio > 0.05) {
-            final seconds = <double>[];
-            for (final next in plan.index.keys) {
-              if (next <= position || !(audible?.call(next) ?? true)) continue;
-              if (!(withinPlayback?.call(next) ?? true)) break;
-              final group = plan.index[next]!;
-              final entry = await store!.sentence(plan.id, group,
-                  plan.groups[group].positions.toList().indexOf(next));
-              if (entry == null) break;
-              seconds.add(entry.$2 / 24000);
-              if (seconds.length == 2) break;
+      final opening = _opening = Completer<void>();
+      bool valid() => token == _lookahead && current();
+      try {
+        final compact = await Future.any<GeorgeRecording?>([
+          _compact(plan, position, valid),
+          opening.future.then<GeorgeRecording?>((_) => null),
+        ]);
+        if (!valid()) throw const ElevenError('Skipped the wait.');
+        if (compact != null) {
+          if (prefetch) {
+            // Estimate whether either of the next two responses will arrive
+            // late. Start those requests immediately and wait only for the
+            // projected deficit. Never wait for a missing or muted line.
+            var delay = Duration.zero;
+            if (_starting && _downloadRatio > 0.05) {
+              final seconds = <double>[];
+              for (final next in plan.following(position)) {
+                if (!(audible?.call(next) ?? true)) continue;
+                if (!(withinPlayback?.call(next) ?? true)) break;
+                final group = plan.index[next]!;
+                final entry = await store!.sentence(plan.id, group,
+                    plan.groups[group].positions.toList().indexOf(next));
+                if (entry == null) break;
+                seconds.add(entry.$2 / 24000);
+                if (seconds.length == 2) break;
+              }
+              delay = openingDelay(compact.pcm.bytes.length / 48000, seconds,
+                  _downloadRatio, rate);
             }
-            delay = openingDelay(compact.pcm.bytes.length / 48000, seconds,
-                _downloadRatio, rate);
+            if (!valid()) throw const ElevenError('Skipped the wait.');
+            final ahead = _ahead(
+                plan, position, current, audible, withinPlayback, rate, token);
+            if (delay > Duration.zero) {
+              await Future.any([ahead, opening.future])
+                  .timeout(delay, onTimeout: () {});
+            } else {
+              unawaited(ahead);
+            }
+            if (!valid()) throw const ElevenError('Skipped the wait.');
+            _starting = false;
+            totals?.ready(cached: true, waitMs: loading.elapsedMilliseconds);
           }
-          if (!current()) throw const ElevenError('Playback changed.');
-          final ahead = _ahead(
-              plan, position, current, audible, withinPlayback, rate, token);
-          if (delay > Duration.zero) {
-            await ahead.timeout(delay, onTimeout: () {});
-          } else {
-            unawaited(ahead);
-          }
-          _starting = false;
-          if (!current()) throw const ElevenError('Playback changed.');
-          totals?.ready(cached: true, waitMs: loading.elapsedMilliseconds);
+          return compact;
         }
-        return compact;
+      } finally {
+        if (identical(_opening, opening)) _opening = null;
       }
     }
     // A prefetch may already be generating when playback catches up.

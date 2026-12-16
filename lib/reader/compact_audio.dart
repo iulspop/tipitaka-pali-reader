@@ -9,7 +9,7 @@ typedef OpusDecoder = Future<Float32List> Function(Uint8List ogg);
 // Ogg Opus stream. Verify the packet's digest in NarrationStore before decoding.
 Future<GeorgeRecording> decodeSentence(
     GeorgeBatch batch, int position, Uint8List packet, int count,
-    {OpusDecoder decoder = decodeOpus}) async {
+    {OpusDecoder? decoder}) async {
   final view = ByteData.sublistView(packet);
   final words =
       batch.alignment.firstWhere((row) => row.position == position).words;
@@ -24,7 +24,7 @@ Future<GeorgeRecording> decodeSentence(
     for (var i = 0; i < words.length; i++)
       view.getInt32(964 + 4 * i, Endian.little)
   ];
-  final samples = await decoder(packet.sublist(start));
+  final samples = await (decoder ?? decodeOpus)(packet.sublist(start));
   if (samples.length != count) throw const FormatException();
   final pcm = ByteData(2 * count);
   for (var i = 0; i < count; i++) {

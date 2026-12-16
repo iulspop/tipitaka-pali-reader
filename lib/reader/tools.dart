@@ -478,6 +478,7 @@ extension _ReaderTools on _WorkspaceState {
 
   void pause() {
     speechId++;
+    cloudAudio.cancelPackets();
     playing = false;
     stopEngine();
     refresh();
@@ -538,7 +539,11 @@ extension _ReaderTools on _WorkspaceState {
     if (!player) resetFollow();
     player = playing = true;
     final id = ++speechId;
-    if (cloudGeorge) cloudAudio.beginPlayback();
+    if (cloudGeorge) {
+      cloudAudio.beginPlayback();
+    } else {
+      cloudAudio.cancelPackets();
+    }
     bool reporting() =>
         mounted &&
         !offlineSpeech &&

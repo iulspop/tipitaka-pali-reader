@@ -476,6 +476,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     preview?.remove();
     if (player) {
       speechId++;
+      cloudAudio.cancelPackets();
       stopEngine();
     }
     systemSpeech?.stop(clear: true);
