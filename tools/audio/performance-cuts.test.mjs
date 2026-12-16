@@ -60,6 +60,25 @@ test("keep the original cut for continuous sound or a 20 ms closure inside a wor
   groups[0].pcm.fill(0, 45000, 45960);
   assert.deepEqual(performanceCuts(groups).cuts, [0, 24000, 48000]);
 });
+test("recover a late splice only across a sustained pause", () => {
+  const groups = example();
+  // 180 ms pause, ending 310 ms before the old cut.
+  groups[0].pcm.fill(0, 12240 * 2, 16560 * 2);
+  const cut = performanceCuts(groups).cuts[1];
+  assert(cut > 12240 && cut < 16560);
+  // A 90 ms closure this far away is too ambiguous.
+  groups[0].pcm.fill(8, 12240 * 2, 14400 * 2);
+  assert.equal(performanceCuts(groups).cuts[1], 24000);
+});
+test("leave quiet or same-language joins alone", () => {
+  const groups = example();
+  groups[0].pcm.fill(0, 30000);
+  groups[1].pcm.fill(0, 0, 2400);
+  assert.equal(performanceCuts(groups).cuts[1], 24000);
+  groups[1].pcm.fill(8);
+  groups[1].lines[0][2] = "en";
+  assert.equal(performanceCuts(groups).cuts[1], 24000);
+});
 test("never splice across unverified takes, missing groups or edits", () => {
   for (const change of [
     { audio: null },

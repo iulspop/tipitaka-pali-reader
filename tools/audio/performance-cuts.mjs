@@ -3,9 +3,11 @@ import { sentenceCuts } from "./sentence-cuts.mjs";
 // Redistribute samples between adjacent lines from a single performance.
 // Keep both the onset and a margin of room tone with the following line.
 // A deep null in a consonant is not a sustained pause.
-function quietGap(samples, anchor, left, right) {
+function quietGap(samples, anchor, left, right, recovery = false) {
   const frame = 120; // 5 ms at 24 kHz
-  const from = Math.max(left, anchor - 7200);
+  // A timestamp can fall well inside the next word. Only search farther
+  // back if the normal search failed and the splice is in audible speech.
+  const from = Math.max(left, anchor - (recovery ? 14400 : 7200));
   const until = Math.min(right, anchor + 7200);
   let winner = anchor,
     score = Infinity,
@@ -20,7 +22,15 @@ function quietGap(samples, anchor, left, right) {
     }
     if (energy <= frame * 40 * 40 && peak <= 180) run++;
     else run = 0;
-    if (run < 8) continue;
+    // Keep existing room tone when the original join already has at
+    // least 40 ms of uninterrupted quiet on each side.
+    if (
+      !recovery &&
+      k + frame - run * frame <= anchor - 960 &&
+      k + frame >= anchor + 960
+    )
+      return anchor;
+    if (run < (recovery ? 24 : 8)) continue;
     // Up to 80 ms of clean audio per side. Once there is enough
     // clearance, prefer the closest valid position to preserve cadence.
     const margin = Math.min(16, run / 2) * frame;
@@ -34,7 +44,22 @@ function quietGap(samples, anchor, left, right) {
       score = cost;
     }
   }
-  if (winner === anchor) return winner;
+  if (winner === anchor) {
+    if (
+      !recovery &&
+      score === Infinity &&
+      anchor >= 240 &&
+      anchor + 240 <= samples.byteLength / 2
+    ) {
+      // A 20 ms window above roughly -45 dBFS warrants a second pass.
+      let energy = 0;
+      for (let i = anchor - 240; i < anchor + 240; i++)
+        energy += samples.getInt16(i * 2, true) ** 2;
+      if (energy > 480 * 184 ** 2)
+        return quietGap(samples, anchor, left, right, true);
+    }
+    return winner;
+  }
   // Prefer a near-zero splice to avoid a click when a language is muted.
   let best = Infinity,
     cut = winner;
@@ -100,7 +125,8 @@ export function performanceCuts(groups) {
       b = spans[i];
     const left = Math.max(cuts.at(-1) + 480, a.lastWord + 240);
     const right = Math.min(b.end - 480, b.firstWord);
-    const cut = quietGap(samples, b.start, left, right);
+    const cut =
+      a.lang === b.lang ? b.start : quietGap(samples, b.start, left, right);
     cuts.push(cut);
   }
   cuts.push(size / 2);

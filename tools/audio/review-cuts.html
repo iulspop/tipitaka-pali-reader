@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TPR · Listen to the joins</title>
+<style>
+:root{color-scheme:dark;background:#191612;color:#fff3db;font:17px/1.5 system-ui}
+body{max-width:760px;margin:5vh auto;padding:1em}
+h1,h2{font:italic 2.3em Georgia;color:#ffca81;margin:.4em 0}
+h2{font-size:1.6em}
+p{color:#ddc9ac}
+section{border-top:1px solid #645745;margin-top:1.6em;padding:.4em 0}
+div{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1em}
+audio{width:100%;display:block;margin:.4em 0 1em}
+</style>
+<h1>Listen to the joins</h1>
+<p>Listen for a stray syllable at the end of the English, then check whether the Pāḷi starts cleanly. Both cuts use the same recording. The final two excerpts test larger timing corrections.</p>
+<main></main>
+<script type="application/json" id="clips">[]</script>
+<script>
+const review=JSON.parse(document.getElementById("clips").textContent);
+for(const {label,clips} of review){
+const section=document.createElement("section");
+const title=document.createElement("h2");title.textContent=label;section.append(title);
+for(const [i,name] of ["English ending","Pāḷi opening"].entries()){
+const row=document.createElement("div");
+for(const [j,version] of ["Original","Revised"].entries()){
+const cell=document.createElement("label");cell.textContent=name+" · "+version;
+const audio=document.createElement("audio");audio.controls=true;audio.src="data:audio/wav;base64,"+clips[j][i];
+audio.onplay=()=>{for(const other of document.querySelectorAll("audio"))if(other!==audio)other.pause()};
+cell.append(audio);row.append(cell);
+}
+section.append(row);
+}
+document.querySelector("main").append(section);
+}
+</script>
+</html>
