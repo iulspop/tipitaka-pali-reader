@@ -64,6 +64,7 @@ class GeorgeBatch {
             words: List<(int, int, int)>.unmodifiable(line.value.$2),
           ));
 
+  Iterable<int> get positions => _lines.keys;
   bool contains(int id) => _lines.containsKey(id);
   int get last => _lines.keys.last;
 }

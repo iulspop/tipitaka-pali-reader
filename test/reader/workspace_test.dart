@@ -51,6 +51,17 @@ class TestQueue extends TestOnlineAudio implements QueuedAudio {
   void dispose() {}
 }
 
+class LoopQueue extends TestQueue {
+  final wrapped = Completer<void>();
+
+  @override
+  Future<void> playQueued(SpeechPcm clip, void Function(double) tick,
+      Future<SpeechPcm?> Function() next) async {
+    await super.playQueued(clip, tick, next);
+    if (played.length >= 3) await wrapped.future;
+  }
+}
+
 class TestVoice extends ReaderVoice {
   final attempts = <String>[];
   final prepared = <String>[];
@@ -2970,6 +2981,46 @@ void main() {
     await openMenu(SectionFixture());
     expect(find.text('Repeat section'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('George repeats the first section without requesting the second',
+      (t) async {
+    mockPlayback(t);
+    Prefs.ttsLanguages = ['pali'];
+    await Prefs.instance.setString('reader.playbackMode', 'section');
+    final corpus = MinimapFixture(firstLength: 2);
+    final (rows, _, _) = await narrationRows(
+        corpus, const Place('M-i', 312), 'en', false, () => true);
+    final plan = AudioPlan(rows);
+    expect(plan.index[4], 1);
+    final text = plan.groups.first.text;
+    final header =
+        utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
+    final requests = <String>[];
+    final output = LoopQueue();
+    final engine = ElevenReader(output, MockClient((r) async {
+      requests.add(r.url.pathSegments.last);
+      return http.Response.bytes([
+        ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+        ...header,
+        ...Uint8List(480 * text.length)
+      ], 200);
+    }));
+    await t.pumpWidget(MaterialApp(
+        home: Workspace(
+            audioUrl: 'https://audio.test',
+            corpus: corpus,
+            voiceFactory: (_) => null,
+            elevenFactory: () => engine)));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Listen'));
+    await t.pumpAndSettle();
+    expect(output.played, hasLength(3));
+    expect(output.played.last, same(output.played.first));
+    expect(output.queued[1], isNull);
+    expect(requests, ['0']);
+    await t.pumpWidget(const SizedBox.shrink());
+    output.wrapped.complete();
   });
 
   testWidgets('Repeat this section wraps before the next heading', (t) async {

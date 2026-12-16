@@ -96,6 +96,13 @@ class _Track {
     return null;
   }
 
+  // The first heading starts the initial loop. Playback wraps only when
+  // it reaches a later heading, including when starting in the preface.
+  int? nextLoopBoundary(int position) {
+    final start = starts.skip(1).where((i) => i > position ~/ 2).firstOrNull;
+    return start == null ? null : 2 * start;
+  }
+
   int? loopStart(int nextIndex) {
     if (nextIndex != rows.length && !starts.contains(nextIndex)) return null;
     return starts.where((start) => start < nextIndex).lastOrNull;

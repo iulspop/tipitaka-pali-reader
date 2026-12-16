@@ -605,10 +605,15 @@ extension _ReaderTools on _WorkspaceState {
               preparingSpeech = id;
               refresh();
               try {
+                final boundary = track!.nextLoopBoundary(position);
                 recording = await cloudAudio.playFrom(
                     plan, position, () => mounted && speechId == id,
                     totals: totals,
                     prefetch: stopAfterSentence == null,
+                    withinPlayback: (pos) =>
+                        boundary == null ||
+                        pos < boundary ||
+                        ending != _Ending.section,
                     audible: (pos) =>
                         languages.contains(pos.isEven ? TtsPlan.pali : 'en'),
                     rate: math.max(s.speed, Prefs.ttsSpeed));

@@ -303,7 +303,7 @@ class CloudAudio {
     final timer = Stopwatch()..start();
     clip.audio = _load(plan, group, clip, verified);
     unawaited(clip.audio.then<void>((_) {
-      if (!clip.generating) {
+      if (!clip.generating && verified == null) {
         _networkSeconds =
             .7 * _networkSeconds + .3 * timer.elapsedMilliseconds / 1000;
       }
@@ -341,6 +341,7 @@ class CloudAudio {
   Future<GeorgeRecording> playFrom(
       AudioPlan plan, int position, bool Function() current,
       {bool Function(int)? audible,
+      bool Function(int)? withinPlayback,
       double rate = 1,
       PlaybackTotals? totals,
       bool prefetch = true}) async {
@@ -364,8 +365,8 @@ class CloudAudio {
         totals?.ready(
             cached: memoryHit || !clip.missed,
             waitMs: loading.elapsedMilliseconds);
-        unawaited(
-            _buffer(plan, i, position, recording, current, audible, rate));
+        unawaited(_buffer(plan, i, position, recording, current, audible,
+            withinPlayback, rate));
       }
       return recording;
     } finally {
@@ -377,7 +378,7 @@ class CloudAudio {
     }
   }
 
-  // Limit paid lookahead to the immediate successor. Additional groups
+  // Only the next audible group may create demand. Additional groups
   // may come from verified recordings only, up to the playback time target.
   Future<void> _buffer(
       AudioPlan plan,
@@ -386,31 +387,55 @@ class CloudAudio {
       GeorgeRecording first,
       bool Function() current,
       bool Function(int)? audible,
+      bool Function(int)? withinPlayback,
       double rate) async {
     final target = (_networkSeconds * 4 + 8).clamp(12, 50);
     var buffered = 0.0;
-    var item = first;
-    for (var j = i + 1;
-        j < plan.groups.length && j <= i + 3 && current();
-        j++) {
+    void count(GeorgeRecording item) {
       for (final entry in item.bounds.entries) {
         if (entry.key >= position && (audible?.call(entry.key) ?? true)) {
           buffered += (entry.value.$2 - entry.value.$1) / SpeechPcm.hz / rate;
         }
       }
+    }
+
+    count(first);
+    var ahead = 0;
+    for (var j = i + 1; j < plan.groups.length && ahead < 3 && current(); j++) {
+      if (ahead > 0 && (buffered >= target || store == null)) return;
+      final next = plan.groups[j].positions
+          .where((pos) => audible?.call(pos) ?? true)
+          .firstOrNull;
+      if (next == null) continue;
+      // The reader can enable a section loop while a cache probe or queue
+      // wait is pending. Recheck before submitting or renewing demand.
+      bool wanted() => current() && (withinPlayback?.call(next) ?? true);
+      if (!wanted()) return;
       Uint8List? verified;
-      if (j > i + 1) {
-        if (buffered >= target || store == null) return;
+      if (ahead > 0) {
+        final existing = _clips[(plan, j)];
+        if (existing != null && !existing.fallback.isCompleted) {
+          try {
+            count(await existing.audio);
+            ahead++;
+            continue;
+          } on ElevenError {
+            return;
+          }
+        }
         try {
           verified = await store!.group(plan.id, j);
-          if (verified == null || !current()) return;
+          if (verified == null || !wanted()) return;
         } catch (_) {
           return;
         }
       }
       try {
-        item = await _get(plan, j, current, verified: verified, prefetch: true)
-            .audio;
+        final item =
+            await _get(plan, j, wanted, verified: verified, prefetch: true)
+                .audio;
+        count(item);
+        ahead++;
       } on ElevenError {
         return;
       }

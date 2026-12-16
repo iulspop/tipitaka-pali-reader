@@ -52,6 +52,59 @@ void main() {
     ], 200);
   }
 
+  for (final pali in [true, false]) {
+    test('buffer skips muted groups to reach the next audible line, pali=$pali',
+        () async {
+      final plan = AudioPlan([
+        for (var i = 0; i < 7; i++)
+          Passage(
+              Place('DN', i + 1), (i % 5 == 0) == pali ? 'dhamma ' * 40 : '',
+              translation: (i % 5 == 0) == pali ? '' : 'teaching ' * 32),
+      ]);
+      expect(plan.groups, hasLength(7));
+      final requests = <String>[];
+      final gate = Completer<void>();
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        final i = int.parse(r.url.pathSegments.last);
+        requests.add('$i:${r.url.query}');
+        if (i != 0 && r.url.query == 'check=1') return Response('', 204);
+        if (i != 0) await gate.future;
+        return recording(plan.groups[i].text);
+      }));
+      await audio.playFrom(plan, pali ? 0 : 1, () => true,
+          audible: (pos) => pos.isEven == pali);
+      final next = audio.bufferedSentence(plan, pali ? 10 : 11);
+      await Future<void>.delayed(Duration.zero);
+      gate.complete();
+      expect(await next, isNotNull);
+      expect(requests, ['0:check=1', '5:check=1', '5:intent=prefetch']);
+    });
+  }
+
+  for (final changeDuringProbe in [false, true]) {
+    test(
+        'section repeat blocks later demand, switch during probe=$changeDuringProbe',
+        () async {
+      final plan = twoGroups();
+      var repeat = !changeDuringProbe;
+      final probe = Completer<void>();
+      final requests = <String>[];
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        requests.add(r.url.query);
+        if (r.url.path.endsWith('/0')) return recording(plan.groups.first.text);
+        await probe.future;
+        return Response('', 204);
+      }));
+      await audio.playFrom(plan, 0, () => true,
+          withinPlayback: (pos) => !repeat || pos < 2);
+      final next = audio.bufferedSentence(plan, 2);
+      await Future<void>.delayed(Duration.zero);
+      repeat = true;
+      probe.complete();
+      expect(await next, isNull);
+      expect(requests, ['check=1', if (changeDuringProbe) 'check=1']);
+    });
+  }
   for (final delayed in [false, true]) {
     testWidgets(
         'foreground promotes existing receipt immediately, delayed=$delayed',
