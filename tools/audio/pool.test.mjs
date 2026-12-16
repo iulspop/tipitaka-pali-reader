@@ -57,8 +57,8 @@ test("reserve the last slot for foreground, prefer stalls, age starts and expire
   p.claim(stall, 7);
   p.finish({ ...stall, maximum: 1 }, 8);
   assert.deepEqual(p.offer(9), []);
-  p.claim(first, 10);
-  p.finish(first, 11);
+  assert.equal(p.claim(first, 10), null);
+  assert.equal(p.status(11).usage.attempts, 1);
   p.enter(demand("later", 0), 6000);
   assert.equal(p.offer(6000)[0].job, "start");
   p.expire(37000);
@@ -665,4 +665,131 @@ test("live waits survive promotion and restart, then move once into long admissi
   assert.equal(p.status(720011).admissions[0].p95, 601);
   assert.equal(p.status(720011).admissions[0].overTen, 2);
   assert.equal(p.status(86400000).admissions[0].p95, 780);
+});
+
+test("a late stall displaces only an unclaimed start, preserving receipt and age", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("start"), 0);
+  const [original] = p.offer(0);
+  const { receipt } = p.progress("start", 1);
+  p.enter(demand("next", 2), 2);
+  const next = p.progress("next", 2);
+  const q = restart();
+  q.renew({ receipt: next.receipt, priority: 0 }, 3);
+  assert.equal(q.claim(original, 4), null);
+  assert.equal(q.status(4).usage.attempts, 0);
+  assert.equal(q.progress("start", 5).receipt, receipt);
+  const [replacement] = q.offer(5);
+  assert.equal(replacement.job, "next");
+  assert(q.claim(replacement, 6));
+  assert.equal(q.claim(original, 7), null);
+  q.enter(demand("another", 0), 6001);
+  assert.deepEqual(q.offer(6001), []);
+  q.finish(replacement, 6002);
+  const [resumed] = q.offer(6003);
+  assert.equal(resumed.job, "start");
+  assert.notEqual(resumed.token, original.token);
+  assert(q.claim(resumed, 6004));
+  assert.equal(q.admissions(6004)[1].p95, 7);
+  assert.equal(q.status(6004).usage.attempts, 2);
+});
+
+test("five delayed offers give up exactly one seat for a new stall", (t) => {
+  const { pool: p } = fixture(t);
+  p.configure({ capacity: 5, enabled: true, budget: null });
+  for (let i = 0; i < 5; i++) p.enter(demand("start" + i), i);
+  const tickets = p.offer(6);
+  p.enter(demand("urgent", 0), 7);
+  for (const ticket of tickets.slice(0, 4)) assert(p.claim(ticket, 8));
+  assert.equal(p.claim(tickets[4], 9), null);
+  const [urgent] = p.offer(10);
+  assert.equal(urgent.job, "urgent");
+  assert(p.claim(urgent, 11));
+  assert.equal(p.status(12).usage.attempts, 5);
+  assert.deepEqual(p.offer(12), []);
+});
+
+test("age, budget, expiry and promotion protect eligible tickets", (t) => {
+  for (const reason of ["age", "budget", "expired", "promoted"]) {
+    const { pool: p } = fixture(t);
+    p.configure({ capacity: 1, enabled: true, budget: 50 });
+    p.enter(demand("start"), 0);
+    const [ticket] = p.offer(0);
+    const now = reason === "age" ? 6000 : 100;
+    p.enter(
+      { ...demand("stall", 0), chars: reason === "budget" ? 51 : 50 },
+      now,
+    );
+    if (reason === "expired")
+      p.q("UPDATE jobs SET expires=? WHERE job='stall'", now);
+    if (reason === "promoted") p.enter(demand("start", 0), now);
+    assert(p.claim(ticket, now + 1), reason);
+  }
+});
+
+test("slow 429s retain live demand, stall priority and the three-attempt limit", (t) => {
+  let { pool: p, restart } = fixture(t);
+  p.enter(demand("slow", 2), 0);
+  const { receipt } = p.progress("slow", 1);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const start = attempt * 50000;
+    p.expire(start);
+    const [ticket] = p.offer(start);
+    assert(ticket);
+    assert(p.claim(ticket, start));
+    const deadline = p.q("SELECT deadline FROM jobs WHERE job='slow'")[0]
+      .deadline;
+    for (let i = 1; i <= 4; i++) {
+      p = restart();
+      assert.equal(
+        p.renew({ receipt, priority: 0 }, start + i * 10000).state,
+        "running",
+      );
+    }
+    assert.equal(
+      p.q("SELECT deadline FROM jobs WHERE job='slow'")[0].deadline,
+      deadline,
+    );
+    p.finish({ ...ticket, failure: "provider_429_busy" }, start + 40001);
+    p.expire(start + 40002);
+    if (attempt < 2) {
+      assert.equal(p.progress("slow", start + 40002).receipt, receipt);
+      assert.equal(
+        p.q("SELECT priority FROM jobs WHERE job='slow'")[0].priority,
+        0,
+      );
+    }
+  }
+  assert.deepEqual(p.offer(151000), []);
+  assert.equal(p.enter(demand("slow"), 151000).state, "failed");
+  assert.equal(p.status(151000).usage.attempts, 3);
+});
+
+test("a slow rate rejection never restarts abandoned work", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter(demand("gone"), 0);
+  const [ticket] = p.offer(1);
+  assert(p.claim(ticket, 2));
+  p.finish({ ...ticket, failure: "provider_429_busy" }, 40000);
+  p.expire(40001);
+  assert.deepEqual(p.offer(50000), []);
+  assert.equal(p.status(50000).usage.attempts, 1);
+});
+
+test("a pause cancels retries even if a delayed rejection arrives after re-enabling", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("old"), 0);
+  const [ticket] = p.offer(1);
+  assert(p.claim(ticket, 2));
+  const { receipt } = p.progress("old", 3);
+  p.configure({ capacity: 1, enabled: false, budget: null }, 4);
+  const q = restart();
+  q.configure({ capacity: 1, enabled: true, budget: null }, 5);
+  assert.equal(q.renew({ receipt, priority: 0 }, 15000).state, "running");
+  q.finish({ ...ticket, failure: "provider_429_busy" }, 15001);
+  q.expire(18000);
+  assert.deepEqual(q.offer(18000), []);
+  assert.equal(q.renew({ receipt, priority: 0 }, 18001).state, "refresh");
+  assert.equal(q.enter(demand("old"), 18002).state, "waiting");
+  assert.equal(q.status(18002).usage.attempts, 1);
 });

@@ -301,13 +301,13 @@ export class CapacityPool {
     return { state: "waiting" };
   }
   // Use the same snapshot ordering for admission and displayed queue estimates.
-  ranked(now, slots, remaining, limit) {
+  ranked(now, slots, remaining, limit, includeOffers = false) {
     const { stressed } = this.pressure(now, slots);
     const boost = stressed ? 30000 : 5000;
     const deferAfter = slots > 1 ? now - (stressed ? 30000 : 10000) : now;
     return this.q(
-      `SELECT job,chars,(priority=2 AND created>?) deferred FROM jobs
-       WHERE state='waiting' AND ready<=? AND expires>? AND chars<=?
+      `SELECT job,chars,priority,state,(priority=2 AND created>?) deferred FROM jobs
+       WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND ready<=? AND expires>? AND chars<=?
        ORDER BY deferred, created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
       deferAfter,
       now,
@@ -388,18 +388,31 @@ export class CapacityPool {
     }
     if (!row || !["running", "offered", "waiting"].includes(row.state))
       return { state: "refresh" };
-    // Polls do one indexed lookup for active synthesis. The alarm handles
-    // cleanup. A late heartbeat must never revive an expired reservation.
-    if (row.state === "running")
-      return row.deadline > now
-        ? { state: "running", receipt, seconds: null }
-        : { state: "refresh" };
+    // A slow rejection may return after the original heartbeat. Preserve
+    // demand and priority for a bounded retry without extending the paid
+    // attempt's lease. Shared listeners write at most once per ten seconds
+    // unless playback reaches the passage and promotes it.
+    if (row.state === "running") {
+      if (row.deadline <= now) return { state: "refresh" };
+      this.refreshDemand(row, priority, now, 10000);
+      return { state: "running", receipt, seconds: null };
+    }
+    // A late heartbeat cannot revive an expired waiting or offered ticket.
     if (row.expires <= now) return { state: "refresh" };
     const limits = this.limits(now);
     if (limits.paused || limits.remaining < row.chars)
       return { state: "paused" };
+    this.refreshDemand(row, priority, now, 2000);
+    return {
+      state: row.state,
+      receipt,
+      seconds:
+        row.state === "waiting" ? this.estimate(row.job, now, limits) : null,
+    };
+  }
+  refreshDemand(row, priority, now, interval) {
     if (row.priority > priority) this.forecast = null;
-    if (row.priority > priority || row.expires - now < heartbeat - 2000) {
+    if (row.priority > priority || row.expires - now < heartbeat - interval) {
       this.q(
         "UPDATE jobs SET expires=?,priority=min(priority,?) WHERE job=?",
         now + heartbeat,
@@ -407,12 +420,6 @@ export class CapacityPool {
         row.job,
       );
     }
-    return {
-      state: row.state,
-      receipt,
-      seconds:
-        row.state === "waiting" ? this.estimate(row.job, now, limits) : null,
-    };
   }
   offer(now) {
     const { enabled, slots, remaining } = this.limits(now);
@@ -439,6 +446,16 @@ export class CapacityPool {
     if (offers.length) this.forecast = null;
     return offers;
   }
+  displaced(row, now, slots, remaining, seats) {
+    const top = this.ranked(now, slots, remaining, seats, true);
+    return (
+      !top.some((candidate) => candidate.job === row.job) &&
+      top.some(
+        (candidate) =>
+          candidate.state === "waiting" && candidate.priority < row.priority,
+      )
+    );
+  }
   claim({ job, token }, now) {
     const row = this.q(
       "SELECT * FROM jobs WHERE job=? AND token=? AND state='offered' AND expires>? AND deadline>?",
@@ -455,10 +472,16 @@ export class CapacityPool {
       this.q("SELECT 1 FROM ledger WHERE job=?", job).length
     )
       return null;
+    // Queue delivery can lag behind new arrivals or a listener reaching
+    // their prefetch. Recheck the still-unpaid seats in the same SQLite
+    // turn as the claim. Keep the displaced job's age, receipt and retries.
+    const seats =
+      slots - this.q("SELECT count(*) n FROM jobs WHERE state='running'")[0].n;
     if (
       !enabled ||
       row.chars > remaining ||
-      this.q("SELECT count(*) n FROM jobs WHERE state='running'")[0].n >= slots
+      seats <= 0 ||
+      (row.priority > 0 && this.displaced(row, now, slots, remaining, seats))
     ) {
       this.q("UPDATE jobs SET state='waiting',token=NULL WHERE job=?", job);
       return null;
@@ -554,8 +577,11 @@ export class CapacityPool {
         : rejected
           ? "rejected"
           : "uncertain";
+    const canceledRetry =
+      rate && row.reason === "admin_paused" && row.tries < 3;
     const state =
       rate &&
+      !canceledRetry &&
       !job.startsWith(trialRoot) &&
       !hold &&
       row.tries < 3 &&
@@ -584,7 +610,7 @@ export class CapacityPool {
       now + delay,
       state === "waiting"
         ? row.expires
-        : hold
+        : hold || canceledRetry
           ? this.config.resume
           : now + (state === "failed" ? 300000 : 30000),
       job,
@@ -617,7 +643,12 @@ export class CapacityPool {
       Number(enabled),
     );
     this.forecast = null;
-    if (!enabled) this.clearUnclaimed(now, false);
+    if (!enabled) {
+      this.clearUnclaimed(now, false);
+      // A submitted call may still succeed and publish, but a delayed 429
+      // must not restore pre-pause work when the switch is turned back on.
+      this.q("UPDATE jobs SET reason='admin_paused' WHERE state='running'");
+    }
     return this.config;
   }
   reconcile({ token, decision }) {

@@ -191,8 +191,30 @@ test(
     assert.equal(new Set(receipts.values()).size, 10);
     await until(() => tickets.length === 5);
     const first = tickets.splice(0);
-    const wave = Promise.all([...first, ...first].map(dispatch));
+    // The next passage becomes urgent after five tickets have left the
+    // scheduler but before delivery. Promote a real waiting receipt.
+    let urgent;
+    for (const [i, receipt] of receipts) {
+      const r = await post("v2/wait", i, receipt);
+      if ((await r.json()).state === "waiting") {
+        urgent = i;
+        const promotion = await post("v2/wait?intent=stall", i, receipt);
+        assert.equal((await promotion.json()).receipt, receipt);
+        break;
+      }
+    }
+    assert.notEqual(urgent, undefined);
+    const original = Promise.all([...first, ...first].map(dispatch));
+    await until(() => active === 4 && tickets.length === 1);
+    const replacement = tickets.shift();
+    assert(!first.some((t) => t.job === replacement.job));
+    const wave = Promise.all([
+      original,
+      dispatch(replacement),
+      dispatch(replacement),
+    ]);
     await until(() => active === 5);
+    assert.ok(calls.includes("Evaṃ " + urgent + "\n\nThus " + urgent));
     // Remaining listeners join the ten existing jobs during saturation.
     const joined = [];
     for (let batch = 0; batch < 19; batch++) {
@@ -259,7 +281,11 @@ test(
     assert.equal(status.releases.pending, 0);
     assert.equal(
       status.admissions.find((row) => row.intent === "start").admitted,
-      10,
+      9,
+    );
+    assert.equal(
+      status.admissions.find((row) => row.intent === "stall").admitted,
+      1,
     );
     assert.equal(
       status.admissions.reduce(
