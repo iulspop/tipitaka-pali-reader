@@ -832,3 +832,54 @@ Use `node tools/audio/check-wait.mjs --overlap` with the local migration snapsho
 For rollback, restore reader `69527f63-8ca1-40d9-8102-e21b252c1e69` and, after draining jobs, audio `faca83ad-a28c-49d0-a869-968b8cf38565`. The additive stream_parts table and cleanup trigger can remain.
 
 Reader commit `eba4308` reached 100% on version `d60b975c-32c7-427e-8588-951d2aaae6ac`. Dart analysis and 214 reader tests passed with FFmpeg enabled. Test cleanup now awaits asynchronous cache writes. Local WebKit checks covered a lost poll and an extended wait. The deployed reader matched SHA-256 `b45bb514778c57c3b5abf974ed1f749fc93ca68ff550e621591809e2fdf7756d`. With intercepted audio the first four scheduled lines crossed the shared passage boundary within 1 ms of continuous playback. In a separate GET-only run against live cached SN 22.59, WebKit first scheduled Pāḷi at 349 ms, English at 314 ms and bilingual at 336 ms. The sampled transitions had no scheduled gaps. No paid submissions occurred. These measurements cover emulation and scheduling. Real listeners sharing a newly generated batch and physical iPhone playback remain unverified.
+
+### Continuous listening under limited capacity
+
+**Rollout decision.** Track completed listening sessions alongside cache reuse when evaluating expansion. In the 10,000-listener replay with a single slot and 20% scattered coverage, 74% of played minutes came from cache but only 69 listeners finished. A high ratio can reflect people leaving at the first gap. Complete titles make a substantial difference. With five slots and 20% initial coverage, 3,340 finished when whole titles were available and 1,428 finished when coverage was scattered. The favorable ten-title case depends on extreme repetition. Keep live capacity unchanged.
+
+Reproduce with `node tools/audio/simulate-demand.mjs --sessions` at `c6623da`. Each scenario runs the production CapacityPool against local SQLite and has an empty queue at the start. Arrivals span one day. Sessions drain past midnight. Each listener attempts four sequential synthetic chapters. A chapter cycles through the three measured DHP workloads, including billed credits, duration, cold startup, first complete group and warm startup. A listener waits 15–105 seconds per interruption, with a fixed individual tolerance. The model assumes successful synthesis, 250 ms dispatch, immediate publication, continuous playback inside each chapter and no seeks or provider errors. It measures between-chapter interruptions. The timing model approximates polling using observed arrival times of playable audio. It cannot predict network tails, perceived quality or exact production traffic.
+
+- **Cold** assigns a distinct uncached title to every listener. **Popular** starts cold with ten shared titles and 10% of daily listeners arriving simultaneously.
+- **Whole** starts with one in five distinct titles fully cached. **Scattered** rotates the same 20% coverage by one title per chapter. **Late** uses Whole coverage and raises priority only at the boundary.
+- Bilingual sessions request the next chapter with 25 seconds left and raise priority with 4.8 seconds left unless marked Late. **Mono** halves playback length and lead time, keeps the same synthesis work and waits for a complete group. **Early** models a favorable single-language case where each first group can supply an audible sentence at the measured Pāḷi start time once promoted. Neither timing is guaranteed for a specific text or language.
+
+Peak counts overlapping sessions from first playback through completion or exit, including mid-session waits. Stalled counts unique starters with a gap or mid-session exit. Start p95 covers successful starts only. Gap p95 covers recovered gaps only. Both are in seconds. Reuse is the percentage of played time already cached at request, excluding in-flight sharing. Calls and credits are modeled totals. No real provider requests are made.
+
+| Daily | Slots | Case | Peak | Started | Finished | Stalled | Start p95 | Gap p95 | Reuse % | Calls | Credits |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | 1 | Cold | 6 | 361 | 178 | 358 | 81.27 | 78.57 | 0.0 | 1193 | 1898985 |
+| 1000 | 1 | Whole | 13 | 542 | 370 | 335 | 74.25 | 74.16 | 45.0 | 1132 | 1797064 |
+| 1000 | 1 | Late | 13 | 532 | 378 | 320 | 68.15 | 72.7 | 44.8 | 1126 | 1788395 |
+| 1000 | 1 | Popular | 22 | 909 | 906 | 16 | 0.46 | 54.12 | 97.3 | 40 | 63469 |
+| 1000 | 1 | Mono | 8 | 522 | 398 | 322 | 75.42 | 76.37 | 44.7 | 1109 | 1759620 |
+| 1000 | 1 | Scattered | 10 | 502 | 211 | 489 | 68.95 | 80.92 | 27.9 | 1161 | 1841472 |
+| 1000 | 1 | Early | 8 | 523 | 399 | 312 | 71.47 | 77.49 | 44.2 | 1121 | 1777784 |
+| 1000 | 5 | Cold | 22 | 970 | 955 | 302 | 23.46 | 35.53 | 0.0 | 3882 | 6182520 |
+| 1000 | 5 | Whole | 23 | 994 | 991 | 129 | 9.52 | 28.91 | 20.2 | 3175 | 5057869 |
+| 1000 | 5 | Late | 23 | 994 | 991 | 129 | 9.52 | 28.91 | 20.2 | 3175 | 5057869 |
+| 1000 | 5 | Popular | 76 | 967 | 967 | 0 | 8.82 | — | 93.0 | 40 | 63469 |
+| 1000 | 5 | Mono | 15 | 993 | 982 | 793 | 10.14 | 10.53 | 20.3 | 3163 | 5039234 |
+| 1000 | 5 | Scattered | 24 | 990 | 984 | 172 | 9.94 | 28.39 | 20.1 | 3167 | 5045763 |
+| 1000 | 5 | Early | 15 | 993 | 985 | 317 | 10.14 | 25.95 | 20.2 | 3166 | 5044149 |
+| 10000 | 1 | Cold | 6 | 380 | 126 | 380 | 97.68 | 94.47 | 0.0 | 1333 | 2124369 |
+| 10000 | 1 | Whole | 47 | 2383 | 2131 | 383 | 80.55 | 94.47 | 89.3 | 1331 | 2120607 |
+| 10000 | 1 | Late | 47 | 2394 | 2119 | 394 | 81.9 | 94.47 | 89.6 | 1325 | 2116141 |
+| 10000 | 1 | Popular | 163 | 9104 | 8892 | 227 | 0.46 | 96.7 | 99.3 | 40 | 63469 |
+| 10000 | 1 | Mono | 29 | 2398 | 2115 | 398 | 84.16 | 96.65 | 89.5 | 1334 | 2116622 |
+| 10000 | 1 | Scattered | 24 | 2125 | 69 | 2125 | 38.15 | 92.34 | 74.2 | 1330 | 2114664 |
+| 10000 | 1 | Early | 30 | 2384 | 2130 | 384 | 82.54 | 92.15 | 89.4 | 1329 | 2109013 |
+| 10000 | 5 | Cold | 28 | 1516 | 1341 | 1516 | 97.31 | 72.33 | 0.0 | 6658 | 10598529 |
+| 10000 | 5 | Whole | 64 | 3536 | 3340 | 1536 | 89.23 | 70.85 | 58.3 | 6638 | 10574502 |
+| 10000 | 5 | Late | 66 | 3564 | 3344 | 1560 | 90.47 | 71.36 | 58.2 | 6648 | 10582840 |
+| 10000 | 5 | Popular | 780 | 9662 | 9662 | 0 | 8.82 | — | 93.0 | 40 | 63469 |
+| 10000 | 5 | Mono | 41 | 3537 | 3332 | 1537 | 89.7 | 76.32 | 58.6 | 6644 | 10566721 |
+| 10000 | 5 | Scattered | 42 | 2842 | 1428 | 2842 | 91.2 | 79.51 | 33.0 | 6652 | 10594514 |
+| 10000 | 5 | Early | 41 | 3528 | 3359 | 1528 | 90.56 | 73.63 | 58.2 | 6651 | 10569245 |
+
+### Starting the next passage with a partial recording
+
+When the preceding line is playing, the reader can request timed prefixes of the upcoming batch's first group on the existing receipt. The reader checks for at least 2.5 seconds of audible speech at normal speed before scheduling a partial opening. Muted lines do not count. Ordinary prefetch still waits for the full group. A prefix never transfers between performances.
+
+In the five-slot, 1,000-listener single-language replay, the favorable Early assumption reduced the number of sessions encountering a stall from 793 to 317. At 10,000 listeners the corresponding change was only 1,537 to 1,528. Early delivery cannot solve long queue waits. In particular, the p95 for recovered gaps can rise when many short gaps disappear. Results depend on the sampled timing, arrival order and available complete sentences.
+
+All 216 reader tests including MP4 export and 101 Worker tests passed. Dart analysis passed for the changed files. Reader `dfca481` reached 100% on Cloudflare version `1ccfdf25-0d37-473a-9479-bb937886d0f0`. The first WebKit run returned the previous build. Two fresh runs confirmed SHA-256 `f876cf7ebfbfb7750b850c50611daef9ae420216aefa15845f1967685c2d2938` with `EXPECT_READER_SHA256`. Run `node tools/audio/check-wait.mjs --imminent` and repeat with `--overlap`. Both intercepted audio scenarios scheduled the first four lines continuously. The imminent case withheld the complete second group until its first line was scheduled. A separate live GET-only check of SN 22.59 scheduled Pāḷi at 343 ms, English at 325 ms and interleaved at 421 ms without measured gaps in the sample. Usage stayed at 23 attempts and 22,420 credits. These are muted mobile WebKit checks, with physical iPhone verification still pending. Roll back the reader to `d60b975c-32c7-427e-8588-951d2aaae6ac` if needed. No server change or migration is required.
