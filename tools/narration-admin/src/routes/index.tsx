@@ -93,6 +93,7 @@ type Status = {
   config: Config;
   counts: { state: string; n: number; oldest: number }[];
   attempts: Attempt[];
+  billing?: { open: number; oldest: Attempt[] };
   plans: number;
   documents: Record<string, string>;
   legacy: { failure: string | null; n: number; chars: number }[];
@@ -390,6 +391,11 @@ function Studio() {
   });
   const jobs = (state: string) =>
     status()?.counts.find((x) => x.state === state)?.n ?? 0;
+  const reviews = () =>
+    status()?.billing?.oldest ??
+    status()?.attempts.filter((a) => a.state === "uncertain") ??
+    [];
+  const openReviews = () => status()?.billing?.open ?? reviews().length;
   async function change(path: string, body: unknown) {
     setBusy(true);
     setNote("");
@@ -460,8 +466,12 @@ function Studio() {
                 {s().config.enabled ? "Pause paid work" : "Resume paid work"}
               </button>
             </div>
-            <Show when={jobs("uncertain")}>
-              <p role="alert">{jobs("uncertain")} unresolved charges.</p>
+            <Show when={openReviews() > 0}>
+              <p role="alert">
+                <a href="#billing-review">
+                  Review provider charges ({openReviews()})
+                </a>
+              </p>
             </Show>
             <Show when={s().config.resume > Date.now() || s().config.hold}>
               <p role="alert">
@@ -596,6 +606,86 @@ function Studio() {
             </section>
             <section>
               <ReviewPanel documents={s().documents} refresh={refresh} />
+              <Show when={reviews().length > 0}>
+                <h2 id="billing-review">Billing review</h2>
+                <p>
+                  Verify each request with ElevenLabs. A billed recording stays
+                  on hold. Marking it unbilled allows a new paid request.
+                </p>
+                <Show when={openReviews() > reviews().length}>
+                  <p>
+                    Showing the oldest {reviews().length} of {openReviews()}.
+                    The next case appears after a decision.
+                  </p>
+                </Show>
+                <div class="scroll">
+                  <table aria-label="Open billing reviews">
+                    <thead>
+                      <tr>
+                        <th>Started</th>
+                        <th>Provider request</th>
+                        <th>Characters</th>
+                        <th>Reported credits</th>
+                        <th>Failure</th>
+                        <th>Verified outcome</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={reviews()}>
+                        {(a) => (
+                          <tr>
+                            <td>{new Date(a.started).toLocaleString()}</td>
+                            <td>
+                              {a.request_id ?? "No request ID"}
+                              <br />
+                              <small>{a.job.slice(6, 16)}</small>
+                            </td>
+                            <td>{fmt(a.chars)}</td>
+                            <td>{a.actual ?? "Unknown"}</td>
+                            <td>{a.failure ?? "Unknown"}</td>
+                            <td>
+                              <For
+                                each={[
+                                  "confirmed_billed",
+                                  "confirmed_unbilled",
+                                ]}
+                              >
+                                {(decision) => (
+                                  <button
+                                    disabled={busy()}
+                                    onClick={() => {
+                                      const billed =
+                                        decision === "confirmed_billed";
+                                      if (
+                                        confirm(
+                                          "Did ElevenLabs confirm that request " +
+                                            (a.request_id ?? a.job) +
+                                            " was " +
+                                            (billed
+                                              ? "billed? This recording will stay on hold."
+                                              : "unbilled? This allows another paid request."),
+                                        )
+                                      )
+                                        void change("reconcile", {
+                                          token: a.token,
+                                          decision,
+                                        });
+                                    }}
+                                  >
+                                    {decision === "confirmed_billed"
+                                      ? "Confirm billed"
+                                      : "Confirm unbilled"}
+                                  </button>
+                                )}
+                              </For>
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </div>
+              </Show>
               <h2>Recent attempts</h2>
               <Show
                 when={s().attempts.length}
@@ -643,35 +733,6 @@ function Studio() {
                                   ? "Available from cache"
                                   : a.state}{" "}
                               {a.failure}
-                              <Show when={a.state === "uncertain"}>
-                                <For
-                                  each={[
-                                    "confirmed_billed",
-                                    "confirmed_unbilled",
-                                  ]}
-                                >
-                                  {(decision) => (
-                                    <button
-                                      disabled={busy()}
-                                      onClick={() => {
-                                        if (
-                                          confirm(
-                                            "Have you verified " +
-                                              decision.replace("_", " ") +
-                                              " with the provider? An unbilled job can be requested again.",
-                                          )
-                                        )
-                                          void change("reconcile", {
-                                            token: a.token,
-                                            decision,
-                                          });
-                                      }}
-                                    >
-                                      {decision.replace("_", " ")}
-                                    </button>
-                                  )}
-                                </For>
-                              </Show>
                             </td>
                           </tr>
                         )}
