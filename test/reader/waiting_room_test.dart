@@ -57,6 +57,28 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     expect(requests, 2);
   });
+  testWidgets(
+      'a paused receipt exits to device fallback without another admission',
+      (tester) async {
+    final paths = <String>[];
+    final audio = CloudAudio('https://test', MockClient((r) async {
+      paths.add(r.url.path);
+      if (r.url.query == 'check=1') return Response('', 204);
+      if (r.url.path == '/v2/wait') return Response('{"state":"paused"}', 503);
+      return Response(
+          '{"state":"waiting","receipt":"shared","seconds":1}', 202);
+    }));
+    final playback = audio.playFrom(plan, 0, () => true);
+    final fallback = expectLater(playback, throwsA(isA<ElevenError>()));
+    await tester.pump();
+    expect(audio.waiting.value, isNotNull);
+    await tester.pump(const Duration(seconds: 1));
+    await fallback;
+    expect(audio.waiting.value, isNull);
+    expect(audio.generating.value, isFalse);
+    await tester.pump(const Duration(minutes: 6));
+    expect(paths, ['/v1/${plan.id}/0', '/v1/${plan.id}/0', '/v2/wait']);
+  });
   for (final complete in [204, 404]) {
     testWidgets(
         'wait receipt stays separate from catalog and resumes on $complete',

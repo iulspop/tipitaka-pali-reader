@@ -345,3 +345,64 @@ test("overdue repair replays only the saved release while paid work is paused", 
   assert.equal(next.status(1000000).usage.attempts, 1);
   assert.equal(next.config.enabled, 0);
 });
+
+test("exhaustion frees waiters, preserves live work and requires fresh demand to recover", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 3, budget: null, enabled: true });
+  for (const job of ["empty", "live", "offered", "waiting"])
+    p.enter(demand(job), 1);
+  const [empty, live, offered] = p.offer(2);
+  const receipt = (job) => p.progress(job, 2).receipt;
+  const receipts = ["empty", "live", "offered", "waiting"].map(receipt);
+  assert(p.claim(empty, 3));
+  assert(p.claim(live, 3));
+  p.finish({ ...empty, failure: "provider_401_quota_exceeded" }, 4);
+  const q = restart();
+  assert.equal(q.config.hold, "credits");
+  assert.equal(q.config.resume, 300004);
+  assert.equal(q.claim(offered, 5), null);
+  assert.deepEqual(
+    receipts.map((receipt) => q.renew({ receipt, priority: 1 }, 6).state),
+    ["paused", "running", "paused", "paused"],
+  );
+  assert.equal(q.enter(demand("new"), 7).state, "paused");
+  q.finish(live, 8);
+  assert.equal(
+    q.renew({ receipt: receipts[1], priority: 1 }, 9).state,
+    "refresh",
+  );
+  assert.equal(q.config.hold, "credits");
+  q.expire(300004);
+  assert.deepEqual(q.offer(300004), []);
+  assert.equal(q.status(300004).usage.attempts, 2);
+  for (const job of ["a", "b", "c", "d"]) q.enter(demand(job), 300005);
+  const tickets = q.offer(300006);
+  assert.equal(tickets.length, 1);
+  assert(q.claim(tickets[0], 300007));
+  q.finish({ ...tickets[0], cached: true }, 300008);
+  assert.equal(q.limits(300009).slots, 1);
+  const [trial] = q.offer(300010);
+  assert(q.claim(trial, 300011));
+  q.finish(trial, 300012);
+  assert.equal(q.config.hold, null);
+  assert.equal(q.limits(300013).slots, 3);
+  assert.equal(q.offer(300014).length, 2);
+});
+
+test("a long Retry-After survives restart and a second rejection", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 2, budget: null, enabled: true });
+  p.enter(demand("first"), 1);
+  p.enter(demand("second"), 1);
+  const [first, second] = p.offer(2);
+  p.claim(first, 3);
+  p.claim(second, 3);
+  p.finish({ ...first, failure: "provider_429_unknown", retryAfter: 600 }, 4);
+  p.finish({ ...second, failure: "provider_403_missing_permissions" }, 5);
+  const q = restart();
+  assert.equal(q.config.hold, "rate");
+  assert.equal(q.config.resume, 600004);
+  assert.equal(q.enter(demand("other"), 600003).state, "paused");
+  q.expire(600004);
+  assert.deepEqual(q.offer(600004), []);
+});

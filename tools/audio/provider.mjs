@@ -42,7 +42,13 @@ export async function generate(env, key, text, report = {}, alternateSeed) {
   report.maximum = integer("maximum-concurrent-requests");
   report.actual = integer("character-cost");
   report.requestId = result.headers.get("request-id")?.slice(0, 128) ?? null;
-  report.retryAfter = integer("retry-after") ?? 0;
+  const retry = result.headers.get("retry-after");
+  const until = retry?.endsWith(" GMT") ? Date.parse(retry) : NaN;
+  report.retryAfter =
+    integer("retry-after") ??
+    (Number.isFinite(until)
+      ? Math.max(0, Math.ceil((until - Date.now()) / 1000))
+      : 0);
   if (!result.ok) {
     const details = (await result.json().catch(() => null))?.detail;
     // Never persist provider messages, which may include account data.

@@ -48,6 +48,10 @@ export class CapacityPool {
     this.q(
       "CREATE TRIGGER IF NOT EXISTS clear_poll AFTER DELETE ON jobs BEGIN DELETE FROM polls WHERE job=old.job; END",
     );
+    // Keep settings compatible with earlier Workers during a rollback.
+    this.q(
+      "CREATE TABLE IF NOT EXISTS provider_hold(id INTEGER PRIMARY KEY, cause TEXT, until_ms INTEGER)",
+    );
     this.networks = new Map();
     this.q("INSERT OR IGNORE INTO settings VALUES(1,1,NULL,NULL,1,0)");
   }
@@ -116,12 +120,16 @@ export class CapacityPool {
     return { stressed, speed, ms: rate.ms, demand };
   }
   get config() {
-    return this.q("SELECT * FROM settings")[0];
+    return this.q(
+      "SELECT settings.*, cause AS hold, until_ms AS retryAt FROM settings LEFT JOIN provider_hold USING(id)",
+    )[0];
   }
   limits(now) {
     const c = this.config;
     const slots = Math.min(
-      accountCeiling,
+      // After a long provider outage, one fresh request tests recovery.
+      // A timer never initiates a paid probe.
+      c.hold ? 1 : accountCeiling,
       c.observed ?? c.capacity,
       c.capacity,
     );
@@ -274,6 +282,10 @@ export class CapacityPool {
       "SELECT jobs.job,state,chars,expires,priority,deadline FROM polls JOIN jobs USING(job) WHERE receipt=?",
       receipt,
     )[0];
+    if (!row || row.state === "failed") {
+      const c = this.config;
+      if (c.hold && now < c.retryAt) return { state: "paused" };
+    }
     if (!row || !["running", "offered", "waiting"].includes(row.state))
       return { state: "refresh" };
     // Polls do one indexed lookup for active synthesis. The alarm handles
@@ -376,11 +388,39 @@ export class CapacityPool {
     const rate = failure?.startsWith("provider_429_");
     const exhausted = failure?.includes("quota_exceeded");
     const delay = Math.max(2000 * 2 ** (row.tries - 1), retryAfter * 1000);
-    if (rate || exhausted || failure?.startsWith("provider_401_"))
+    const credentials =
+      failure?.startsWith("provider_401_") ||
+      failure?.startsWith("provider_403_");
+    const hold = exhausted
+      ? "credits"
+      : credentials
+        ? "access"
+        : rate && delay >= heartbeat
+          ? "rate"
+          : null;
+    if (hold || rate) {
+      const until =
+        now + Math.max(exhausted ? 300000 : credentials ? 60000 : 0, delay);
+      this.q("UPDATE settings SET resume=max(resume,?)", until);
+      if (hold) {
+        this.q(
+          `INSERT INTO provider_hold VALUES(1,?,?) ON CONFLICT(id) DO UPDATE
+          SET cause=excluded.cause,until_ms=excluded.until_ms WHERE excluded.until_ms>=provider_hold.until_ms`,
+          hold,
+          until,
+        );
+        // Waiters switch to device speech. Neither queued tickets nor old
+        // heartbeats may spend credits when the account becomes usable again.
+        this.q("DELETE FROM jobs WHERE state IN ('waiting','offered')");
+      }
+    }
+    if (!failure && !cached) {
+      // A successful response from before the outage cannot clear a newer hold.
       this.q(
-        "UPDATE settings SET resume=max(resume,?)",
-        now + (exhausted ? 300000 : rate ? delay : 60000),
+        "DELETE FROM provider_hold WHERE until_ms<=(SELECT started FROM ledger WHERE token=?)",
+        token,
       );
+    }
     const outcome = cached
       ? "cached"
       : !failure
@@ -389,7 +429,7 @@ export class CapacityPool {
           ? "rejected"
           : "uncertain";
     const state =
-      rate && !exhausted && row.tries < 3
+      rate && !hold && row.tries < 3 && !(this.config.retryAt > now)
         ? "waiting"
         : rejected
           ? "failed"
@@ -414,7 +454,9 @@ export class CapacityPool {
       now + delay,
       state === "waiting"
         ? row.expires
-        : now + (state === "failed" ? 300000 : 30000),
+        : hold
+          ? this.config.resume
+          : now + (state === "failed" ? 300000 : 30000),
       job,
     );
     // Same synchronous SQLite transaction as the successful completion.
