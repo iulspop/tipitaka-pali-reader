@@ -15,6 +15,7 @@ it("counts preferred minutes with repeats, skips alternatives and identifies the
   const raw = manifest(edition);
   expect(summarize(raw, edition, sha(raw), { "SN:1": "Test" })).toMatchObject({
     seconds: 12,
+    prefixSeconds: 6,
     available: 2,
     total: 3,
     firstGap: 2,
@@ -51,4 +52,18 @@ it("pages only public manifests without reading any audio", async () => {
   expect([...page.rows, ...rest.rows].map((r) => r.edition)).toEqual(
     Object.keys(documents).sort(),
   );
+});
+
+it("measures playback from the opening through the first unpublished group", () => {
+  for (const [entries, prefixSeconds, firstGap] of [
+    [[[], [take]], 0, 1],
+    [[[take], [take]], 12, null],
+    [[[take], [{ ...take, seconds: 1.25 }], [], [take]], 7.25, 3],
+  ] as const) {
+    const raw = JSON.stringify({ ...JSON.parse(manifest(edition)), entries });
+    expect(summarize(raw, edition, sha(raw), {})).toMatchObject({
+      prefixSeconds,
+      firstGap,
+    });
+  }
 });

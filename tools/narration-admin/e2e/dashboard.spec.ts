@@ -30,7 +30,7 @@ test("checks coverage on demand and retries only an expired publication",async (
  await page.route("**/api/status",route=>route.fulfill({json:{config:{capacity:1,enabled:0},plans:1,documents:{[edition]:revision},counts:[],attempts:[],legacy:[],overduePublications:requests.length?[]:[overdue]}}))
  await page.route("**/api/coverage",route=>{
  checks++
- return route.fulfill({json:{rows:[{edition,revision,label:"Daily Chanting",document:"daily",total:3,available:1,firstGap:2,seconds:120}],next:null}})
+ return route.fulfill({json:{rows:[{edition,revision,label:"Daily Chanting",document:"daily",total:3,available:2,firstGap:2,prefixSeconds:59.8,seconds:120}],next:null}})
  })
  await page.route("**/api/review",route=>route.fulfill({json:{document:"daily",entries:[[{asset:"a",seconds:120}],[],[]]}}))
  await page.route("**/api/republish",route=>{
@@ -49,6 +49,10 @@ test("checks coverage on demand and retries only an expired publication",async (
  expect(requests).toEqual([{token:"saved",due:123}])
  await page.getByText("Check coverage").click()
  await expect(page.getByText(/2.0 bilingual minutes/)).toBeVisible()
+ const cells = page.getByRole("row").filter({hasText:"Daily Chanting"}).getByRole("cell")
+ await expect(cells.nth(2)).toHaveText("1:00")
+ await expect(cells.nth(3)).toHaveText("2:00")
+ await expect(cells.nth(4)).toHaveText("2")
  await page.getByRole("button",{name:"Daily Chanting"}).click()
  await expect(page.getByText("daily · 1 of 3 groups available")).toBeVisible()
  await expect(page.getByLabel("Edition",{exact:false}).first()).toHaveValue(edition)

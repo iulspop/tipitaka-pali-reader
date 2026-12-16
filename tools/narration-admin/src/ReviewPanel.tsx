@@ -3,6 +3,11 @@ import { createSignal, For, Show, onCleanup } from "solid-js";
 type Take = { asset: string; seconds: number };
 type Entry = { document: string; entries: Take[][] };
 type Report = { asset: string; seconds: number; note: string; at: number };
+function clock(seconds: number) {
+  if (!Number.isFinite(seconds)) return "—";
+  const rounded = Math.round(seconds);
+  return Math.floor(rounded / 60) + ":" + String(rounded % 60).padStart(2, "0");
+}
 function wav(data: ArrayBuffer) {
   const header = new DataView(data).getUint32(0) + 4;
   const pcm = new Uint8Array(data, header);
@@ -202,8 +207,10 @@ export function ReviewPanel(props: {
           {(total("seconds") / 60).toFixed(1)} bilingual minutes
         </p>
         <p>
-          Includes repeated passages in reading order. Only preferred takes
-          count. Select a title to review its recordings.
+          From start shows bilingual playback until the first unpublished group.
+          Total includes later passages and repeats. Both use preferred takes at
+          normal speed (minutes and seconds). Select a title to review
+          recordings.
         </p>
         <div class="scroll coverage">
           <table>
@@ -211,8 +218,9 @@ export function ReviewPanel(props: {
               <tr>
                 <th>Edition</th>
                 <th>Published groups</th>
+                <th>From start</th>
+                <th>Total</th>
                 <th>First gap</th>
-                <th>Minutes</th>
               </tr>
             </thead>
             <tbody>
@@ -251,8 +259,9 @@ export function ReviewPanel(props: {
                       />{" "}
                       {row.available} / {row.total}
                     </td>
+                    <td>{clock(row.prefixSeconds)}</td>
+                    <td>{clock(row.seconds)}</td>
                     <td>{row.firstGap ?? "Complete"}</td>
-                    <td>{(row.seconds / 60).toFixed(1)}</td>
                   </tr>
                 )}
               </For>

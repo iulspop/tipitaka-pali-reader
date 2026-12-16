@@ -26,6 +26,7 @@ export function summarize(
     throw Error("Invalid manifest");
   let available = 0,
     seconds = 0,
+    prefixSeconds = 0,
     firstGap: number | null = null;
   for (const [i, row] of m.entries.entries()) {
     if (!Array.isArray(row)) throw Error("Invalid group");
@@ -43,6 +44,7 @@ export function summarize(
       throw Error("Invalid take");
     available++;
     seconds += take.seconds;
+    if (firstGap === null) prefixSeconds = seconds;
   }
   return {
     edition,
@@ -52,6 +54,7 @@ export function summarize(
     available,
     total: m.entries.length,
     firstGap,
+    prefixSeconds,
     seconds,
   };
 }
