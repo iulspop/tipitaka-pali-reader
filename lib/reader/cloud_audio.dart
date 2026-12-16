@@ -304,7 +304,11 @@ class CloudAudio {
           final poll = Uri.parse('$endpoint/v2/wait').replace(queryParameters: {
             'intent': intent,
             if (part != null) 'part': part,
-            if (part != null && part.startsWith('0-') && !clip.prefetched)
+            // Only request partial audio on a live, imminent first group.
+            // A speculative prefetch waits for a complete group.
+            if (part != null &&
+                part.startsWith('0-') &&
+                (!clip.prefetched || clip.promoted))
               'after': received.toString(),
             if (previous != null && resume) 'pcm': previous.length.toString(),
           });
@@ -566,7 +570,7 @@ class CloudAudio {
   // Only use the current or already-prefetching group. Looking ahead must
   // never trigger another synthesis request or change the loading indicator.
   Future<SpeechPcm?> bufferedSentence(AudioPlan plan, int position,
-      {bool imminent = false}) async {
+      {bool imminent = false, bool Function(int)? audible}) async {
     final key = (plan, plan.index[position]);
     final clip = _clips[key];
     if (clip == null) return null;
@@ -574,7 +578,7 @@ class CloudAudio {
       // Web Audio asks once, at the start of the preceding sentence.
       // Let an in-flight prefetch join the schedule while it still can.
       if (imminent && clip.current()) clip.promote();
-      final recording = await clip.at(position);
+      final recording = await clip.at(position, audible: audible);
       if (!identical(_clips[key], clip) ||
           clip.fallback.isCompleted ||
           !clip.current()) {

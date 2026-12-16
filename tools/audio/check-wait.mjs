@@ -20,6 +20,7 @@ const lostPoll = process.argv.includes("--lost-poll");
 const adjacent = lostPoll || process.argv.includes("--adjacent");
 const delta = adjacent || process.argv.includes("--delta");
 const prefix = delta || process.argv.includes("--prefix");
+const imminent = process.argv.includes("--imminent");
 const overlap = process.argv.includes("--overlap");
 assert(!(overlap && prefix));
 const early = prefix || overlap || process.argv.includes("--early");
@@ -108,11 +109,17 @@ try {
   let scheduledBeforeNext;
   let lastWait = 0;
   let promotionDelay;
+  let nextPrefix;
   function backgroundWait(answer) {
     lastWait = performance.now();
     return answer(
       202,
-      JSON.stringify({ state: "waiting", seconds: 40, receipt: nextReceipt }),
+      JSON.stringify({
+        state: "waiting",
+        seconds: 40,
+        receipt: nextReceipt,
+        part: imminent ? "0-242" : undefined,
+      }),
     );
   }
   await page.route("**/*", async (route) => {
@@ -261,10 +268,43 @@ try {
     if (url.pathname === "/v2/wait" && req.postData() === nextReceipt) {
       const intent = url.searchParams.get("intent");
       events.push(intent);
-      if (intent === "prefetch") return backgroundWait(answer);
+      if (intent === "prefetch") {
+        assert(!url.searchParams.has("after"));
+        return backgroundWait(answer);
+      }
+      if (imminent && nextPrefix) {
+        assert.equal(url.searchParams.get("after"), String(nextPrefix.length));
+        await page.waitForFunction(() => window.started.length >= 4, null, {
+          timeout: 6000,
+        });
+        events.push("audio1");
+        return answer(200, read(entries[1][0].asset));
+      }
       if (intent !== "stall") return route.abort();
       promotionDelay = performance.now() - lastWait;
       promoted = true;
+      if (imminent) {
+        assert.equal(url.searchParams.get("after"), "0");
+        assert.equal(url.searchParams.get("part"), "0-242");
+        scheduledBeforeNext = await page.evaluate(() => window.started.length);
+        const full = read(entries[1][0].asset);
+        const start = 4 + full.readUInt32BE();
+        const times = JSON.parse(full.subarray(4, start)).filter((t) => t < 16);
+        const header = Buffer.from(JSON.stringify(times));
+        const count = Buffer.alloc(4);
+        count.writeUInt32BE(header.length);
+        nextPrefix = Buffer.concat([
+          count,
+          header,
+          full.subarray(start, start + 16 * 48000),
+        ]);
+        events.push("nextPrefix");
+        return route.fulfill({
+          status: 200,
+          headers: { ...headers, "Content-Type": "application/x-tpr-prefix" },
+          body: nextPrefix,
+        });
+      }
       return answer(204);
     }
     if (url.pathname.startsWith("/v1/" + plan + "/")) {
@@ -377,7 +417,10 @@ try {
     events.filter((e) => e === "enqueue-next").length,
     adjacent ? 0 : 1,
   );
-  assert.equal(events.filter((e) => e === "stall").length, adjacent ? 0 : 1);
+  assert.equal(
+    events.filter((e) => e === "stall").length,
+    adjacent ? 0 : imminent ? 2 : 1,
+  );
   assert.ok(events.includes("audio1"));
   if (overlap) {
     assert.equal(events.filter((e) => e === "enter").length, 1);
@@ -401,7 +444,7 @@ try {
     scheduledBeforeNext,
     { timeout: adjacent ? 10000 : 5000 },
   );
-  if (lostPoll || overlap) {
+  if (lostPoll || overlap || imminent) {
     const lines = await page.evaluate(() => window.schedule.slice(0, 4));
     assert.equal(lines.length, 4);
     for (let i = 1; i < lines.length; i++)

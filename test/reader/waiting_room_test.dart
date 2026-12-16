@@ -418,6 +418,65 @@ void main() {
       expect(requests, ['check=1', if (changeDuringProbe) 'check=1']);
     });
   }
+  for (final paliOnly in [true, false]) {
+    testWidgets(
+        'imminent preview counts only audible speech, paliOnly=$paliOnly',
+        (tester) async {
+      final plan = AudioPlan([
+        Passage(const Place('DN', 1), 'dhamma ' * 50),
+        Passage(const Place('DN', 2), 'sati ' * 4,
+            translation: 'mindfulness ' * 8),
+        Passage(const Place('DN', 3), 'sati ' * 8),
+      ]);
+      expect(plan.groups, hasLength(2));
+      final full = plan.groups.last.text;
+      final preview = recording(full.substring(0, full.length - 10), scale: 4);
+      final finish = Completer<Response>();
+      final requests = <String>[];
+      var polls = 0;
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        if (r.url.path.endsWith('/0')) return recording(plan.groups.first.text);
+        if (r.url.query == 'check=1') return Response('', 204);
+        if (r.url.path == '/v2/wait') {
+          polls++;
+          final params = r.url.queryParameters;
+          requests.add("${r.body} ${params['intent']} ${params['after']}");
+          if (polls == 1) {
+            return Response.bytes(preview.bodyBytes, 200,
+                headers: {'content-type': 'application/x-tpr-prefix'});
+          }
+          return finish.future;
+        }
+        requests.add(r.url.query);
+        return Response(
+            '{"state":"waiting","seconds":40,"receipt":"shared","part":"0-${full.length}"}',
+            202);
+      }));
+      final start = audio.playFrom(plan, 0, () => true);
+      await tester.pump();
+      await start;
+      var scheduled = false;
+      final next = audio
+          .bufferedSentence(plan, 2,
+              imminent: true, audible: (p) => !paliOnly || p.isEven)
+          .then((value) {
+        scheduled = value != null;
+        return value;
+      });
+      await tester.pump();
+      expect(polls, 2);
+      expect(scheduled, !paliOnly);
+      finish.complete(recording(full, scale: 4));
+      await tester.pump();
+      final ready = await audio.playFrom(plan, 2, () => true);
+      expect(await next, same(ready.sentence(2)));
+      expect(requests, [
+        'intent=prefetch',
+        'shared stall 0',
+        'shared stall ${preview.bodyBytes.length}'
+      ]);
+    });
+  }
   testWidgets('last playing line expedites only the existing next receipt',
       (tester) async {
     final plan = twoGroups();

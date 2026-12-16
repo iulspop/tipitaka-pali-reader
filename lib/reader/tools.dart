@@ -740,7 +740,9 @@ extension _ReaderTools on _WorkspaceState {
                         }
                         return cloudAudio.bufferedSentence(
                             current.audioPlan, next,
-                            imminent: true);
+                            imminent: true,
+                            audible: (pos) => languages
+                                .contains(pos.isEven ? TtsPlan.pali : 'en'));
                       }
                     : null);
             if (mounted && id == speechId) totals?.completed(playedMs);
