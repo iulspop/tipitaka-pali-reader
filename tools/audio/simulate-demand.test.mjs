@@ -65,3 +65,67 @@ test("a burst of persistent listeners drains despite long polling intervals", as
   assert.equal(result.late, 0);
   assert.equal(result.fast, 5);
 });
+
+test("four warm chapters finish with no provider work or gaps", async () => {
+  const r = await replay({
+    listeners: 1000,
+    burst: 1000,
+    chapters: 4,
+    reuse: 1,
+  });
+  assert.equal(r.peakSessions, 1000);
+  assert.equal(r.finished, 1000);
+  assert.equal(r.listenMs, r.reusedMs);
+  assert.equal(r.hits, 4000);
+  assert.equal(r.transitions, 3000);
+  for (const key of ["stalled", "exits", "polls", "credits", "calls"])
+    assert.equal(r[key], 0, key);
+});
+test("synchronized listeners share every continuation and preserve their audio time", async () => {
+  const r = await replay({
+    listeners: 100,
+    burst: 100,
+    titles: 1,
+    chapters: 4,
+    slots: 5,
+  });
+  assert.equal(r.calls, 4);
+  assert.equal(r.joined, 396);
+  assert.equal(r.peak, 1);
+  assert.equal(r.credits, 1342 * 2 + 1478 + 1959);
+  assert.equal(r.listenMs, (236480 * 2 + 274080 + 354000) * 100);
+  assert.equal(r.interrupted, 0);
+  assert.equal(r.finished, 100);
+});
+test("cold transitions wait for complete groups and distinguish recovery from exit", async () => {
+  const o = { listeners: 1, slots: 5, chapters: 2, lead: 5000 };
+  const r = await replay(o);
+  assert.equal(r.finished, 1);
+  assert.equal(r.interrupted, 1);
+  assert.equal(r.gapP95, 12602 + 250 - 5000);
+  const exit = await replay({ ...o, lead: 0, promote: 0, patience: 10000 });
+  assert.equal(exit.abandoned, 0);
+  assert.equal(exit.exits, 1);
+  assert.equal(exit.stalled, 1);
+  assert.equal(exit.listenMs, 236480);
+  assert.equal(exit.finished, 0);
+});
+test("equal initial coverage supports complete titles and scattered chapters", async () => {
+  const o = { listeners: 10, chapters: 4, reuse: 0.2, slots: 5 };
+  const whole = await replay(o);
+  const partial = await replay({ ...o, scattered: true });
+  assert.equal(whole.hits, 8);
+  assert.equal(partial.hits, 8);
+  assert.notEqual(whole.reusedMs, partial.reusedMs);
+  assert.equal(partial.calls, 32);
+});
+
+test("an eligible sentence can bridge a short lead without another paid call", async () => {
+  const o = { listeners: 1, slots: 5, chapters: 2, lead: 12500, mono: true };
+  const before = await replay(o),
+    after = await replay({ ...o, early: true });
+  assert.equal(before.gapP95, 352);
+  assert.equal(after.stalled, 0);
+  assert.equal(after.credits, before.credits);
+  assert.equal(after.calls, 2);
+});

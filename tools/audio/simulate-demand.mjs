@@ -1,4 +1,4 @@
-// Replay one chapter start per listener through the production SQLite scheduler.
+// Replay starts or continuous listening through the production SQLite scheduler.
 // No credentials, network, synthesis or listener data. All times in ms.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -7,11 +7,11 @@ import { CapacityPool } from "./pool.mjs";
 import { accountCeiling } from "./account.mjs";
 
 // DHP pilots in docs/narration-v2.md. First schedule already includes polling.
-// [characters, credits, generation ms, first schedule ms, warm ms, audio s]
+// [characters, credits, generation ms, first schedule ms, warm ms, audio s, first complete group ms]
 const samples = [
-  [3049, 1342, 53814, 8601, 461, 236.48],
-  [3359, 1478, 60628, 9266, 378, 274.08],
-  [4453, 1959, 80916, 8571, 332, 354],
+  [3049, 1342, 53814, 8601, 461, 236.48, 12993],
+  [3359, 1478, 60628, 9266, 378, 274.08, 12602],
+  [4453, 1959, 80916, 8571, 332, 354, 13075],
 ];
 const day = 86400000;
 export async function replay({
@@ -23,8 +23,14 @@ export async function replay({
   patience = 60000,
   dispatch = 250,
   mixed = false,
+  chapters = 1,
+  lead = 25000,
+  promote = 4800,
+  mono = false,
+  scattered = false,
+  early = false,
 }) {
-  for (const x of [listeners, slots, titles, patience])
+  for (const x of [listeners, slots, titles, patience, chapters])
     assert(Number.isSafeInteger(x) && x > 0);
   assert(
     slots <= accountCeiling && reuse >= 0 && reuse <= 1 && titles <= listeners,
@@ -34,6 +40,12 @@ export async function replay({
       burst >= 0 &&
       burst <= listeners &&
       dispatch >= 0,
+  );
+  assert(
+    Number.isFinite(lead) &&
+      Number.isFinite(promote) &&
+      lead >= promote &&
+      promote >= 0,
   );
   const db = new DatabaseSync(":memory:");
   const statements = new Map();
@@ -75,7 +87,17 @@ export async function replay({
   })).sort((a, b) => b.at - a.at);
   const jobs = new Map(),
     starts = [],
-    waits = [];
+    waits = [],
+    gaps = [];
+  let finished = 0,
+    transitions = 0,
+    interrupted = 0,
+    exits = 0,
+    playing = 0,
+    peakSessions = 0,
+    listenMs = 0,
+    reusedMs = 0;
+  const stalled = new Set();
   let pending = 0,
     peakPending = 0,
     busy = 0,
@@ -125,9 +147,15 @@ export async function replay({
       assert(busy <= slots);
       schedule(now + first, () => {
         job.ready = true;
-        for (const client of job.live) start(client, job);
-        job.live.clear();
+        for (const client of job.live)
+          if (!client.chapter || (early && client.priority === 0))
+            start(client, job);
       });
+      if (chapters > 1)
+        schedule(now + job.sample[6], () => {
+          job.completeGroup = true;
+          for (const client of job.live) start(client, job);
+        });
       schedule(now + service, async () => {
         busy--;
         job.done = true;
@@ -138,11 +166,63 @@ export async function replay({
     }
     await pool.pump(now);
   }
-  function start(client, job) {
+  function start(client, job, cached = false) {
     client.closed = true;
-    pending--;
-    starts.push(Math.max(job.sample[4], now - client.at));
-    waits.push(Math.max(0, job.claim - client.at));
+    if (!cached) {
+      pending--;
+      job.live.delete(client);
+    }
+    const { chapter = 0, owner, key, at } = client;
+    const sample = job.sample;
+    const begins = Math.max(client.due ?? at, at + sample[4], now);
+    if (!chapter) {
+      starts.push(begins - at);
+      if (!cached) waits.push(Math.max(0, job.claim - at));
+    } else {
+      transitions++;
+      if (begins > client.due) {
+        interrupted++;
+        stalled.add(owner);
+        gaps.push(begins - client.due);
+      }
+    }
+    if (chapters === 1) return;
+    const duration = Math.round(sample[5] * (mono ? 500 : 1000));
+    listenMs += duration;
+    if (cached) reusedMs += duration;
+    if (!chapter)
+      schedule(begins, () => {
+        peakSessions = Math.max(peakSessions, ++playing);
+      });
+    const due = begins + duration;
+    if (chapter + 1 === chapters) {
+      schedule(due, () => {
+        finished++;
+        playing--;
+      });
+      return;
+    }
+    // Ask for one more chapter only once the last audible group starts.
+    const next = {
+      owner,
+      key: String(Number(key) + titles),
+      chapter: chapter + 1,
+      due,
+      at: Math.max(begins, due - lead),
+    };
+    schedule(next.at, () => arrive(next));
+  }
+  function poll(client) {
+    if (client.closed) return;
+    polls++;
+    // An already available first sentence can reach an imminent group
+    // on its next poll. Complete-group timing remains the fallback.
+    const job = jobs.get(client.key);
+    if (early && client.priority === 0 && job.ready) return start(client, job);
+    follow(
+      client,
+      pool.renew({ receipt: client.receipt, priority: client.priority }, now),
+    );
   }
   function follow(client, status) {
     const { state, receipt, seconds } = status;
@@ -166,22 +246,25 @@ export async function replay({
           ? random(delay === 1 ? 500 : 1000)
           : 0;
     client.receipt = receipt;
+    const sequence = ++client.sequence;
     schedule(now + delay * 1000 - spread, () => {
-      if (client.closed) return;
-      polls++;
-      follow(client, pool.renew({ receipt, priority: 1 }, now));
+      if (client.sequence === sequence) poll(client);
     });
   }
   async function arrive(client) {
     const { key, owner } = client;
     const sample = samples[Number(key) % samples.length];
+    // Rotate the warm subset per chapter to distinguish partially cached
+    // collections from complete titles at the same initial coverage.
+    const rank =
+      (Number(key) + (scattered ? (client.chapter ?? 0) : 0)) % titles;
     let job = jobs.get(key);
     if (
-      Math.floor((Number(key) + 1) * reuse) > Math.floor(Number(key) * reuse) ||
+      Math.floor((rank + 1) * reuse) > Math.floor(rank * reuse) ||
       job?.done
     ) {
       hits++;
-      starts.push(sample[4]);
+      start(client, { sample }, true);
       return;
     }
     if (!job) {
@@ -190,12 +273,21 @@ export async function replay({
     } else if (job.claim !== null || job.live.size) joined++;
     peakPending = Math.max(peakPending, ++pending);
     pool.expire(now);
+    client.sequence = 0;
+    client.priority = client.chapter ? 2 : 1;
     pool.enter(
-      { job: key, chars: sample[0], doc: key, idx: 0, priority: 1, owner },
+      {
+        job: key,
+        chars: sample[0],
+        doc: key,
+        idx: 0,
+        priority: client.priority,
+        owner,
+      },
       now,
     );
     await pool.pump(now);
-    if (job.ready) {
+    if (client.chapter ? job.completeGroup : job.ready) {
       start(client, job);
       return;
     }
@@ -208,11 +300,22 @@ export async function replay({
           patience * (0.25 + 1.5 * ((Number(owner) * 0.61803398875 + 0.5) % 1)),
         )
       : patience;
-    schedule(now + tolerance, () => {
+    if (client.chapter) {
+      schedule(Math.max(now, client.due - promote), () => {
+        if (client.closed) return;
+        client.priority = 0;
+        poll(client);
+      });
+    }
+    schedule((client.due ?? now) + tolerance, () => {
       if (client.closed) return;
       client.closed = true;
       job.live.delete(client);
-      abandoned++;
+      if (client.chapter) {
+        exits++;
+        playing--;
+        stalled.add(owner);
+      } else abandoned++;
       pending--;
     });
     follow(client, pool.progress(key, now));
@@ -230,6 +333,10 @@ export async function replay({
       else await arrive(arrivals.pop());
     }
     assert.equal(starts.length + abandoned, listeners);
+    if (chapters > 1) {
+      assert.equal(playing, 0);
+      assert.equal(finished + exits, starts.length);
+    }
     assert.equal(pending, 0);
     assert.equal(busy, 0);
     assert.equal(pool.q("SELECT count(*) n FROM ledger")[0].n, calls);
@@ -242,6 +349,25 @@ export async function replay({
     const p95 = (xs) =>
       xs.sort((a, b) => a - b)[Math.ceil(xs.length * 0.95) - 1] ?? null;
     return {
+      ...(chapters > 1
+        ? {
+            chapters,
+            lead,
+            promote,
+            mono,
+            scattered,
+            early,
+            peakSessions,
+            finished,
+            transitions,
+            interrupted,
+            exits,
+            stalled: stalled.size,
+            gapP95: p95(gaps),
+            listenMs,
+            reusedMs,
+          }
+        : {}),
       listeners,
       slots,
       reuse,
@@ -271,23 +397,47 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  for (const listeners of [1000, 10000])
-    for (const slots of [1, accountCeiling]) {
-      for (const params of process.argv.includes("--patience")
-        ? [
-            { mixed: true, patience: 30000 },
-            { mixed: true },
-            { mixed: true, patience: 120000 },
-          ]
-        : [
-            {},
-            { reuse: 0.2 },
-            { burst: listeners / 10, titles: 10 },
-            { burst: listeners / 10, reuse: 0.2 },
-          ]) {
-        console.log(
-          JSON.stringify(await replay({ listeners, slots, ...params })),
-        );
+  if (process.argv.includes("--sessions")) {
+    for (const listeners of [1000, 10000])
+      for (const slots of [1, accountCeiling])
+        for (const params of [
+          {},
+          { reuse: 0.2 },
+          { reuse: 0.2, promote: 0 },
+          { reuse: 0.2, mono: true, lead: 12500 },
+          { reuse: 0.2, mono: true, lead: 12500, early: true },
+          { reuse: 0.2, scattered: true },
+          { burst: listeners / 10, titles: 10 },
+        ])
+          console.log(
+            JSON.stringify(
+              await replay({
+                listeners,
+                slots,
+                chapters: 4,
+                mixed: true,
+                ...params,
+              }),
+            ),
+          );
+  } else
+    for (const listeners of [1000, 10000])
+      for (const slots of [1, accountCeiling]) {
+        for (const params of process.argv.includes("--patience")
+          ? [
+              { mixed: true, patience: 30000 },
+              { mixed: true },
+              { mixed: true, patience: 120000 },
+            ]
+          : [
+              {},
+              { reuse: 0.2 },
+              { burst: listeners / 10, titles: 10 },
+              { burst: listeners / 10, reuse: 0.2 },
+            ]) {
+          console.log(
+            JSON.stringify(await replay({ listeners, slots, ...params })),
+          );
+        }
       }
-    }
 }
