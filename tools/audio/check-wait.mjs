@@ -1,5 +1,6 @@
 // Mobile browser smoke test. Load the deployed UI, intercept every audio
 // request and reject all network writes. Playback uses the migration snapshot.
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -12,6 +13,15 @@ const { entries } = JSON.parse(
   read(JSON.parse(read("index.json")).documents[plan]),
 );
 const longWait = process.argv.includes("--long");
+const published = process.argv.includes("--published");
+const edition = Buffer.from(
+  JSON.stringify({
+    version: 2,
+    edition: plan,
+    entries: entries.map((row, i) => (i === 0 ? row : [])),
+  }),
+);
+const digest = createHash("sha256").update(edition).digest("hex");
 const receipt = crypto.randomUUID();
 const browser = await webkit.launch({
   executablePath: process.env.WEBKIT_PATH,
@@ -54,6 +64,15 @@ try {
       return req.method() === "GET" ? route.continue() : route.abort();
     const answer = (status, body = "") =>
       route.fulfill({ status, headers, body });
+    if (published && polls >= 2 && req.method() === "GET") {
+      if (url.pathname === "/v2/documents/" + plan)
+        return answer(200, JSON.stringify({ manifest: digest }));
+      if (url.pathname === "/v2/assets/" + digest) return answer(200, edition);
+      if (url.pathname === "/v2/assets/" + entries[0][0].asset) {
+        events.push("published0");
+        return answer(200, read(entries[0][0].asset));
+      }
+    }
     if (url.pathname === "/v2/documents/" + plan) return answer(404);
     if (url.pathname === "/v2/wait" && req.postData() === receipt) {
       events.push("poll");
@@ -144,7 +163,7 @@ try {
     "enter",
     "poll",
     "poll",
-    "audio0",
+    published ? "published0" : "audio0",
   ]);
   // Normal background polls are eight seconds apart.
   const until = performance.now() + 40000;

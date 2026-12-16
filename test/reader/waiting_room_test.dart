@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
@@ -51,6 +52,75 @@ void main() {
       ...Uint8List(text.length * 480)
     ], 200);
   }
+
+  testWidgets(
+      'shared completions refresh one edition and use only published GETs',
+      (tester) async {
+    final plan = twoGroups();
+    final assets = <String, Uint8List>{};
+    String asset(Uint8List bytes) {
+      final id = sha256.convert(bytes).toString();
+      assets[id] = bytes;
+      return id;
+    }
+
+    final entries = [
+      for (final group in plan.groups)
+        [
+          {'asset': asset(recording(group.text).bodyBytes)}
+        ]
+    ];
+    final manifest = asset(utf8.encode(jsonEncode({
+      'version': 2,
+      'edition': plan.id,
+      'entries': entries,
+    })));
+    var lookups = 0, admissions = 0, polls = 0;
+    final reads = <String>[];
+    final gate = Completer<void>();
+    final client = MockClient((r) async {
+      if (r.url.path.startsWith('/v2/documents/')) {
+        lookups++;
+        if (lookups == 1) return Response('', 404);
+        await gate.future;
+        return Response(jsonEncode({'manifest': manifest}), 200);
+      }
+      if (r.url.path.startsWith('/v2/assets/')) {
+        final id = r.url.pathSegments.last;
+        reads.add(r.method + id);
+        return Response.bytes(assets[id]!, 200);
+      }
+      if (r.url.path == '/v2/wait') {
+        polls++;
+        return Response('', 204);
+      }
+      if (r.url.query == 'check=1') return Response('', 204);
+      admissions++;
+      return Response(
+          '{"state":"running","receipt":"ticket${r.url.pathSegments.last}"}',
+          202);
+    });
+    const endpoint = 'https://audio.test';
+    final store = NarrationStore(endpoint, client, () => false,
+        open: () async => throw StateError('no disk'));
+    final players =
+        List.generate(2, (_) => CloudAudio(endpoint, client, store: store));
+    final ready = Future.wait([
+      for (var i = 0; i < 2; i++)
+        players[i].playFrom(plan, 2 * i, () => true, prefetch: false)
+    ]);
+    await tester.pump();
+    expect(players.every((p) => p.generating.value), isTrue);
+    await tester.pump(const Duration(seconds: 1));
+    expect(players.every((p) => !p.generating.value), isTrue);
+    gate.complete();
+    await tester.pump();
+    expect(lookups, 2);
+    expect(admissions, 2);
+    expect(polls, 2);
+    expect(reads, unorderedEquals(assets.keys.map((id) => "GET$id")));
+    expect((await ready).length, 2);
+  });
 
   for (final pali in [true, false]) {
     test('buffer skips muted groups to reach the next audible line, pali=$pali',

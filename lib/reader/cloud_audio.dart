@@ -167,9 +167,11 @@ class CloudAudio {
 
     try {
       if (verified != null) return decode(verified);
-      if (store != null) {
+      Future<GeorgeRecording?> published() async {
+        final library = store;
+        if (library == null) return null;
         try {
-          final bytes = await store!.group(plan.id, group);
+          final bytes = await library.group(plan.id, group);
           if (bytes != null) return decode(bytes);
         } on http.ClientException {
           rethrow;
@@ -178,8 +180,13 @@ class CloudAudio {
         } catch (_) {
           // A failed immutable fetch can still use the legacy cache.
         }
-        if (store!.offline()) throw const OfflineAudioGap();
+        if (library.offline()) throw const OfflineAudioGap();
+        return null;
       }
+
+      final cached = await published();
+      if (cached != null) return cached;
+      var missed = store?.selection(plan.id);
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
       final check = uri.replace(queryParameters: {'check': '1'});
       final elapsed = stopwatch()..start();
@@ -218,6 +225,18 @@ class CloudAudio {
           // Completed, expired or rolled back to a server without receipts.
           // Resolve the passage again, including any remaining split pieces.
           receipt = null;
+          if (response.statusCode == 204 && store != null) {
+            if (!clip.current() || clip.fallback.isCompleted) {
+              throw const ElevenError('Playback stopped.');
+            }
+            clip.generating = false;
+            clip.waiting = null;
+            _update(clip);
+            store!.refreshAfterWait(plan.id, missed);
+            final ready = await published();
+            if (ready != null) return ready;
+            missed = store!.selection(plan.id);
+          }
           continue;
         }
         if (response.statusCode == 503 || response.statusCode == 429) {
@@ -240,6 +259,7 @@ class CloudAudio {
           continue;
         }
         if (response.statusCode == 202) {
+          clip.generating = true;
           final status =
               response.bodyBytes.isEmpty ? {} : jsonDecode(response.body);
           receipt = status['receipt'] as String?;

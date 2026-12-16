@@ -141,6 +141,14 @@ class NarrationStore {
   // Download, eviction and a refreshed gap can also replace the plan.
   Object? selection(String plan) => _plans[plan]?.rows;
 
+  // A completed receipt can publish several groups at once. Only invalidate
+  // the selection that missed, so concurrent completions share the new lookup.
+  void refreshAfterWait(String plan, Object? missed) {
+    if (missed != null && identical(selection(plan), missed)) {
+      _plans.remove(plan);
+    }
+  }
+
   Future<List?> _entries(String plan, {int? index}) async {
     final prior = _plans[plan];
     if (prior != null && prior.offline != offline()) {
