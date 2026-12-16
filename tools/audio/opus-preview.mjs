@@ -1,4 +1,4 @@
-// Private experiment only. Keep the source sample count and two 10 ms
+// Keep the source sample count and two 10 ms
 // PCM edges alongside each independently encoded 24 kHz mono Ogg file.
 import { execFileSync } from "node:child_process";
 export function encodePreview(pcm) {
@@ -20,6 +20,10 @@ export function encodePreview(pcm) {
       "pipe:0",
       "-c:a",
       "libopus",
+      "-fflags",
+      "+bitexact",
+      "-flags:a",
+      "+bitexact",
       "-b:a",
       "64k",
       "-f",

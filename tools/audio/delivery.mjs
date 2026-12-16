@@ -57,7 +57,19 @@ export async function deliver(request, env, ctx) {
   const [, kind, id] = match;
   if (kind === "documents") {
     const current = await env.AUDIO.get("v2/current");
-    const manifest = current && (await current.json()).documents[id];
+    let manifest = current && (await current.json()).documents[id];
+    // Pin each optional delivery variant to the exact master manifest.
+    // Publication or rollback changes that key, invalidating stale variants.
+    if (manifest && url.searchParams.get("audio") === "opus") {
+      try {
+        const variants = await env.AUDIO.get("v2/opus-current");
+        const selected = variants && (await variants.json())[manifest];
+        if (typeof selected === "string" && /^[0-9a-f]{64}$/.test(selected))
+          manifest = selected;
+      } catch {
+        console.warn({ event: "opus_selector_unavailable" });
+      }
+    }
     return manifest ? Response.json({ manifest }, { headers }) : missing();
   }
   return (await publicAsset(url.origin, id, env, ctx)) ?? missing();

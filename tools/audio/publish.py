@@ -11,9 +11,12 @@ from urllib.request import Request, urlopen
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--timings',action='store_true',help='Use private alignment archives instead of public assets')
+parser.add_argument('--compact',action='store_true', help='Verify optional Opus assets, never replace the master selector')
 parser.add_argument('--upload', action='store_true')
 parser.add_argument('--activate', help='Full release digest to enable after verification')
 args = parser.parse_args()
+if args.timings and args.compact:
+    parser.error('Choose one publishing mode')
 if args.timings:
     root = Path('build/narration/packed-maps')
     release = json.loads((root/'release.json').read_text())['release']
@@ -27,7 +30,7 @@ if args.timings:
         objects.add(load(key)['archive'])
     prefix = 'private/timings'
 else:
-    root = Path('build/narration/release')
+    root = Path('build/narration/compact' if args.compact else 'build/narration/release')
     index = json.loads((root/'index.json').read_text())
     release = index['release']
     objects = index['objects']
@@ -71,4 +74,5 @@ if args.activate:
     if args.timings:
         pointer = root/'pointer.json'
         pointer.write_text(json.dumps({'id':release}))
-    subprocess.run(['wrangler','r2','object','put',f'tpr-audio/{prefix}/current','--remote','--file',str(pointer)],check=True)
+    selector = 'opus-current' if args.compact else 'current'
+    subprocess.run(['wrangler','r2','object','put',f'tpr-audio/{prefix}/{selector}','--remote','--file',str(pointer)],check=True)

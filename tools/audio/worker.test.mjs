@@ -418,6 +418,18 @@ test("V2 immutable delivery needs no provider, queue, catalog or admission", asy
     JSON.stringify({ documents: { [id]: asset } }),
   );
   assert.deepEqual(await (await current()).json(), { manifest: asset });
+  const compact = async () =>
+    (await fetchPath("documents/" + id + "?audio=opus")).json();
+  assert.deepEqual(await compact(), { manifest: asset });
+  const variant = "b".repeat(64);
+  await bucket.put("v2/opus-current", JSON.stringify({ [asset]: variant }));
+  assert.deepEqual(await compact(), { manifest: variant });
+  assert.deepEqual(await (await current()).json(), { manifest: asset });
+  await bucket.put("v2/current", JSON.stringify({ documents: { [id]: id } }));
+  assert.deepEqual(await compact(), { manifest: id });
+  await bucket.put("v2/opus-current", "corrupt");
+  assert.deepEqual(await compact(), { manifest: id });
+  assert.equal((await fetchPath("assets/opus-current")).status, 404);
   const hit = await fetchPath("assets/" + asset);
   assert.match(hit.headers.get("cache-control"), /immutable/);
   assert.deepEqual(Buffer.from(await hit.arrayBuffer()), bytes);
