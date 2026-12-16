@@ -25,6 +25,21 @@ class _PlaybackCache extends PackCache {
   }
 }
 
+// The player intentionally returns before its local writes finish.
+class _TrackedStore extends NarrationStore {
+  _TrackedStore(Client client, PackCache cache)
+      : super('https://test', client, () => false, open: () async => cache);
+
+  final writes = <Future<void>>[];
+
+  @override
+  Future<void> rememberPlayback(String plan, int index, Uint8List bytes) {
+    final write = super.rememberPlayback(plan, index, bytes);
+    writes.add(write);
+    return write;
+  }
+}
+
 void main() {
   test('play before publication, restart offline and reuse after publication',
       () async {
@@ -449,8 +464,10 @@ void main() {
         if (r.url.path.endsWith('/3')) return Response.bytes(take(5), 200);
         return Response('', status);
       });
-      final store = NarrationStore('https://test', client, () => false,
-          open: () async => cache);
+      final store = _TrackedStore(client, cache);
+      addTearDown(() async {
+        await Future.wait(store.writes);
+      });
       await store.rememberPlayback(plan.id, 2, take(2));
       final audio = CloudAudio('https://test', client, store: store)
         ..beginPlayback();
