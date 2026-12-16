@@ -495,9 +495,30 @@ test("admission counts are anonymous per shared job and survive restart without 
   next.enter(demand("paused"), 37000);
   next.configure({ enabled: false, capacity: 1, budget: null }, 37500);
   assert.deepEqual(next.status(38000).admissions, [
-    { intent: "stall", admitted: 1, expired: 0, cleared: 0, p95: 2 },
-    { intent: "start", admitted: 0, expired: 0, cleared: 1, p95: null },
-    { intent: "prefetch", admitted: 0, expired: 1, cleared: 0, p95: null },
+    {
+      intent: "stall",
+      admitted: 1,
+      expired: 0,
+      cleared: 0,
+      p95: 2,
+      overTen: 0,
+    },
+    {
+      intent: "start",
+      admitted: 0,
+      expired: 0,
+      cleared: 1,
+      p95: null,
+      overTen: 0,
+    },
+    {
+      intent: "prefetch",
+      admitted: 0,
+      expired: 1,
+      cleared: 0,
+      p95: null,
+      overTen: 0,
+    },
   ]);
   assert.deepEqual(Object.keys(next.q("SELECT * FROM admissions LIMIT 1")[0]), [
     "minute",
@@ -525,6 +546,7 @@ test("admission p95 is weighted by jobs and excludes expired, private and cleare
     expired: 1,
     cleared: 0,
     p95: 3,
+    overTen: 0,
   });
 });
 
@@ -611,4 +633,36 @@ test("maintenance wakes for the earliest live demand or claim deadline", async (
   pool.expire(35000);
   await pool.pump(35000);
   assert.equal(alarms.at(-1), 660001);
+});
+
+test("live waits survive promotion and restart, then move once into long admission counts", (t) => {
+  const { pool, restart } = fixture(t);
+  pool.enter(demand("shared", 2), 0);
+  const { receipt } = pool.progress("shared", 0);
+  for (let time = 20000; time <= 720000; time += 20000) {
+    pool.renew({ receipt, priority: time >= 600000 ? 0 : 2 }, time);
+  }
+  pool.enter(demand("lost", 1), 690000);
+  pool.enter({ ...demand("private", 0), owner: "admin" }, 710000);
+  pool.enter(demand("new"), 719000);
+  pool.enter(demand("shared", 1), 720000);
+  const p = restart();
+  const [offer] = p.offer(720000);
+  assert.equal(offer.job, "shared");
+  assert.deepEqual(p.status(720000).backlog, [
+    { intent: "stall", pending: 1, oldestSeconds: 720, overTen: 1 },
+    { intent: "start", pending: 1, oldestSeconds: 1, overTen: 0 },
+    { intent: "prefetch", pending: 0, oldestSeconds: null, overTen: 0 },
+  ]);
+  assert.ok(p.claim(offer, 720001));
+  p.finish({ ...offer, failure: "provider_429_unknown" }, 720010);
+  assert.equal(p.status(720011).backlog[0].pending, 0);
+  const row = p.status(720011).admissions[0];
+  assert.equal(row.admitted, 1);
+  assert.equal(row.overTen, 1);
+  assert.equal(row.p95, 780);
+  p.q("INSERT INTO admissions VALUES(0,0,601,1)");
+  assert.equal(p.status(720011).admissions[0].p95, 601);
+  assert.equal(p.status(720011).admissions[0].overTen, 2);
+  assert.equal(p.status(86400000).admissions[0].p95, 780);
 });

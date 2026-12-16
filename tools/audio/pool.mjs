@@ -3,6 +3,7 @@ import { reviewDemand } from "./candidate.mjs";
 import { accountCeiling } from "./account.mjs";
 // One SQLite-backed object per provider account. No public route to this class.
 // A queue message is a revocable offer. Only claim() can start a paid attempt.
+const priorities = ["stall", "start", "prefetch"];
 const heartbeat = 30000,
   lease = 660000,
   day = 86400000;
@@ -170,21 +171,50 @@ export class CapacityPool {
     );
     this.q("DELETE FROM jobs WHERE " + filter, ...args);
   }
+  // Outstanding public demand is invisible in percentiles of completed waits.
+  // Count offers until claim and omit expired, retried and private work.
+  backlog(now) {
+    const rows = this.q(
+      `SELECT priority,count(*) pending,min(created) oldest,
+         count(CASE WHEN created<? THEN 1 END) overTen
+       FROM jobs WHERE state IN ('waiting','offered') AND expires>?
+       AND owner!='admin' AND tries=0 GROUP BY priority`,
+      now - 600000,
+      now,
+    );
+    return priorities.map((intent, priority) => {
+      const row = rows.find((r) => r.priority === priority);
+      return {
+        intent,
+        pending: row?.pending ?? 0,
+        oldestSeconds: row
+          ? Math.max(0, Math.floor((now - row.oldest) / 1000))
+          : null,
+        overTen: row?.overTen ?? 0,
+      };
+    });
+  }
   admissions(now) {
     const rows = this.q(
       `SELECT priority,bucket,sum(n) n FROM admissions
        WHERE minute>? GROUP BY priority,bucket ORDER BY bucket`,
       Math.floor(now / 60000) - 1440,
     );
-    return ["stall", "start", "prefetch"].map((intent, priority) => {
+    return priorities.map((intent, priority) => {
       let admitted = 0,
+        overTen = 0,
+        legacyOverflow = false,
         expired = 0,
         cleared = 0;
       for (const row of rows) {
         if (row.priority !== priority) continue;
         if (row.bucket === -1) expired += row.n;
         else if (row.bucket === -2) cleared += row.n;
-        else admitted += row.n;
+        else {
+          admitted += row.n;
+          if (row.bucket > 600) overTen += row.n;
+          if (row.bucket === 601) legacyOverflow = true;
+        }
       }
       let rank = Math.ceil(admitted * 0.95);
       let p95 = null;
@@ -192,11 +222,13 @@ export class CapacityPool {
         if (row.priority !== priority || row.bucket < 0) continue;
         rank -= row.n;
         if (rank <= 0) {
-          p95 = row.bucket;
+          // Older workers stored all long waits as 601. Avoid implying
+          // minute precision until those unknown durations age out.
+          p95 = legacyOverflow && row.bucket > 600 ? 601 : row.bucket;
           break;
         }
       }
-      return { intent, admitted, expired, cleared, p95 };
+      return { intent, admitted, expired, cleared, p95, overTen };
     });
   }
   expire(now) {
@@ -444,12 +476,13 @@ export class CapacityPool {
       row.chars,
     );
     if (row.tries === 0 && row.owner !== "admin") {
+      const seconds = Math.max(0, Math.ceil((now - row.created) / 1000));
       this.q(
         `INSERT INTO admissions VALUES(?,?,?,1)
          ON CONFLICT(minute,priority,bucket) DO UPDATE SET n=n+1`,
         Math.floor(now / 60000),
         row.priority,
-        Math.min(601, Math.max(0, Math.ceil((now - row.created) / 1000))),
+        seconds <= 600 ? seconds : 60 * Math.ceil(seconds / 60),
       );
     }
     return { doc: row.doc, idx: row.idx };
@@ -642,6 +675,7 @@ export class CapacityPool {
         now,
       )[0],
       admissions: this.admissions(now),
+      backlog: this.backlog(now),
       playback: this.totals(now, 1440),
       pressure: this.pressure(now, this.limits(now).slots),
       usage: this.q(
