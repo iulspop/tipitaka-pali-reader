@@ -24,6 +24,7 @@ type Attempt = {
   request_id: string | null;
 };
 type Status = {
+  releases?: { pending: number; overdue: number };
   playback?: {
     played: number | null;
     reused: number | null;
@@ -84,6 +85,15 @@ function Playback(props: { status: Status }) {
           Queue under pressure. Oldest wait {age()} s. Check provider response
           times and credit availability.
         </p>
+      </Show>
+      <Show when={props.status.releases?.pending}>
+        <p>Awaiting publication · {props.status.releases?.pending}</p>
+        <Show when={props.status.releases?.overdue}>
+          <p role="alert">
+            Publication overdue · {props.status.releases?.overdue}. Check saved
+            masters and queue errors before requesting any new recordings.
+          </p>
+        </Show>
       </Show>
       <Show when={props.status.playback}>
         {(p) => (
