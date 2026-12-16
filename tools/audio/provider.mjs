@@ -21,6 +21,7 @@ export async function generate(
   report = {},
   alternateSeed,
   streamTrial = false,
+  onFrame,
 ) {
   const began = Date.now();
   if (
@@ -87,42 +88,116 @@ export async function generate(
     );
   }
   if (streamTrial) {
-    const decoder = new TextDecoder();
     const arrivals = [];
     let data = "";
-    for await (const chunk of result.body) {
-      data += decoder.decode(chunk, { stream: true });
-      if (data.length > 8000000 || arrivals.length > 20000)
-        throw Error("Oversize trial");
-      arrivals.push([Date.now() - began, data.length]);
+    async function* capture() {
+      const decoder = new TextDecoder();
+      for await (const chunk of result.body) {
+        data += decoder.decode(chunk, { stream: true });
+        if (data.length > 8000000 || arrivals.length > 20000)
+          throw Error("Oversize trial");
+        arrivals.push([Date.now() - began, data.length]);
+        yield chunk;
+      }
+      data += decoder.decode();
+      await env.AUDIO.put(key + "/stream", JSON.stringify({ arrivals, data }));
     }
-    data += decoder.decode();
-    await env.AUDIO.put(key + "/stream", JSON.stringify({ arrivals, data }));
-    const frames = data
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    const pcm = frames.map((frame) =>
-      Uint8Array.fromBase64(frame.audio_base64 ?? ""),
-    );
-    const alignment = {
-      characters: frames.flatMap((f) => f.alignment?.characters ?? []),
-      character_start_times_seconds: frames.flatMap(
-        (f) => f.alignment?.character_start_times_seconds ?? [],
-      ),
-    };
-    const audio_base64 = new Uint8Array(
-      await new Blob(pcm).arrayBuffer(),
-    ).toBase64();
-    return storeTake(
-      env.AUDIO,
-      key,
-      text,
-      Response.json({ audio_base64, alignment }).body,
-    );
+    return storeStream(env.AUDIO, key, text, capture(), onFrame);
   }
   return storeTake(env.AUDIO, key, text, result.body);
+}
+
+// Network chunks can split UTF-8 characters or contain multiple records.
+async function* records(body) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pending = "";
+  for await (const chunk of body) {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split(
+      "\n",
+    );
+    pending = lines.pop();
+    if (pending.length > 3000000) throw Error("Oversize frame");
+    for (const line of lines) {
+      if (line.length > 3000000) throw Error("Oversize frame");
+      if (line.trim()) yield JSON.parse(line);
+    }
+  }
+  pending += decoder.decode();
+  if (pending.trim()) yield JSON.parse(pending);
+}
+
+// Alignment may lead PCM by several frames. Only expose timestamps once
+// their samples exist. The complete master still requires final validation.
+export async function storeStream(bucket, key, text, body, onFrame) {
+  const prefix = key + "/" + crypto.randomUUID();
+  const characters = [],
+    times = [],
+    starts = [];
+  let block = new Uint8Array(blockSize);
+  let size = 0,
+    signal = false,
+    sent = 0;
+  for await (const frame of records(body)) {
+    const encodedAudio = frame.audio_base64;
+    if (
+      frame.error ||
+      typeof encodedAudio !== "string" ||
+      encodedAudio.length % 4 ||
+      !/^[A-Za-z0-9+/]*={0,2}$/.test(encodedAudio)
+    )
+      throw Error("Invalid audio frame");
+    const pcm = Uint8Array.fromBase64(encodedAudio, {
+      lastChunkHandling: "strict",
+    });
+    if (pcm.length % 2 || size + pcm.length > 64 * 1024 * 1024)
+      throw Error("Invalid PCM size");
+    if (frame.alignment != null) {
+      const { characters: chars, character_start_times_seconds: seconds } =
+        frame.alignment;
+      if (
+        !Array.isArray(chars) ||
+        !Array.isArray(seconds) ||
+        chars.length !== seconds.length
+      )
+        throw new NarrationError("incomplete_alignment");
+      for (const [i, char] of chars.entries()) {
+        const t = seconds[i];
+        if (
+          typeof char !== "string" ||
+          !char ||
+          !text.startsWith(char, starts.length) ||
+          !Number.isFinite(t) ||
+          t < (times.at(-1) ?? 0)
+        )
+          throw new NarrationError("incomplete_alignment");
+        characters.push(char);
+        times.push(t);
+        for (let j = 0; j < char.length; j++) starts.push(t);
+      }
+    }
+    signal ||= pcm.some((byte) => byte !== 0);
+    const offset = size;
+    for (let i = 0; i < pcm.length;) {
+      const n = Math.min(pcm.length - i, blockSize - (size % blockSize));
+      block.set(pcm.subarray(i, i + n), size % blockSize);
+      size += n;
+      i += n;
+      if (size % blockSize === 0) {
+        await bucket.put(prefix + "/" + (size / blockSize - 1), block);
+        block = new Uint8Array(blockSize);
+      }
+    }
+    const first = sent;
+    while (sent < starts.length && starts[sent] * 48000 < size) sent++;
+    if (onFrame && (pcm.length || first !== sent))
+      await onFrame({ offset, pcm, first, starts: starts.slice(first, sent) });
+  }
+  if (size % blockSize)
+    await bucket.put(
+      prefix + "/" + Math.floor(size / blockSize),
+      block.slice(0, size % blockSize),
+    );
+  return finishTake(bucket, key, text, prefix, size, signal, characters, times);
 }
 
 export async function storeTake(bucket, key, text, body) {
@@ -168,8 +243,21 @@ export async function storeTake(bucket, key, text, body) {
   }
   const { characters, character_start_times_seconds: times } =
     JSON.parse(metadata).alignment;
+  if (state !== "after") throw new NarrationError("incomplete_alignment");
+  return finishTake(bucket, key, text, prefix, size, signal, characters, times);
+}
+
+async function finishTake(
+  bucket,
+  key,
+  text,
+  prefix,
+  size,
+  signal,
+  characters,
+  times,
+) {
   if (
-    state !== "after" ||
     !signal ||
     !size ||
     size % 2 ||

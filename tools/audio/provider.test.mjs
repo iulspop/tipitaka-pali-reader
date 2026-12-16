@@ -35,3 +35,116 @@ test("provider access errors preserve HTTP retry dates without logging sensitive
   assert(report.retryAfter >= 599 && report.retryAfter <= 600);
   assert(!JSON.stringify(report).includes("private"));
 });
+
+Uint8Array.fromBase64 ??= (data) => Buffer.from(data, "base64");
+import { storeStream } from "./provider.mjs";
+import { existsSync, readFileSync } from "node:fs";
+
+function record(char, seconds, bytes = 4800) {
+  return JSON.stringify({
+    audio_base64: Buffer.alloc(bytes, 1).toString("base64"),
+    alignment: { characters: [char], character_start_times_seconds: [seconds] },
+  });
+}
+
+test("first PCM precedes the next record and final publication", async () => {
+  const writes = new Map();
+  const frames = [];
+  async function* network() {
+    const bytes = Buffer.from(record("ā", 0) + "\n\n");
+    const split = bytes.indexOf("ā") + 1;
+    yield bytes.subarray(0, split);
+    yield bytes.subarray(split);
+    assert.equal(frames.length, 1);
+    assert.equal(writes.size, 0);
+    yield Buffer.from(record("😀", 0.21) + "\n" + record("x", 0.25, 1572864));
+  }
+  const take = await storeStream(
+    { put: (k, v) => writes.set(k, v) },
+    "key",
+    "ā😀x",
+    network(),
+    (f) => frames.push(f),
+  );
+  assert.deepEqual(
+    frames.map((f) => f.starts),
+    [[0], [], [0.21, 0.21, 0.25]],
+  );
+  assert.deepEqual(
+    frames.map((f) => f.offset),
+    [0, 4800, 9600],
+  );
+  assert.equal(writes.get(take.prefix + "/0").length, 1572864);
+  assert.equal(writes.get(take.prefix + "/1").length, 9600);
+  assert.deepEqual(JSON.parse(writes.get("key")), take);
+});
+
+test("truncated, corrupt or misaligned streams never publish", async () => {
+  for (const end of [
+    "",
+    "{",
+    record("b", 0.1, 3),
+    record("c", 0.1),
+    record("b", -1),
+    record("b", 3),
+    '{"error":"failed"}',
+  ]) {
+    const writes = new Map();
+    await assert.rejects(
+      storeStream({ put: (k, v) => writes.set(k, v) }, "key", "ab", [
+        Buffer.from(record("a", 0) + "\n" + end),
+      ]),
+    );
+    assert(!writes.has("key"));
+  }
+});
+
+const capture = new URL("../../build/narration/quality/", import.meta.url);
+test(
+  "private replay matches original George master and timing",
+  {
+    skip: !existsSync(new URL("frames.json", capture)),
+  },
+  async () => {
+    const read = (name) => readFileSync(new URL(name, capture));
+    const { data, arrivals } = JSON.parse(read("frames.json"));
+    const text = data
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line).alignment?.characters.join("") ?? "")
+      .join("");
+    let at = 0,
+      first;
+    function* replay() {
+      let start = 0;
+      for (const [ms, end] of arrivals) {
+        at = ms;
+        yield Buffer.from(data.slice(start, end));
+        start = end;
+      }
+    }
+    const writes = new Map(),
+      frames = [];
+    const take = await storeStream(
+      { put: (k, v) => writes.set(k, v) },
+      "key",
+      text,
+      replay(),
+      (f) => {
+        first ??= at;
+        frames.push(f.pcm);
+      },
+    );
+    assert(first < at);
+    assert.deepEqual(
+      take.starts,
+      JSON.parse(read("crossing-stream.take")).starts,
+    );
+    assert.deepEqual(Buffer.concat(frames), read("crossing-stream.pcm0"));
+    assert.deepEqual(
+      Buffer.from(writes.get(take.prefix + "/0")),
+      Buffer.concat(frames),
+    );
+  },
+);
