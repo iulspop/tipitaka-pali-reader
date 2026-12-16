@@ -23,6 +23,11 @@
     html, body { background-color: #fffdf6; }
     /* Flutter owns long-press selection and its contextual actions. */
     flutter-view { -webkit-touch-callout: none; }
+    /* WebKit can place the read-only selection proxy over the native action. */
+    body:has(flt-platform-view button[aria-label="Read from here"])
+      flt-text-editing-host textarea[readonly].transparentTextEditing {
+      pointer-events: none !important;
+    }
     @media (prefers-color-scheme: dark) {
       html, body { background-color: #171512; }
     }
