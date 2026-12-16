@@ -1,7 +1,8 @@
-// Run from tools/audio against the original migration only. Output contains
+// --selector FILE audits the saved live selection via GET without writing SQL.
+// Run from tools/audio against the original migration to generate SQL. Output contains
 // only digests and offsets. This script never connects to the live database.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { recipe } from "./provider.mjs";
@@ -15,7 +16,29 @@ function checked(dir, key) {
   assert.equal(digest(bytes), key);
   return bytes;
 }
-const index = JSON.parse(readFileSync(root + "release/index.json"));
+async function get(path) {
+  const response = await fetch(
+    "https://tpr-audio.polyanova.workers.dev/v2/" + path,
+    { redirect: "error", signal: AbortSignal.timeout(20000) },
+  );
+  assert.equal(response.status, 200, path);
+  return response;
+}
+const selector = process.argv.indexOf("--selector");
+const live = selector !== -1;
+const index = JSON.parse(
+  readFileSync(live ? process.argv[selector + 1] : root + "release/index.json"),
+);
+assert(Object.keys(index.documents).length);
+async function manifest(id, key) {
+  if (!live) return JSON.parse(checked(root + "release/", key));
+  assert.match(id, /^[0-9a-f]{64}$/);
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.equal((await (await get("documents/" + id)).json()).manifest, key);
+  const data = Buffer.from(await (await get("assets/" + key)).arrayBuffer());
+  assert.equal(digest(data), key);
+  return JSON.parse(data);
+}
 const assetIds = new Map();
 const rows = new Map(),
   alternatives = new Map(),
@@ -23,16 +46,26 @@ const rows = new Map(),
   texts = new Set(),
   occupied = new Set();
 for (const [id, key] of Object.entries(index.documents)) {
-  const m = JSON.parse(checked(root + "release/", key));
+  const m = await manifest(id, key);
   assert.equal(m.performance, digest(JSON.stringify(recipe)));
   assert.equal(m.edition, id);
-  const groups = JSON.parse(checked("catalog/", id));
-  const map = JSON.parse(readFileSync(root + "maps/" + id + ".json"));
+  const dir = live
+    ? Array.from(
+        { length: 8 },
+        (_, i) => "../../build/audio-catalog/" + i + "/",
+      ).find((d) => existsSync(d + id))
+    : "catalog/";
+  assert(dir);
+  const groups = JSON.parse(checked(dir, id));
+  assert.equal(groups.length, m.entries.length);
+  const map = JSON.parse(
+    readFileSync(root + (live ? "catalog-maps/" : "maps/") + id + ".json"),
+  );
   assert.equal(map.plan, id);
   for (const [i, list] of m.entries.entries()) {
     if (!list.length) continue;
     const { asset } = list[0];
-    checked(root + "release/", asset);
+    if (!live) checked(root + "release/", asset);
     const lines = map.lines.filter((l) => l[0] === i);
     assert(lines.length);
     const fp = await fingerprint(groups[i], lines);
@@ -45,27 +78,30 @@ for (const [id, key] of Object.entries(index.documents)) {
         id !== primary.get(fp))
     )
       alternatives.set(fp, { edition: id, position: i, asset });
-    if (!assetIds.has(fp)) assetIds.set(fp, asset);
+    if (!assetIds.has(fp)) assetIds.set(fp, new Set());
+    assetIds.get(fp).add(asset);
     texts.add(groups[i]);
     occupied.add(id + "/" + i);
   }
 }
-const schema = readFileSync("migrations/0004_reusable.sql", "utf8");
-const values = [...rows.values()];
-let sql = schema;
-for (let i = 0; i < values.length; i += 50)
-  sql +=
-    "INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset) VALUES " +
-    values.slice(i, i + 50).join(",") +
-    ";\n";
-writeFileSync(root + "reuse.sql", sql);
-const alternateSql = [...alternatives]
-  .map(
-    ([fp, { edition, position, asset }]) =>
-      `INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset) SELECT 'alt:${fp}','${edition}',${position},'${asset}' FROM reusable_groups WHERE fingerprint='${fp}' AND (edition!='${edition}' OR position!=${position});`,
-  )
-  .join("\n");
-writeFileSync(root + "reuse-alternates.sql", alternateSql);
+if (!live) {
+  const schema = readFileSync("migrations/0004_reusable.sql", "utf8");
+  const values = [...rows.values()];
+  let sql = schema;
+  for (let i = 0; i < values.length; i += 50)
+    sql +=
+      "INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset) VALUES " +
+      values.slice(i, i + 50).join(",") +
+      ";\n";
+  writeFileSync(root + "reuse.sql", sql);
+  const alternateSql = [...alternatives]
+    .map(
+      ([fp, { edition, position, asset }]) =>
+        `INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset) SELECT 'alt:${fp}','${edition}',${position},'${asset}' FROM reusable_groups WHERE fingerprint='${fp}' AND (edition!='${edition}' OR position!=${position});`,
+    )
+    .join("\n");
+  writeFileSync(root + "reuse-alternates.sql", alternateSql);
+}
 console.log({
   published: occupied.size,
   unique: rows.size,
@@ -74,25 +110,19 @@ console.log({
     ([fp, row]) => primary.get(fp) !== row.edition,
   ).length,
 });
-const verify = process.argv.includes("--verify-downloads");
+const verify = live || process.argv.includes("--verify-downloads");
 if (verify || process.argv.includes("--audit")) {
   const pages = new Map(),
     assets = new Set();
-  async function get(path) {
-    const response = await fetch(
-      "https://tpr-audio.polyanova.workers.dev/v2/" + path,
-      { redirect: "error", signal: AbortSignal.timeout(20000) },
-    );
-    assert.equal(response.status, 200, path);
-    return response;
-  }
   const { release } = JSON.parse(readFileSync(packed + "release.json"));
   const shards = JSON.parse(checked(packed, release));
   const seen = new Set(),
     matches = new Set();
   let total = 0,
     hits = 0,
-    rejected = 0;
+    rejected = 0,
+    opening = 0,
+    characters = 0;
   for (let n = 0; n < 8; n++) {
     const dir = "../../build/audio-catalog/" + n + "/";
     for (const line of readFileSync(dir + "index", "utf8")
@@ -123,7 +153,11 @@ if (verify || process.argv.includes("--audit")) {
             assert.equal(page.start, i - (i % 64));
             assert.equal(page.total, groups.length);
             const asset = page.assets[i % 64];
-            assert.equal(asset, assetIds.get(fp));
+            assert(
+              assetIds.get(fp).has(asset),
+              "No matching public source for " + id + "/" + i,
+            );
+            assert.match(asset, /^[a-f0-9]{64}$/);
             if (!assets.has(asset)) {
               assert.equal(
                 digest(
@@ -136,6 +170,8 @@ if (verify || process.argv.includes("--audit")) {
               assets.add(asset);
             }
           }
+          if (i === 0) opening++;
+          characters += g.length;
           hits++;
           matches.add(id);
         } else rejected++;
@@ -148,6 +184,8 @@ if (verify || process.argv.includes("--audit")) {
     plans: seen.size,
     total,
     hits,
+    opening,
+    characters,
     matchedPlans: matches.size,
     rejected,
   });
