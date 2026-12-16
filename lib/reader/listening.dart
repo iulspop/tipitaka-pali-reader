@@ -451,32 +451,42 @@ extension _Listening on _WorkspaceState {
   }
 
   Widget georgeWait(Color color) {
-    if (!managedAudio) return _GeorgeWait(color: color);
+    final style = p.style('ui/label', color).copyWith(
+        height: 1.3,
+        fontSize: 14,
+        fontFeatures: const [ui.FontFeature.tabularFigures()]);
+    Widget status(String message) => Text(message,
+        style: style,
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis);
+    if (!managedAudio) return _GeorgeWait(style: style);
     return ValueListenableBuilder<bool>(
         valueListenable: cloudAudio.generating,
-        builder: (_, generating, __) => generating
-            ? ValueListenableBuilder<String?>(
+        builder: (_, generating, __) {
+          if (!generating) return status('Loading narration…');
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            ValueListenableBuilder<String?>(
                 valueListenable: cloudAudio.waiting,
                 builder: (_, wait, __) =>
-                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      Flexible(
-                          child: wait == null
-                              ? _GeorgeWait(color: color)
-                              : FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(wait,
-                                      style: TextStyle(
-                                          color: color, fontSize: 13)))),
-                      if (player)
-                        TextButton(
-                            onPressed: cloudAudio.useDevice,
-                            child: Text('Use device voice',
-                                style: TextStyle(color: color, fontSize: 13)))
-                    ]))
-            : FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('Loading George’s narration…',
-                    style: TextStyle(color: color, fontSize: 13))));
+                    wait == null ? _GeorgeWait(style: style) : status(wait)),
+            if (player)
+              TextButton(
+                  onPressed: cloudAudio.useDevice,
+                  style: TextButton.styleFrom(
+                      foregroundColor: p.gold,
+                      minimumSize: const Size(0, 26),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                  child: Text('Use device voice',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: p.style('ui/label', p.gold).copyWith(
+                          fontSize: 12,
+                          decoration: TextDecoration.underline,
+                          decorationColor: p.gold.withValues(alpha: .65))))
+          ]);
+        });
   }
 
   Widget locateButton() => IconButton(
@@ -662,8 +672,8 @@ class _Wave extends CustomPainter {
 }
 
 class _GeorgeWait extends StatefulWidget {
-  const _GeorgeWait({required this.color});
-  final Color color;
+  const _GeorgeWait({required this.style});
+  final TextStyle style;
 
   @override
   State<_GeorgeWait> createState() => _GeorgeWaitState();
@@ -689,11 +699,11 @@ class _GeorgeWaitState extends State<_GeorgeWait> {
   @override
   Widget build(BuildContext context) {
     final elapsed = clock.elapsed.inSeconds;
-    return FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(
-            'Generating George’s narration · ${elapsed ~/ 60}:${(elapsed % 60).toString().padLeft(2, '0')}\nLong texts can take several minutes.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: widget.color, fontSize: 13, height: 1.35)));
+    return Text(
+        'Generating audio · ${elapsed ~/ 60}:${(elapsed % 60).toString().padLeft(2, '0')}',
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: widget.style);
   }
 }

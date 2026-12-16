@@ -274,7 +274,7 @@ void main() {
               throwsA(
                   outcome == 'expired' ? isA<AudioGap>() : isA<ElevenError>()));
       await tester.pump();
-      expect(audio.waiting.value, contains('12 min until generation'));
+      expect(audio.waiting.value, contains('In queue · about 12 min'));
       for (int i = 0; i < 75; i++) {
         await tester.pump(const Duration(seconds: 8));
       }
@@ -385,7 +385,7 @@ void main() {
       }));
       final result = audio.playFrom(plan, 0, () => true);
       await tester.pump();
-      expect(audio.waiting.value, contains('8s until generation'));
+      expect(audio.waiting.value, contains('In queue · about 8s'));
       await tester.pump(const Duration(seconds: 2));
       expect(audio.waiting.value, isNull);
       expect(audio.generating.value, isTrue);

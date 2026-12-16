@@ -766,27 +766,35 @@ void main() {
     await t.tap(find.byTooltip('Listen'));
     await t.pumpAndSettle();
     expect(requests.single.query, 'check=1');
-    expect(find.text('Loading George’s narration…'), findsOneWidget);
-    expect(find.textContaining('Generating George'), findsNothing);
+    expect(find.text('Loading narration…'), findsOneWidget);
+    expect(find.textContaining('Generating audio'), findsNothing);
     check.complete(http.Response('', 204));
     await t.pumpAndSettle();
     expect(requests, hasLength(2));
     expect(requests.last.hasQuery, isFalse);
     expect(find.text('Requesting George…'), findsOneWidget);
-    expect(find.textContaining('Generating George'), findsNothing);
-    expect(find.text('Loading George’s narration…'), findsNothing);
+    expect(find.textContaining('Generating audio'), findsNothing);
+    expect(find.text('Loading narration…'), findsNothing);
     synthesis.complete(http.Response(
         '{"state":"waiting","seconds":720,"receipt":"shared"}', 202));
     await t.pumpAndSettle();
-    expect(find.textContaining('12 min until generation'), findsOneWidget);
-    expect(find.textContaining('Generating George'), findsNothing);
+    expect(find.textContaining('In queue · about 12 min'), findsOneWidget);
+    expect(find.textContaining('Generating audio'), findsNothing);
     expect(find.text('Use device voice'), findsOneWidget);
     await t.pump(const Duration(seconds: 8));
     expect(requests.last.path, '/v2/wait');
-    running.complete(http.Response(
-        '{"state":"running","receipt":"shared"}', 202));
+    running
+        .complete(http.Response('{"state":"running","receipt":"shared"}', 202));
     await t.pumpAndSettle();
-    expect(find.textContaining('Generating George'), findsOneWidget);
+    expect(find.textContaining('Generating audio'), findsOneWidget);
+    final status = find.textContaining('Generating audio');
+    final fallback = find.text('Use device voice');
+    expect(t.getCenter(status).dy, lessThan(t.getCenter(fallback).dy));
+    expect(t.getCenter(status).dx, closeTo(t.getCenter(fallback).dx, 1));
+    expect(t.widget<Text>(status).style!.fontSize, greaterThanOrEqualTo(14));
+    expect(find.ancestor(of: status, matching: find.byType(FittedBox)),
+        findsNothing);
+    expect(find.textContaining('Long texts can take'), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
     await t.pump(const Duration(seconds: 1));
   });
@@ -858,10 +866,10 @@ void main() {
       expect(sent, isEmpty);
       await tap(find.text('Record clip'));
       expect(calls, isEmpty);
-      expect(find.textContaining('Generating George'),
+      expect(find.textContaining('Generating audio'),
           managed ? findsNothing : findsWidgets);
       if (managed) {
-        expect(find.text('Loading George’s narration…'), findsWidgets);
+        expect(find.text('Loading narration…'), findsWidgets);
       }
       final request = sent.single;
       if (managed) {

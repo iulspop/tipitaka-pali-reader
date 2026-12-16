@@ -153,7 +153,7 @@ class CloudAudio {
 
   String _queueEstimate(int seconds) {
     final time = seconds < 60 ? '${seconds}s' : '${(seconds / 60).round()} min';
-    return 'Queue · about $time until generation';
+    return 'In queue · about $time';
   }
 
   Future<GeorgeRecording> _load(
