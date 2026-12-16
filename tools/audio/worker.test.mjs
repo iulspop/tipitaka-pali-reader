@@ -439,8 +439,13 @@ test("oversized groups reuse published audio across editions without the source 
   await checkSplit(t, 2500, [2500, 2500]);
 });
 
-async function checkSplit(t, half, expectedCalls) {
+test("a second edition resumes a partial split without resubmitting the first piece", async (t) => {
+  await checkSplit(t, 500, [1002, 500, 500], true);
+});
+
+async function checkSplit(t, half, expectedCalls, interrupt = false) {
   const calls = [];
+  const inputs = [];
   const mf = new Miniflare({
     modules: true,
     scriptPath: "worker.mjs",
@@ -456,6 +461,7 @@ async function checkSplit(t, half, expectedCalls) {
         inputs: [{ text }],
       } = await req.json();
       calls.push(text.length);
+      inputs.push(text);
       if (text.length > half) return Response.json({}, { status: 413 });
       return Response.json({
         audio_base64: Buffer.alloc(48000, 1).toString("base64"),
@@ -507,11 +513,79 @@ async function checkSplit(t, half, expectedCalls) {
     archive,
     plans: { [id]: { document: "SN:1", blocks: [[0, block.length, archive]] } },
   });
-  const release = await save({ [id.slice(0, 2)]: shard });
+  const target = JSON.stringify([text, "Extra"]);
+  const targetId = digest(target);
+  const packed = gzipSync(target);
+  await bucket.put("plans/target", packed);
+  await db
+    .prepare("INSERT INTO catalog VALUES(?, 'target',0,?)")
+    .bind(targetId, packed.length)
+    .run();
+  const targetBlock = gzipSync(
+    JSON.stringify([
+      [
+        [0, "Other:1", "pi", 0, [[0, 0, half]]],
+        [0, "Other:1", "en", half + 2, [[0, 0, half]]],
+      ],
+      [[1, "Other:2", "en", 0, [[0, 0, 5]]]],
+    ]),
+  );
+  const data = await save(targetBlock);
+  const targetShard = await save({
+    archive: data,
+    plans: {
+      [targetId]: {
+        document: "Other:1",
+        blocks: [[0, targetBlock.length, data]],
+      },
+    },
+  });
+  assert.notEqual(id.slice(0, 2), targetId.slice(0, 2));
+  const release = await save({
+    [id.slice(0, 2)]: shard,
+    [targetId.slice(0, 2)]: targetShard,
+  });
   await bucket.put("private/timings/current", JSON.stringify({ id: release }));
   await bucket.put("v2/current", JSON.stringify({ version: 2, documents: {} }));
   const read = () =>
     mf.dispatchFetch("https://test/v1/" + id + "/0", { method: "POST" });
+  if (interrupt) {
+    // Stop after the first split master. Another edition wraps this same
+    // passage in a larger chapter that has never been rejected.
+    for (let i = 0; i < 120 && calls.length < 2; i++) {
+      assert.equal((await read()).status, 202);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    const { job } = await db
+      .prepare("SELECT job FROM attempts WHERE chars=500")
+      .first();
+    for (let i = 0; i < 120 && !(await bucket.head(job)); i++)
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    assert(await bucket.head(job));
+    assert.deepEqual(calls, [1002, 500]);
+    for (let i = 0; i < 120 && calls.length < 3; i++) {
+      await mf.dispatchFetch("https://test/v1/" + targetId + "/0", {
+        method: "POST",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    assert.deepEqual(calls, expectedCalls);
+    for (let i = 0; i < 120; i++) {
+      const r = await mf.dispatchFetch("https://test/v1/" + targetId + "/0", {
+        method: "POST",
+      });
+      if (r.status === 200) {
+        const bytes = Buffer.from(await r.arrayBuffer());
+        assert.equal(bytes.length - bytes.readUInt32BE() - 4, 96000);
+        assert.deepEqual(calls, expectedCalls);
+        assert.deepEqual(inputs, [text, "a".repeat(half), "b".repeat(half)]);
+        return;
+      }
+      assert.equal(r.status, 202);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    assert.fail("second edition never assembled the recording");
+  }
   for (let i = 0; i < 120; i++) {
     const r = await read();
     if (r.status === 200) break;
@@ -568,35 +642,6 @@ async function checkSplit(t, half, expectedCalls) {
   // Simulate a different edition and unavailable private source pieces.
   // Only the previously verified public asset should be needed.
   for (const [, key] of entry.inputs) await bucket.delete("takes/" + key);
-  const target = JSON.stringify([text, "Extra"]);
-  const targetId = digest(target);
-  const packed = gzipSync(target);
-  await bucket.put("plans/target", packed);
-  await db
-    .prepare("INSERT INTO catalog VALUES(?, 'target',0,?)")
-    .bind(targetId, packed.length)
-    .run();
-  const targetBlock = gzipSync(
-    JSON.stringify([
-      [
-        [0, "Other:1", "pi", 0, [[0, 0, half]]],
-        [0, "Other:1", "en", half + 2, [[0, 0, half]]],
-      ],
-      [[1, "Other:2", "en", 0, [[0, 0, 5]]]],
-    ]),
-  );
-  const data = await save(targetBlock);
-  const targetShard = await save({
-    archive: data,
-    plans: {
-      [targetId]: {
-        document: "Other:1",
-        blocks: [[0, targetBlock.length, data]],
-      },
-    },
-  });
-  const next = await save({ [targetId.slice(0, 2)]: targetShard });
-  await bucket.put("private/timings/current", JSON.stringify({ id: next }));
   const download = await get("reuse/" + targetId + "/0");
   assert.deepEqual((await download.json()).assets, [entry.asset, null]);
   const replay = () =>

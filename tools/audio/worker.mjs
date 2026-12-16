@@ -569,8 +569,13 @@ async function serve(request, env, ctx) {
         status.blocked.includes(index - batch.start)
       )
         return Response.json({ state: status.state }, { status: 503 });
+      // Resume the original cuts, even when this edition did not receive
+      // the size rejection. Neighbours can still form an independent batch.
+      const isolated = status.isolated ?? [];
+      if (isolated.includes(index - batch.start))
+        return admit([index, index + 1]);
       let { start, end } = batch;
-      for (const n of status.blocked) {
+      for (const n of [...status.blocked, ...isolated]) {
         const held = batch.start + n;
         if (held < index) start = Math.max(start, held + 1);
         else end = Math.min(end, held);

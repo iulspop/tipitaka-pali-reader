@@ -145,6 +145,8 @@ export class CapacityPool {
     this.q(
       "CREATE TABLE IF NOT EXISTS job_passages(job TEXT NOT NULL, fp TEXT NOT NULL, PRIMARY KEY(job,fp))",
     );
+    // A partially recorded group must remain a batch boundary across editions.
+    this.q("CREATE TABLE IF NOT EXISTS split_groups(fp TEXT PRIMARY KEY)");
     this.q("CREATE INDEX IF NOT EXISTS by_passage ON job_passages(fp,job)");
     this.q(
       "CREATE TRIGGER IF NOT EXISTS clear_passages AFTER DELETE ON jobs BEGIN DELETE FROM job_passages WHERE job=old.job; END",
@@ -295,13 +297,13 @@ export class CapacityPool {
       ` AND job IN (SELECT job FROM job_passages WHERE fp IN (SELECT fp FROM (${heldPassages})))`,
     );
   }
-  clearUnclaimed(now, expired, scope = "") {
+  clearUnclaimed(now, expired, scope = "", ...bindings) {
     const minute = Math.floor(now / 60000);
     const filter =
       "state IN ('waiting','offered')" +
       (expired ? " AND expires<=?" : "") +
       scope;
-    const args = expired ? [now] : [];
+    const args = expired ? [now, ...bindings] : bindings;
     this.q(
       `INSERT INTO admissions(minute,priority,bucket,n)
        SELECT ?,priority,?,count(*) FROM jobs
@@ -456,9 +458,21 @@ export class CapacityPool {
            JOIN (${heldPassages}) ON value=fp GROUP BY key ORDER BY key`,
           JSON.stringify(passages),
         );
-        if (held.length)
+        const isolated =
+          passages.length > 1
+            ? this.q(
+                "SELECT key FROM json_each(?) JOIN split_groups ON value=fp ORDER BY key",
+                JSON.stringify(passages),
+              ).map((row) => row.key)
+            : [];
+        if (held.length || isolated.length)
           return {
-            state: held.some((row) => row.billing) ? "uncertain" : "publishing",
+            ...(isolated.length ? { isolated } : {}),
+            state: !held.length
+              ? "split"
+              : held.some((row) => row.billing)
+                ? "uncertain"
+                : "publishing",
             blocked: held.map((row) => row.key),
           };
       }
@@ -786,6 +800,21 @@ export class CapacityPool {
     const passages = this.q("SELECT fp FROM job_passages WHERE job=?", job).map(
       (r) => r.fp,
     );
+    if (passages.length && JSON.parse(row.idx)?.[2] > 0) {
+      // An overlapping batch could have joined while this piece waited.
+      // Retire its unpaid offer so it must replan around the split group.
+      const added = this.q(
+        "INSERT OR IGNORE INTO split_groups SELECT fp FROM job_passages WHERE job=? RETURNING fp",
+        job,
+      );
+      if (added.length)
+        this.clearUnclaimed(
+          now,
+          false,
+          " AND job IN (SELECT job FROM job_passages WHERE fp IN (SELECT fp FROM job_passages WHERE job=?))",
+          job,
+        );
+    }
     return {
       doc: row.doc,
       idx: row.idx,

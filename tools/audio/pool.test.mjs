@@ -1604,3 +1604,38 @@ test("upgrade revokes overlapping legacy offers even after confirmed billing", (
   );
   assert.equal(q.status(7).attempts.length, 1);
 });
+
+test("split boundaries survive restart and only retire intersecting waiters", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 1, enabled: true, budget: null }, 0);
+  p.q("INSERT INTO split_groups VALUES('other')");
+  p.enter({ ...demand("first"), idx: "[0,0,50]", passages: ["shared"] }, 0);
+  const [ticket] = p.offer(1);
+  const overlap = {
+    ...demand("overlap"),
+    passages: ["before", "shared", "after", "shared"],
+  };
+  p.enter(overlap, 2);
+  p.enter({ ...demand("unrelated"), idx: "[0,50,50]", passages: ["other"] }, 2);
+  assert(p.claim(ticket, 3));
+  assert.deepEqual(
+    p.q("SELECT job FROM jobs WHERE state='waiting'").map((r) => r.job),
+    ["unrelated"],
+  );
+  assert(p.finish(ticket, 4));
+  const next = restart();
+  next.expire(30005);
+  assert.deepEqual(next.enter(overlap, 30006), {
+    state: "split",
+    blocked: [],
+    isolated: [1, 3],
+  });
+  next.enter(
+    { ...demand("second"), idx: "[0,50,50]", passages: ["shared"] },
+    30007,
+  );
+  assert.deepEqual(
+    next.offer(30008).map((t) => t.job),
+    ["second"],
+  );
+});
