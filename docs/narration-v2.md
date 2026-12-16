@@ -695,3 +695,32 @@ When normal resolution fails, the reader checks the local download, local editio
 All 213 Flutter reader tests passed with FFmpeg enabled. Regression cases cover HTTP 404, 429, 500, 502 and 503, a damaged download, recovery after restart and an ambiguous admission with exactly one submission. Targeted Dart analysis and the web build dry run passed. Run `node tools/audio/check-disconnect.mjs --outage` with a migration snapshot to intercept a failed cache probe and test actual Flutter playback in mobile WebKit. It requires a transition from simulated device speech to local PCM and rejects generation attempts. Use `--local` before deployment and set EXPECT_READER_SHA256 to pin the tested JavaScript.
 
 Cloudflare served reader commit `605ddfb` at 100% on version `69527f63-8ca1-40d9-8102-e21b252c1e69`. Mobile WebKit verified deployed JavaScript SHA-256 `699a36148c723d74e67b0c97af3f5355cc9c69ca949ad8bfe77cf7d76271252b`. The outage and offline gap checks each observed three device lines followed by recorded playback. Reload resumed local audio, and interrupted streaming recovered using the same receipt. All four checks intercepted audio requests and blocked external writes. To undo this change restore reader `1e3d4444-e537-41d3-9aa1-286092c4edb1`. No stored data or backend versions changed.
+
+### Daily demand and abandoned starts
+
+Run `node tools/audio/simulate-demand.mjs` at commit `648bde3` for the baseline and again on the current branch. The seeded replay uses the production CapacityPool in local SQLite. Each listener wants one chapter, has a separate network identity and stops polling after 60 seconds without audio. This patience assumption is synthetic. Flutter has no such foreground deadline. Arrivals are uniform over a day except for the indicated simultaneous burst. Shared runs cycle through ten chapters. Other runs request distinct chapters. Warm requests bypass the queue.
+
+The model cycles through the three Dhammapada samples above for credits, service time and first scheduled playback. It assumes successful generation, 250 ms queue delivery, instantaneous publication and no subsequent listening or failures. Pending counts only listeners still waiting for first audio, including those sharing work. Late counts submissions made after the last listener left. Work already started finishes and becomes reusable. Both wait and startup p95 exclude abandonments. Wait also excludes warm starts. Credits are projections, with no real synthesis during replay.
+
+| Daily | Slots | Initially warm | Burst | Chapters | Peak pending | Late before → after | Started by 60 s before → after | Within 10 s | Queue / startup p95 (s) | Calls | Credits (late subset) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 1 | 0% | 0 | 1,000 | 167 → 65 | 610 → 668 | 379 | 45.81 / 54.76 | 803 | 1,277,108 (105,992) |
+| 1,000 | 1 | 20% | 0 | 1,000 | 98 → 38 | 775 → 805 | 576 | 45.59 / 53.67 | 688 | 1,093,202 (60,994) |
+| 1,000 | 1 | 0% | 100 | 10 | 0 → 0 | 910 → 910 | 909 | 5.81 / 0.46 | 10 | 15,679 (0) |
+| 1,000 | 1 | 20% | 100 | 1,000 | 75 → 32 | 758 → 774 | 574 | 45.47 / 51.93 | 640 | 1,018,642 (51,091) |
+| 1,000 | 5 | 0% | 0 | 1,000 | 0 → 0 | 1,000 → 1,000 | 1,000 | 0.25 / 9.52 | 1,000 | 1,592,749 (0) |
+| 1,000 | 5 | 20% | 0 | 1,000 | 0 → 0 | 1,000 → 1,000 | 1,000 | 0.25 / 9.52 | 800 | 1,274,515 (0) |
+| 1,000 | 5 | 0% | 100 | 10 | 3 → 1 | 950 → 950 | 950 | 0.25 / 8.82 | 10 | 15,679 (1,959) |
+| 1,000 | 5 | 20% | 100 | 1,000 | 3 → 1 | 925 → 925 | 925 | 0.25 / 9.52 | 728 | 1,159,819 (1,342) |
+| 10,000 | 1 | 0% | 0 | 10,000 | 1,255 → 842 | 30 → 181 | 1 | 50.69 / 59.63 | 1,324 | 2,107,093 (1,341,829) |
+| 10,000 | 1 | 20% | 0 | 10,000 | 1,192 → 719 | 2,048 → 2,258 | 2,003 | 50.67 / 53.15 | 1,320 | 2,106,472 (1,142,659) |
+| 10,000 | 1 | 0% | 1,000 | 10 | 3 → 1 | 9,077 → 9,080 | 9,071 | 10.75 / 0.46 | 10 | 15,679 (1,959) |
+| 10,000 | 1 | 20% | 1,000 | 10,000 | 1,171 → 699 | 2,074 → 2,308 | 2,004 | 50.28 / 53.50 | 1,335 | 2,108,271 (1,107,828) |
+| 10,000 | 5 | 0% | 0 | 10,000 | 5,087 → 2,653 | 856 → 2,412 | 96 | 50.23 / 59.06 | 6,605 | 10,510,376 (4,222,183) |
+| 10,000 | 5 | 20% | 0 | 10,000 | 3,335 → 1,439 | 4,406 → 5,902 | 2,483 | 49.65 / 57.63 | 6,505 | 10,352,322 (2,278,022) |
+| 10,000 | 5 | 0% | 1,000 | 10 | 0 → 0 | 9,500 → 9,500 | 9,497 | 0.25 / 8.82 | 10 | 15,679 (0) |
+| 10,000 | 5 | 20% | 1,000 | 10,000 | 2,234 → 979 | 5,455 → 6,557 | 2,854 | 48.67 / 56.42 | 6,353 | 10,129,311 (1,550,114) |
+
+A public receipt retains its queue age for 30 seconds. After 12 seconds without a recorded renewal, the scheduler skips that job when ranking offers and checks again before a paid claim. The interval covers eight seconds between polls, two seconds of write coalescing and two seconds of network delay. Any shared listener can renew. Private operator jobs and jobs without a receipt keep their earlier lease behavior. Monitoring exposes `config.freshDemandMs`.
+
+This improves who gets served when slots are scarce. At saturation the next listener takes the available slot, so total spend can stay high. Even at five slots, only 2,412 of 10,000 distinct cold listeners heard a start within the assumed minute. In the ten-chapter burst scenario 9,500 did. Keep admission conservative and track actual queue ages, joins and listening-minute reuse before widening. These are capacity scenarios, not a prediction of production abandonment or a mobile stall measurement.

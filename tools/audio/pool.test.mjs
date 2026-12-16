@@ -439,7 +439,7 @@ test("an abandoned offer releases its slot and receipt at the demand deadline", 
   pool.env.JOBS = { sendBatch: async (batch) => messages.push(...batch) };
   pool.enter(demand("abandoned", 2), 0);
   const { receipt } = pool.progress("abandoned", 1);
-  await pool.pump(29000);
+  await pool.pump(11000);
   const stale = messages[0].body;
   assert.equal(alarms[0], 30000);
   const p = restart();
@@ -465,6 +465,8 @@ test("renewed shared demand keeps an offer alive but cannot extend its queue tok
   assert.equal(p.progress("shared", 30000).state, "offered");
   assert.equal(p.claim(old, 40000), null);
   p.expire(40000);
+  assert.deepEqual(p.offer(40000), []);
+  assert.equal(p.renew({ receipt, priority: 0 }, 40000).state, "waiting");
   const [replacement] = p.offer(40000);
   assert.notEqual(old.token, replacement.token);
   assert.ok(p.claim(replacement, 40001));
@@ -735,6 +737,8 @@ test("slow 429s retain live demand, stall priority and the three-attempt limit",
   for (let attempt = 0; attempt < 3; attempt++) {
     const start = attempt * 50000;
     p.expire(start);
+    if (attempt)
+      assert.equal(p.renew({ receipt, priority: 0 }, start).state, "waiting");
     const [ticket] = p.offer(start);
     assert(ticket);
     assert(p.claim(ticket, start));
@@ -1053,4 +1057,50 @@ test("usage separates rolling costs, missing reports and today's actual reservat
   assert.equal(q.limits(now, true).remaining, 2000 - usage.reservedToday);
   assert.equal(q.status(midnight * 2).usage.reservedToday, 0);
   assert.equal(q.status(midnight * 2).usage.estimatedExtra, null);
+});
+
+test("stale public demand keeps its place without spending a free slot until renewed", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("old"), 0);
+  const { receipt } = p.progress("old", 1);
+  p.enter(demand("fresh"), 13000);
+  const q = restart();
+  const [ticket] = q.offer(13001);
+  assert.equal(ticket.job, "fresh");
+  assert(q.claim(ticket, 13002));
+  q.enter(demand("next"), 14000);
+  assert.equal(q.renew({ receipt, priority: 1 }, 15000).state, "waiting");
+  q.finish(ticket, 15001);
+  assert.equal(q.offer(15002)[0].job, "old");
+  assert.equal(q.progress("old", 15003).receipt, receipt);
+});
+
+test("a delayed consumer needs fresh public demand, independent of the receipt lifetime", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter(demand("book"), 0);
+  const [ticket] = p.offer(1);
+  const { receipt } = p.progress("book", 2);
+  assert.equal(p.claim(ticket, 14000), null);
+  assert.equal(p.status(14000).usage.attempts, 0);
+  assert.deepEqual(p.offer(14001), []);
+  assert.equal(p.renew({ receipt, priority: 0 }, 19000).state, "waiting");
+  const [fresh] = p.offer(19001);
+  assert.notEqual(fresh.token, ticket.token);
+  assert(p.claim(fresh, 19002));
+  assert.equal(p.claim(ticket, 19003), null);
+  assert.equal(p.status(19004).usage.attempts, 1);
+});
+
+test("private requests have no heartbeat and public polling tolerates coalescing", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter({ ...demand("private"), owner: "admin" }, 0);
+  p.progress("private", 1);
+  const [ticket] = p.offer(20000);
+  assert(p.claim(ticket, 20001));
+  p.finish(ticket, 20002);
+  p.enter(demand("public"), 21000);
+  const { receipt } = p.progress("public", 21001);
+  p.renew({ receipt, priority: 1 }, 23000);
+  assert.equal(p.status(23000).config.freshDemandMs, 12000);
+  assert(p.claim(p.offer(32999)[0], 33000));
 });

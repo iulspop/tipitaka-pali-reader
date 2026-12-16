@@ -4,6 +4,12 @@ import { accountCeiling } from "./account.mjs";
 // One SQLite-backed object per provider account. No public route to this class.
 // A queue message is a revocable offer. Only claim() can start a paid attempt.
 const reserved = "state NOT IN ('rejected','cached','confirmed_unbilled')";
+// Receipts live for 30 s across disconnects. Launch only on recent demand:
+// 8 s maximum client interval + 2 s write coalescing + 2 s network slack.
+// Private operator jobs have no listener heartbeat.
+const freshDemand = 12000;
+const canStart =
+  "(expires >= ? OR owner='admin' OR NOT EXISTS (SELECT 1 FROM polls WHERE polls.job=jobs.job))";
 const priorities = ["stall", "start", "prefetch"];
 const heartbeat = 30000,
   lease = 660000,
@@ -399,12 +405,13 @@ export class CapacityPool {
     const deferAfter = slots > 1 ? now - (stressed ? 30000 : 10000) : now;
     return this.q(
       `SELECT job,chars,priority,state,(priority=2 AND created>?) deferred FROM jobs
-       WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND ready<=? AND expires>? AND chars<=?
+       WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND ready<=? AND expires>? AND chars<=? AND ${canStart}
        ORDER BY deferred, created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
       deferAfter,
       now,
       now,
       Number.isFinite(remaining) ? remaining : 10000,
+      now + heartbeat - freshDemand,
       boost,
       boost + 5000,
       limit,
@@ -569,7 +576,8 @@ export class CapacityPool {
   }
   claim({ job, token }, now) {
     const row = this.q(
-      "SELECT * FROM jobs WHERE job=? AND token=? AND state='offered' AND expires>? AND deadline>?",
+      `SELECT *,${canStart} fresh FROM jobs WHERE job=? AND token=? AND state='offered' AND expires>? AND deadline>?`,
+      now + heartbeat - freshDemand,
       job,
       token,
       now,
@@ -590,6 +598,7 @@ export class CapacityPool {
       slots - this.q("SELECT count(*) n FROM jobs WHERE state='running'")[0].n;
     if (
       !enabled ||
+      !row.fresh ||
       row.chars > remaining ||
       seats <= 0 ||
       (row.priority > 0 && this.displaced(row, now, slots, remaining, seats))
@@ -860,6 +869,7 @@ export class CapacityPool {
       config: {
         ...this.config,
         accountCeiling,
+        freshDemandMs: freshDemand,
         effective: this.limits(now).slots,
       },
       counts: this.q(

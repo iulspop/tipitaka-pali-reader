@@ -24,3 +24,14 @@ test("warm demand bypasses generation and the configured ceiling holds", async (
   assert.equal(cold.peak, 5);
   await assert.rejects(replay({ listeners: 10, slots: 6 }));
 });
+
+test("delayed delivery after abandonment spends no credits", async () => {
+  const result = await replay({
+    listeners: 10,
+    burst: 10,
+    dispatch: 14000,
+    patience: 1000,
+  });
+  assert.equal(result.abandoned, 10);
+  assert.equal(result.credits, 0);
+});
