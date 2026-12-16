@@ -321,3 +321,13 @@ The 37 Worker tests passed, including expired and renewed offers after restart. 
 | Reader | `1282dd6` | `efdbced0-7af4-48e0-b001-14c1853f17f7` | `57be2292-ce65-4f80-bdde-f210c3166734` |
 
 No schema or catalog change is required for rollback. Follow the existing drain procedure for the audio service.
+
+### Five concurrent recording publications
+
+Run `cd tools/audio && node --test burst.test.mjs publication.test.mjs` with the installed Node dependencies. The Miniflare test uses local D1, R2, SQLite Durable Objects and the Worker HTTP and queue handlers. It captures the emulator's serialized queue deliveries and dispatches the tickets concurrently to the production handler in a test-only wrapper. All outbound synthesis is mocked.
+
+Before the fix, one of five simultaneous automatic catalog writes failed with `Concurrent publication`. Recovery required redelivery. Commit `abe2add` allows up to five conditional writes for automatic additions. Each conflict rereads the catalog. If the target edition changed, rebuild the manifest with the latest preferred recording first. If another edition changed, reuse the staged manifest. Updates pinned to a specific source ETag still fail immediately on conflict. Persistent contention still falls back to the existing publication recovery path. No synthesis call occurs inside a merge.
+
+The run issued 1,000 cold HTTP requests for ten short bilingual editions in 20 waves of 50 requests. Five mock calls were held open while 950 more listeners joined the ten shared jobs. Their local request latency p95 was 171 ms. The first five tickets were each delivered twice. Peak simultaneous calls were five, with ten distinct provider calls and ten D1 attempts overall. Two waves of five release handlers published all ten editions with no pending releases. With paid work disabled and the budget set to zero, all ten recordings replayed through the compatibility endpoint and immutable GET with identical bytes, correct edition and language timings, and no further calls. The separate same-edition race preserved all five additions and the original preferred asset. All 39 audio tests passed. These are local request measurements with synthetic media. They do not predict provider speed, live queue timing or the capacity for 1,000 simultaneous distinct starts.
+
+Cloudflare reported 100% traffic to audio Worker `8afd75fc-6dbe-4a17-baf0-21c73d84a7e5`. Live verification matched one migration sample in each of 15 editions. The dashboard required authentication and reported one configured slot, a ceiling of five, no daily budget and no pending or overdue releases. The prior audio version is `98b46ac1-2d96-4990-8f36-a3fddcab5b08`. Follow the drain procedure before rollback. No data migration is involved.
