@@ -9,7 +9,7 @@ import {
   loadMap,
   read as readDigest,
 } from "./publication.mjs";
-import { pool, scheduler } from "./pool.mjs";
+import { pool, scheduler, streamEnabled, streamLimit } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
 import { batches, splitInput, missingRun } from "./batches.mjs";
 import { deliver, publicAsset } from "./delivery.mjs";
@@ -243,7 +243,12 @@ async function consume(env, ticket) {
           await emit(frame);
         };
       }
-      if (!trial && !revision && !length && env.STREAM_EDITION === claim.doc) {
+      if (
+        !trial &&
+        !revision &&
+        !length &&
+        streamEnabled(env, claim.doc, text.length)
+      ) {
         const batch = batchFor(doc, index, span);
         const groups = doc.groups.slice(batch.start, batch.end);
         if (groups.length > 1 && groups.join("\n\n") === text) {
@@ -343,9 +348,7 @@ async function serve(request, env, ctx) {
           ? Number(searchParams.get("after"))
           : null,
         part:
-          env.STREAM_EDITION && /^\d{1,4}-\d{1,4}$/.test(part)
-            ? part
-            : undefined,
+          streamLimit(env) && /^\d{1,4}-\d{1,4}$/.test(part) ? part : undefined,
       }),
     });
     if (!response.ok) throw Error("Scheduler unavailable");
@@ -471,7 +474,7 @@ async function serve(request, env, ctx) {
   const pending = ["waiting", "running", "offered"].includes(status.state);
   if (
     pending &&
-    env.STREAM_EDITION === id &&
+    streamEnabled(env, id, chars) &&
     !locator[2] &&
     index + 1 < batch.end
   )

@@ -57,6 +57,21 @@ export async function previewResponse(entry, skip) {
   });
 }
 
+// The single-edition switch remains compatible with earlier pilots.
+export function streamLimit(env) {
+  const limit = Number(
+    env?.STREAM_MAX_CHARS ?? (env?.STREAM_EDITION ? 4500 : 0),
+  );
+  return Number.isInteger(limit) && limit > 0 && limit <= 4500 ? limit : 0;
+}
+export function streamEnabled(env, id, chars) {
+  return (
+    chars > 0 &&
+    chars <= streamLimit(env) &&
+    (!env.STREAM_EDITION || env.STREAM_EDITION === id)
+  );
+}
+
 export class CapacityPool {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -807,6 +822,7 @@ export class CapacityPool {
       streaming: {
         protocol: 3,
         edition: this.env?.STREAM_EDITION ?? null,
+        maxChars: streamLimit(this.env),
         comparisonChars: trialDemand("discourse-stream")?.chars ?? null,
       },
       admissions: this.admissions(now),

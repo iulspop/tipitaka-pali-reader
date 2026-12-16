@@ -16,10 +16,8 @@ export default defineConfig({
       CapacityPool: workerExports.durableObject({ storage: "sqlite" }),
     },
     env: {
-      // DHP 221–234 only. Remove this binding to stop new streaming claims.
-      STREAM_EDITION: bindings.text(
-        "d57d45c7e1533c9731c4b92901a9bf568ba12a27c224c4ac2065237d9322796a",
-      ),
+      // Remove to stop new streams. STREAM_EDITION may restrict a rollout.
+      STREAM_MAX_CHARS: bindings.text("3916"),
       POOL: bindings.durableObject({
         worker: "tpr-audio",
         exportName: "CapacityPool",
