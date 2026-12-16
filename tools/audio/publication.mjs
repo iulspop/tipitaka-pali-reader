@@ -115,7 +115,7 @@ export function timing(rows, times, seconds) {
   });
   return { version: 2, seconds, passages };
 }
-async function put(bucket, value) {
+export async function put(bucket, value) {
   const data =
     value instanceof Uint8Array ? value : encode(JSON.stringify(value));
   const key = await hash(data);

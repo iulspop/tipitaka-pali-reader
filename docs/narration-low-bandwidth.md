@@ -131,3 +131,9 @@ The following transport simulation starts on the second audible packet and downl
 | Both | 45,133 | 4.714 s | 3.804 s | 30.17 |
 
 Starting on one packet caused an initial stall in five of six stable Opus simulations. Two audible packets eliminated those stalls in all six, including a repeat with an interruption from second 15 to second 20. The one-packet PCM baseline used 172.8 MB per hour and stalled for 621.17 s at 128 kbps in bilingual mode. These findings support a two-line buffer for generation. Only SN 22.59 has this long-form private generation trace.
+
+### Reader checkpoint, 16 December
+
+Reader version `f905ecf8-f7c8-42bb-954f-dc315ce2093f` deployed the cancellation changes from `fa2ea03`. Both main.dart.js and the service worker matched the local build. A live, unthrottled mobile WebKit check scheduled the first two interleaved SN 22.59 lines in order, starting at 454 ms with no measured gap. Roll back to `0ea70945-1bf2-465f-acc6-88373c0d19ec` if needed.
+
+The separate Worker queue integration remains undeployed. OPUS_PUBLICATION defaults to 0. Local workerd tested opt-in derivatives after a simulated generation with 25 listeners sharing one provider call. The regular manifest retained the PCM master. Before enabling the switch, verify concurrent rebases, stale selectors and recovery, then connect the incremental receipt path to the reader. Existing live generation continues to deliver PCM.

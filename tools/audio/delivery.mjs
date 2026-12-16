@@ -62,6 +62,15 @@ export async function deliver(request, env, ctx) {
     // Publication or rollback changes that key, invalidating stale variants.
     if (manifest && url.searchParams.get("audio") === "opus") {
       try {
+        if (env.OPUS_PUBLICATION === "1") {
+          const obj = await env.AUDIO.get("private/opus/" + id);
+          const selected = obj && (await obj.json());
+          if (
+            selected?.master === manifest &&
+            /^[0-9a-f]{64}$/.test(selected.variant)
+          )
+            return Response.json({ manifest: selected.variant }, { headers });
+        }
         const variants = await env.AUDIO.get("v2/opus-current");
         const selected = variants && (await variants.json())[manifest];
         if (typeof selected === "string" && /^[0-9a-f]{64}$/.test(selected))

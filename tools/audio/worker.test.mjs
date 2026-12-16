@@ -14,9 +14,14 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     peak = 0;
   const mf = new Miniflare({
     modules: true,
-    scriptPath: "worker.mjs",
+    scriptPath: "edge.mjs",
+    script: readFileSync("edge.mjs", "utf8").replace(
+      "@evan/opus/wasm/opus.wasm",
+      "./node_modules/@evan/opus/wasm/opus.wasm",
+    ),
+    modulesRules: [{ type: "CompiledWasm", include: ["**/*.wasm"] }],
     compatibilityDate: "2026-07-30",
-    bindings: { ELEVENLABS_API_KEY: "fake" },
+    bindings: { ELEVENLABS_API_KEY: "fake", OPUS_PUBLICATION: "1" },
     durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
     d1Databases: ["DB"],
     r2Buckets: ["AUDIO"],
@@ -198,6 +203,34 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   assert(rev, "No published recording");
   const manifest = await (await bucket.get("v2/" + rev)).json();
   const entry = manifest.entries[1][0];
+  const document = async (query = "") =>
+    (
+      await mf.dispatchFetch("https://audio.test/v2/documents/" + id + query)
+    ).json();
+  let variant;
+  for (let tries = 0; tries < 100; tries++) {
+    const response = await document("?audio=opus");
+    if (response.manifest !== rev) {
+      variant = response.manifest;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  assert(variant, "No Opus variant");
+  assert.deepEqual(await document(), { manifest: rev });
+  const opusManifest = await (await bucket.get("v2/" + variant)).json();
+  for (const row of opusManifest.entries) {
+    const [[digest, count]] = row[0].opus;
+    const packet = Buffer.from(
+      await (await bucket.get("v2/" + digest)).arrayBuffer(),
+    );
+    assert.equal(packet.readUInt32LE(), count);
+    assert.equal(packet.toString("ascii", 968, 972), "OggS");
+    assert.equal(createHash("sha256").update(packet).digest("hex"), digest);
+    delete row[0].opus;
+  }
+  assert.deepEqual(opusManifest, manifest);
+  assert.equal(calls.length, 1);
   assert.equal(
     entry.audio,
     createHash("sha256").update(Buffer.alloc(2000000, 3)).digest("hex"),

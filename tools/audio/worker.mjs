@@ -11,6 +11,7 @@ import {
 } from "./publication.mjs";
 import { pool, scheduler, streamEnabled, streamLimit } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
+import { publishOpus } from "./opus-publication.mjs";
 import { batches, splitInput, missingRun } from "./batches.mjs";
 import { deliver, publicAsset } from "./delivery.mjs";
 import {
@@ -134,6 +135,11 @@ async function publishedWhileWaiting(
 }
 
 async function consume(env, ticket) {
+  // Delivery-only messages must never reach the paid claim path.
+  if (ticket?.kind === "compact") {
+    if (env.OPUS_PUBLICATION === "1") await publishOpus(env, ticket);
+    return;
+  }
   // A replay only has permission to publish existing masters. Never pass
   // its token to the paid claim path, even if the recipe changes.
   if (ticket?.kind === "release") {
@@ -216,6 +222,21 @@ async function consume(env, ticket) {
         missing,
         selector.etag,
       );
+    }
+    if (env.OPUS_PUBLICATION === "1") {
+      // Keep transcoding out of the scheduler lease and publication retry.
+      // An unavailable queue leaves PCM live and can be backfilled later.
+      try {
+        await env.JOBS.send({
+          kind: "compact",
+          doc: ticket.doc,
+          release: ticket.release,
+          start: batch.start,
+          end: batch.end,
+        });
+      } catch {
+        console.warn({ event: "opus_enqueue_failed" });
+      }
     }
     return;
   }

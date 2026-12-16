@@ -9,7 +9,7 @@ import {
 export default defineConfig({
   worker: {
     name: "tpr-audio",
-    entrypoint: "./worker.mjs",
+    entrypoint: "./edge.mjs",
     compatibilityDate: "2026-09-21",
     observability: { enabled: true, traces: { enabled: true } },
     exports: {
@@ -17,6 +17,8 @@ export default defineConfig({
     },
     env: {
       // Remove to stop new streams. STREAM_EDITION may restrict a rollout.
+      // Set to "1" to publish and select generated Opus variants on opt-in requests.
+      OPUS_PUBLICATION: bindings.text("0"),
       STREAM_MAX_CHARS: bindings.text("4500"),
       POOL: bindings.durableObject({
         worker: "tpr-audio",

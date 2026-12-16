@@ -34,6 +34,12 @@ export default {
         const modules = {};
         let mainModule;
         for (const file of Object.values(files)) {
+          if (file.type === "asset" && file.fileName.endsWith(".wasm")) {
+            modules[file.fileName] = { type: "wasm" };
+            await mkdir(dir + "/assets", { recursive: true });
+            await writeFile(dir + "/" + file.fileName, file.source);
+            continue;
+          }
           if (file.type !== "chunk") continue;
           if (file.isEntry) mainModule = file.fileName;
           modules[file.fileName] = { type: "esm" };
