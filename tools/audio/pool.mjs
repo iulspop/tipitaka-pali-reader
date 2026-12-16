@@ -526,6 +526,36 @@ export class CapacityPool {
       seconds: row.state === "waiting" ? this.estimate(job, now) : null,
     };
   }
+  // Once a receipt exists, a burst joining the same fresh demand needs no
+  // maintenance pass. Use the same two-second window as waiting polls. New
+  // priorities, stale heartbeats and expired offers take the full path.
+  recentJoin({ job, priority }, now) {
+    const row = this.q(
+      `SELECT state,receipt,chars FROM jobs JOIN polls USING(job)
+       LEFT JOIN foreground ON foreground.job=jobs.job AND intent=?
+       WHERE jobs.job=? AND priority<=? AND expires>=?
+       AND (?=2 OR until_ms>=?)
+       AND (state='waiting' OR (state IN ('running','offered') AND deadline>?))`,
+      priority,
+      job,
+      priority,
+      now + heartbeat - 2000,
+      priority,
+      now + heartbeat - 2000,
+      now,
+    )[0];
+    if (!row) return null;
+    const { state, receipt } = row;
+    if (state === "running") return { state, receipt, seconds: null };
+    const limits = this.limits(now);
+    if (limits.paused || limits.remaining < row.chars)
+      return { state: "paused" };
+    return {
+      state,
+      receipt,
+      seconds: state === "waiting" ? this.estimate(job, now, limits) : null,
+    };
+  }
   renew({ receipt, priority }, now) {
     const row = this.q(
       `SELECT jobs.job,state,chars,expires,priority,deadline,until_ms FROM polls JOIN jobs USING(job)
@@ -1103,6 +1133,10 @@ export class CapacityPool {
           }
       }
       return Response.json(status);
+    }
+    if (op === "/enter") {
+      const shared = this.recentJoin(body, now);
+      if (shared) return Response.json(shared);
     }
     if (op === "/measure") return Response.json(this.measure(body, now));
     this.expire(now);

@@ -1359,3 +1359,87 @@ test("repeated shared groups keep separate selectors and lose transient bytes on
     0,
   );
 });
+
+test("a burst of identical arrivals shares waiting and offered work without repeated queue maintenance", async (t) => {
+  const { pool: p } = fixture(t);
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
+  const sent = [];
+  p.env.JOBS = { sendBatch: async (items) => sent.push(...items) };
+  let reads = 0,
+    alarm = null;
+  p.ctx.storage.getAlarm = async () => {
+    reads++;
+    return alarm;
+  };
+  p.ctx.storage.setAlarm = async (at) => {
+    alarm = at;
+  };
+  const join = async (job, priority = 1) =>
+    (
+      await p.fetch(
+        new Request("https://pool/enter", {
+          method: "POST",
+          body: JSON.stringify({
+            ...demand(job, priority),
+            owner: "listener" + now,
+          }),
+        }),
+      )
+    ).json();
+  const first = await join("first");
+  const second = await join("second");
+  assert.equal(first.state, "offered");
+  assert.equal(second.state, "waiting");
+  const changes = () => p.q("SELECT total_changes() n")[0].n;
+  const before = changes();
+  const beforeReads = reads;
+  for (let i = 0; i < 1000; i++) {
+    now++;
+    const job = i % 2 ? "first" : "second";
+    assert.deepEqual(await join(job, i % 3 ? 1 : 2), i % 2 ? first : second);
+  }
+  t.diagnostic(
+    `1,000 joins: ${changes() - before} SQLite changes, ${reads - beforeReads} alarm reads`,
+  );
+  assert.equal(sent.length, 1);
+  assert.equal(changes(), before);
+  assert.equal(reads, beforeReads);
+  // A stall still promotes immediately and can take the unclaimed seat.
+  assert.equal((await join("second", 0)).receipt, second.receipt);
+  assert.equal(p.claim(sent[0].body, now), null);
+  const [offer] = p.offer(now);
+  assert.equal(offer.job, "second");
+  assert(p.claim(offer, now));
+  assert.equal((await join("second", 0)).state, "running");
+  assert.equal(p.status(now).usage.attempts, 1);
+  now += 31000;
+  assert.notEqual((await join("first")).receipt, first.receipt);
+});
+
+test("shared joins recheck live budget, intent freshness and claim deadlines after restart", (t) => {
+  const { pool: p, restart } = fixture(t);
+  const start = demand("shared");
+  p.enter(start, 0);
+  const waiting = p.progress(start.job, 0);
+  const q = restart();
+  assert.deepEqual(q.recentJoin(start, 2000), waiting);
+  assert.equal(q.recentJoin(start, 2001), null);
+  assert.equal(q.recentJoin({ ...start, priority: 0 }, 500), null);
+  q.configure({ capacity: 1, budget: 49, enabled: true }, 501);
+  assert.deepEqual(q.recentJoin(start, 502), { state: "paused" });
+  q.configure({ capacity: 1, budget: null, enabled: true }, 503);
+  const [ticket] = q.offer(504);
+  assert.equal(q.recentJoin(start, 505).state, "offered");
+  q.enter(start, 30000 - 1);
+  assert.equal(q.recentJoin(start, 30504), null);
+  q.expire(30504);
+  const [newTicket] = q.offer(30505);
+  assert.notEqual(newTicket.token, ticket.token);
+  assert(q.claim(newTicket, 30506));
+  q.enter(start, 690505);
+  assert.equal(q.recentJoin(start, 690505).state, "running");
+  assert.equal(q.recentJoin(start, 690506), null);
+  q.expire(690506);
+  assert.equal(q.enter(start, 690507).state, "uncertain");
+});
