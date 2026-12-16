@@ -1099,6 +1099,34 @@ All nine WebKit MP3 windows had the same 576-sample delay. Scheduling independen
 
 ### Independently encoded Opus groups
 
-The study now defaults to **Opus · split**. FFmpeg with libopus encodes the two source groups independently at 64 kbps. The browser decodes each file separately and joins the decoded samples directly. Six additional comparisons passed across the same three openings and two browser profiles. All 36 timing anchors aligned to the original sample and all six pairs preserved both group lengths. Combined size was 17.8–18.4% of WAV.
+Choose **Opus · split** for the unmodified decoder output. FFmpeg with libopus encodes the two source groups independently at 64 kbps. The browser decodes each file separately and joins the decoded samples directly. Six additional comparisons passed across the same three openings and two browser profiles. All 36 timing anchors aligned to the original sample and all six pairs preserved both group lengths. Combined size was 17.8–18.4% of WAV.
 
 The SN 1.1 join at 22.12 s deserves listening review. The absolute change between adjacent samples increased from 0.0210 full scale in PCM to 0.0400 in Chrome and 0.0412 in WebKit. The other two joins stayed below 0.0002. A sample discontinuity alone cannot establish whether a click is audible. Start with SN 1.1 and **Center on join**. Keep the original available for direct comparison.
+
+### Preserving passage edges
+
+The local comparison now starts with **Opus · PCM edges**. Each independent Opus group carries an extra 964 bytes comprising a little-endian sample count and the original first and last 240 signed 16-bit samples. At each end preserve 5 ms of PCM and blend into the decoder output over the next 5 ms with a raised cosine. This preserves the original boundary even after a seek to an independently downloaded group. The SN 1.1 opening now measures 0.0210266 full scale at the join in both engines, matching PCM. Any discontinuity already in the original remains.
+
+Run these from the repository root with FFmpeg, libopus, the ignored migration snapshot, the baseline files and the two Playwright browsers available.
+
+```sh
+node tools/audio/codec-study.mjs
+node tools/audio/check-study.mjs
+node tools/audio/audit-opus.mjs
+```
+
+All 30 browser comparisons passed, including a synthetic check for the two mirrored fades, unchanged interior samples and rejection of invalid lengths. The broader test traversed every unique preferred and alternate group in the migration snapshot. It verified the SHA-256 of each manifest and group, encoded the source PCM once, and decoded the result in both browser engines. The local output is `build/narration/quality/opus-audit.json`.
+
+| Measurement | Result |
+| --- | ---: |
+| Unique groups | 292 |
+| Original audio | 6,949.6 seconds |
+| PCM bytes | 333,580,800 |
+| Opus bytes including both edges and sample count | 60,260,129 |
+| Audio byte savings | 81.94% |
+| Exact lengths across both browsers | 584 of 584 |
+| Maximum absolute sample error in outer 5 ms before / after restoration | 0.07959 / 0 |
+| Speech windows with a measured timing shift | 0 of 1,752 |
+| Lowest normalized correlation in those windows | 0.99626 |
+
+The byte comparison excludes shared timing maps, transport headers and HTML base64 overhead. Window correlation measures timing at selected high-energy points. It cannot prove pronunciation, subjective quality or the absence of other artifacts. This is a local delivery experiment only. Retain PCM as the master and production format pending listening and physical device checks.

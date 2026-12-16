@@ -1,6 +1,6 @@
 // Run from the repository root after baseline.mjs. Keep all audio in ignored build output.
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { encodePreview } from "./opus-preview.mjs";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 const root = "build/narration/";
@@ -30,31 +30,7 @@ for (const [name, title] of [
           createHash("sha256").update(data.subarray(pos, end)).digest("hex"),
           row.sha256,
         );
-        clips.separate.push(
-          execFileSync(
-            "ffmpeg",
-            [
-              "-loglevel",
-              "error",
-              "-f",
-              "s16le",
-              "-ar",
-              "24000",
-              "-ac",
-              "1",
-              "-i",
-              "pipe:0",
-              "-c:a",
-              "libopus",
-              "-b:a",
-              "64k",
-              "-f",
-              "opus",
-              "pipe:1",
-            ],
-            { input: data.subarray(pos, end) },
-          ).toString("base64"),
-        );
+        clips.separate.push(encodePreview(data.subarray(pos, end)));
         pos = end;
       }
       assert.equal(pos, data.length);

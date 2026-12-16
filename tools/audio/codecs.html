@@ -102,6 +102,7 @@
   <div class="row">
     <select aria-label="Recording" id="work"></select>
     <select aria-label="Compression" id="codec">
+      <option value="edges">Opus · PCM edges</option>
       <option value="separate">Opus · split</option>
       <option value="opus">Opus · whole</option>
       <option value="m4a">AAC</option>
@@ -138,6 +139,30 @@
     const files = __PRIVATE_CLIPS__;
     const $ = (id) => document.getElementById(id);
     const hz = 24000;
+    // Preserve the outer 5 ms exactly. Blend the next 5 ms without
+    // moving timestamps, inserting silence or reading another passage.
+    function restoreEdges(samples, encoded) {
+      const raw = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+      const view = new DataView(raw.buffer);
+      if (
+        raw.length !== 964 ||
+        samples.length < 480 ||
+        view.getUint32(0, true) !== samples.length
+      )
+        throw Error("Invalid Opus edges");
+      for (let i = 0; i < 240; i++) {
+        const weight =
+          i < 120 ? 1 : (1 + Math.cos((Math.PI * (i - 120)) / 119)) / 2;
+        for (const [dest, src] of [
+          [i, i],
+          [samples.length - 1 - i, 479 - i],
+        ]) {
+          const original = view.getInt16(4 + 2 * src, true) / 32768;
+          samples[dest] += weight * (original - samples[dest]);
+        }
+      }
+      return raw.length;
+    }
     async function decode(data) {
       if (Array.isArray(data)) {
         const [first, second] = await Promise.all(data.map(decode));
@@ -152,6 +177,11 @@
           ms: first.ms + second.ms,
           bytes: first.bytes + second.bytes,
         };
+      }
+      if (typeof data === "object") {
+        const clip = await decode(data.ogg);
+        clip.bytes += restoreEdges(clip.samples, data.edges);
+        return clip;
       }
       const ctx = new OfflineAudioContext(1, 1, hz);
       const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
@@ -336,7 +366,13 @@
       try {
         const [a, b] = await Promise.all([
           decode(item.clips.wav),
-          decode(item.clips[format]),
+          decode(
+            format === "edges"
+              ? item.clips.separate
+              : format === "separate"
+                ? item.clips.separate.map((part) => part.ogg)
+                : item.clips[format],
+          ),
         ]);
         if (id !== serial) return;
         const stats = compare(a.samples, b.samples);

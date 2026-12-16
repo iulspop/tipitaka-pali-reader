@@ -29,7 +29,7 @@ for (const [engine, profile, options] of [
     });
     await page.goto(url);
     for (let work = 0; work < 3; work++)
-      for (const ext of ["opus", "mp3", "m4a", "separate"]) {
+      for (const ext of ["opus", "mp3", "m4a", "separate", "edges"]) {
         const result = await page.evaluate(
           ([index, format]) => {
             document.querySelector("#work").selectedIndex = index;
@@ -42,7 +42,11 @@ for (const [engine, profile, options] of [
         assert(!result.error);
         assert(result.correlation > 0.98);
         assert(result.ratio > 0 && result.ratio < 0.25);
-        if (ext === "separate") {
+        if (ext === "separate" || ext === "edges") {
+          if (ext === "edges")
+            assert(
+              Math.abs(result.join.decoded - result.join.original) < 1 / 32768,
+            );
           assert.equal(result.durationDeltaMs, 0);
           assert.deepEqual(result.parts, [
             [0, 0, 0],
@@ -52,6 +56,51 @@ for (const [engine, profile, options] of [
         }
         if (ext === "opus") assert.deepEqual(result.anchors, [0, 0, 0]);
       }
+    const restored = await page.evaluate(() => {
+      // A synthetic constant signal makes every point of the blend observable.
+      const samples = new Float32Array(960);
+      const bytes = new Uint8Array(964);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(0, samples.length, true);
+      for (let i = 0; i < 480; i++)
+        view.setInt16(4 + 2 * i, i < 240 ? 16384 : -16384, true);
+      const encoded = btoa(String.fromCharCode(...bytes));
+      let invalid = 0;
+      for (const [data, edge] of [
+        [samples, encoded.slice(0, -4)],
+        [samples.subarray(0, 959), encoded],
+      ]) {
+        try {
+          restoreEdges(data, edge);
+        } catch {
+          invalid++;
+        }
+      }
+      const untouched = samples.every((x) => x === 0);
+      restoreEdges(samples, encoded);
+      return {
+        invalid,
+        untouched,
+        flat: samples.slice(0, 120).every((x) => x === 0.5),
+        interior: samples.slice(239, -239).every((x) => x === 0),
+        mirrored: samples.every(
+          (x, i) => x === -samples[samples.length - i - 1],
+        ),
+        smooth: samples
+          .slice(120, 240)
+          .every(
+            (x, i) => x <= samples[119 + i] && samples[119 + i] - x < 0.007,
+          ),
+      };
+    });
+    assert.deepEqual(restored, {
+      invalid: 2,
+      untouched: true,
+      flat: true,
+      interior: true,
+      mirrored: true,
+      smooth: true,
+    });
     // Check both signs of a known delay independently of browser codecs.
     const delays = await page.evaluate(() => {
       const a = new Float32Array(48000);
