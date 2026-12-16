@@ -55,6 +55,11 @@ class AudioPlan {
 class _CloudClip {
   late final Future<GeorgeRecording> audio;
   bool generating = false;
+  bool ready = false;
+  bool prefetched = false;
+  String? waiting;
+  late bool Function() current;
+  final fallback = Completer<void>();
 }
 
 class CloudAudio {
@@ -65,9 +70,22 @@ class CloudAudio {
   final _clips = <(AudioPlan, int), _CloudClip>{};
   final generating = ValueNotifier(false);
   _CloudClip? _active;
+  final waiting = ValueNotifier<String?>(null);
+  double _networkSeconds = 2;
+  void useDevice() {
+    final clip = _active;
+    if (clip != null && !clip.fallback.isCompleted) clip.fallback.complete();
+  }
+
+  void _update(_CloudClip clip) {
+    if (identical(_active, clip)) {
+      generating.value = clip.generating;
+      waiting.value = clip.waiting;
+    }
+  }
 
   Future<GeorgeRecording> _load(
-      AudioPlan plan, int group, _CloudClip clip) async {
+      AudioPlan plan, int group, _CloudClip clip, Uint8List? verified) async {
     try {
       GeorgeRecording decode(Uint8List data) {
         final end = 4 + ByteData.sublistView(data).getUint32(0);
@@ -76,6 +94,7 @@ class CloudAudio {
             plan.groups[group], data.sublist(end), times);
       }
 
+      if (verified != null) return decode(verified);
       if (store != null) {
         try {
           final bytes = await store!.group(plan.id, group);
@@ -87,17 +106,43 @@ class CloudAudio {
       }
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
       final check = uri.replace(queryParameters: {'check': '1'});
-      for (var i = 0; i < 60; i++) {
+      final elapsed = Stopwatch()..start();
+      for (var i = 0; elapsed.elapsed.inMinutes < 10; i++) {
+        if (!clip.current() || clip.fallback.isCompleted) {
+          throw const ElevenError('Playback stopped.');
+        }
+        final foreground = identical(clip, _active);
+        final intent =
+            foreground ? (clip.prefetched ? 'stall' : 'start') : 'prefetch';
+        final target = intent == 'start'
+            ? uri
+            : uri.replace(queryParameters: {'intent': intent});
         final response = await client
-            .post(i == 0 ? check : uri)
+            .post(i == 0 ? check : target)
             .timeout(const Duration(minutes: 2));
         if (i == 0 && response.statusCode == 204) {
           clip.generating = true;
-          if (identical(_active, clip)) generating.value = true;
+          _update(clip);
           continue;
         }
         if (response.statusCode == 202) {
-          await Future<void>.delayed(const Duration(seconds: 1));
+          final status =
+              response.bodyBytes.isEmpty ? {} : jsonDecode(response.body);
+          final queued =
+              status['state'] == 'waiting' || status['state'] == 'offered';
+          final seconds = status['seconds'];
+          clip.waiting = queued
+              ? (seconds is int && seconds > 0
+                  ? 'Waiting for George · about ${seconds}s'
+                  : 'Waiting for George…')
+              : null;
+          _update(clip);
+          final delay =
+              queued && seconds is int ? (seconds ~/ 4).clamp(1, 8) : 1;
+          await Future.any([
+            Future<void>.delayed(Duration(seconds: delay)),
+            clip.fallback.future
+          ]);
           continue;
         }
         if (response.statusCode == 404) {
@@ -116,15 +161,28 @@ class CloudAudio {
     throw const ElevenError('George is temporarily unavailable.');
   }
 
-  _CloudClip _get(AudioPlan plan, int group) {
+  _CloudClip _get(AudioPlan plan, int group, bool Function() current,
+      {Uint8List? verified, bool prefetch = false}) {
     final key = (plan, group);
-    if (_clips.containsKey(key)) return _clips[key]!;
-    while (_clips.length >= 3) {
+    final existing = _clips[key];
+    if (existing != null && !existing.fallback.isCompleted) {
+      existing.current = current;
+      return existing;
+    }
+    while (_clips.length >= 5) {
       _clips.remove(_clips.keys.first);
     }
-    final clip = _clips[key] = _CloudClip();
-    clip.audio = _load(plan, group, clip);
+    final clip = _clips[key] = _CloudClip()
+      ..current = current
+      ..prefetched = prefetch;
+    final timer = Stopwatch()..start();
+    clip.audio = _load(plan, group, clip, verified);
     unawaited(clip.audio.then<void>((_) {
+      if (!clip.generating) {
+        _networkSeconds =
+            .7 * _networkSeconds + .3 * timer.elapsedMilliseconds / 1000;
+      }
+      clip.ready = true;
       clip.generating = false;
     }, onError: (Object error) {
       if (identical(_clips[key], clip)) _clips.remove(key);
@@ -136,7 +194,7 @@ class CloudAudio {
   // never trigger another synthesis request or change the loading indicator.
   Future<SpeechPcm?> bufferedSentence(AudioPlan plan, int position) async {
     final clip = _clips[(plan, plan.index[position])];
-    if (clip == null) return null;
+    if (clip == null || !clip.ready) return null;
     try {
       return (await clip.audio).sentence(position);
     } on ElevenError {
@@ -145,19 +203,70 @@ class CloudAudio {
   }
 
   Future<GeorgeRecording> playFrom(
-      AudioPlan plan, int position, bool Function() current) async {
+      AudioPlan plan, int position, bool Function() current,
+      {bool Function(int)? audible,
+      double rate = 1,
+      bool prefetch = true}) async {
     final i = plan.index[position]!;
     // A prefetch may already be generating when playback catches up.
-    final clip = _active = _get(plan, i);
-    generating.value = clip.generating;
+    final clip = _active = _get(plan, i, current);
+    _update(clip);
     try {
-      final recording = await clip.audio;
-      if (current() && i + 1 < plan.groups.length) _get(plan, i + 1);
+      final recording = await Future.any<GeorgeRecording>([
+        clip.audio,
+        clip.fallback.future.then<GeorgeRecording>(
+            (_) => throw const ElevenError('Skipped the wait.'))
+      ]);
+      if (current() && prefetch) {
+        unawaited(
+            _buffer(plan, i, position, recording, current, audible, rate));
+      }
       return recording;
     } finally {
       if (identical(_active, clip)) {
         _active = null;
         generating.value = false;
+        waiting.value = null;
+      }
+    }
+  }
+
+  // Limit paid lookahead to the immediate successor. Additional groups
+  // may come from verified recordings only, up to the playback time target.
+  Future<void> _buffer(
+      AudioPlan plan,
+      int i,
+      int position,
+      GeorgeRecording first,
+      bool Function() current,
+      bool Function(int)? audible,
+      double rate) async {
+    final target = (_networkSeconds * 4 + 8).clamp(12, 50);
+    var buffered = 0.0;
+    var item = first;
+    for (var j = i + 1;
+        j < plan.groups.length && j <= i + 3 && current();
+        j++) {
+      for (final entry in item.bounds.entries) {
+        if (entry.key >= position && (audible?.call(entry.key) ?? true)) {
+          buffered += (entry.value.$2 - entry.value.$1) / SpeechPcm.hz / rate;
+        }
+      }
+      Uint8List? verified;
+      if (j > i + 1) {
+        if (buffered >= target || store == null) return;
+        try {
+          verified = await store!.group(plan.id, j);
+          if (verified == null || !current()) return;
+        } catch (_) {
+          return;
+        }
+      }
+      try {
+        item = await _get(plan, j, current, verified: verified, prefetch: true)
+            .audio;
+      } on ElevenError {
+        return;
       }
     }
   }

@@ -412,7 +412,24 @@ extension _Listening on _WorkspaceState {
     return ValueListenableBuilder<bool>(
         valueListenable: cloudAudio.generating,
         builder: (_, generating, __) => generating
-            ? _GeorgeWait(color: color)
+            ? ValueListenableBuilder<String?>(
+                valueListenable: cloudAudio.waiting,
+                builder: (_, wait, __) =>
+                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Flexible(
+                          child: wait == null
+                              ? _GeorgeWait(color: color)
+                              : FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(wait,
+                                      style: TextStyle(
+                                          color: color, fontSize: 13)))),
+                      if (player)
+                        TextButton(
+                            onPressed: cloudAudio.useDevice,
+                            child: Text('Use device voice',
+                                style: TextStyle(color: color, fontSize: 13)))
+                    ]))
             : FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text('Loading George’s narration…',

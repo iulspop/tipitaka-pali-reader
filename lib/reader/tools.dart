@@ -590,7 +590,11 @@ extension _ReaderTools on _WorkspaceState {
               refresh();
               try {
                 recording = await cloudAudio.playFrom(
-                    plan, position, () => mounted && speechId == id);
+                    plan, position, () => mounted && speechId == id,
+                    prefetch: stopAfterSentence == null,
+                    audible: (pos) =>
+                        languages.contains(pos.isEven ? TtsPlan.pali : 'en'),
+                    rate: math.max(s.speed, Prefs.ttsSpeed));
               } on ElevenError catch (error) {
                 if (!mounted || speechId != id) return;
                 if (stopAfterSentence != null) rethrow;
