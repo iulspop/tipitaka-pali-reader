@@ -265,3 +265,23 @@ Run `node tools/audio/simulate.mjs --pilot`. The first four completed production
 | 10,000 | Ten popular books | 0% | 1 | 1,134 | 10,000 | 1 s | 62 s | 1.2% | 98.7% | 66,720 |
 
 The congested 10,000-listener case illustrates selection bias. A high share of served minutes comes from cache because uncached sessions abandon. Track completion and fallback alongside reuse. Queue percentiles describe served misses, startup includes cache hits. Avoid widening based solely on the reuse percentage.
+
+### Private quality study, 16 December 2026 UTC
+
+The owner approved a maximum of 12,000 submitted characters. All ten fixed George Creative v4 trials completed through the same scheduler. The authenticated ledger showed 10 distinct jobs, 11,638 characters, 5,121 reported credits, 922.96 seconds of audio and no pending release. Each trial reserved one claim, even for provider rejection. All outputs are private. The remainder of the allowance is unused. Do not rerun or extend this study without new authorization.
+
+| Treatment | Characters | Claim to completion | Audio | Reported credits |
+|---|---:|---:|---:|---:|
+| SN 1.1 opening, streamed | 257 | 7.276 s | 21.60 s | 113 |
+| SN 1.1 progressive | 257 / 602 / 1,242 | 5.865 / 11.801 / 24.626 s | 166.40 s | 924 |
+| SN 22.59 progressive opening | 343 / 559 / 1,956 | 6.845 / 14.273 / 42.896 s | 233.04 s | 1,258 |
+| SN 22.59 first stable batch | 3,916 | 76.618 s | 306.96 s | 1,723 |
+| Daily Chanting next two sections | 1,266 / 1,240 | 25.976 / 23.494 s | 194.96 s | 1,103 |
+
+For listening, open `build/narration/quality/listen.html` locally. The page is self-contained and contains private MP3 audio. Never include it in a site build or commit. Select an underlined passage to start two seconds before the join. Switching versions preserves the approximate relative passage position. The SN 1.1 comparison covers all seven groups. The SN 22.59 alternatives are trimmed to the same first 11 groups and Daily Chanting to the first eight available groups, with the original opening shared. The original one-shot timings and cache are preserved. To regenerate the page with FFmpeg and the local snapshots, run `node quality.mjs` in tools/audio. The input logs, timing data, PCM blocks and raw stream arrival trace are in build/narration/quality. The private R2 prefix is `private/trials/george-1/`. The generated report.json contains hashes, frame analysis, duration and join measurements.
+
+SN 1.1 took 162.32 seconds in the original and 166.40 seconds progressively. The matched SN 22.59 opening took 226.12 seconds in the original, 226.34 seconds in the stable batch and 233.04 seconds progressively. The matched Daily Chanting opening was 193.84 seconds with individual groups versus 190.38 seconds with section breaks. The absolute full-scale PCM steps at new progressive joins were below 0.001 for both suttas. Daily Chanting's new section boundaries measured 0.0004 and 0.0025. These signal checks cannot establish natural pauses, pronunciation, perceived continuity or absolute word accuracy. Review the samples before switching any preferred performances.
+
+The [timestamped dialogue stream](https://elevenlabs.io/docs/api-reference/text-to-dialogue/stream-with-timestamps) returned 13 frames for the 257-character opening. The Worker received its first complete audio frame after 711 ms and the last after 5,773 ms. Replaying observed arrivals against a continuous 24 kHz decoder gives 467.5 ms minimum remaining audio before any subsequent frame, without transport from Worker to listener. Streamed and standard requests each produced 21.60 seconds. Character starts matched within 4e-15 seconds, but PCM hashes differed. This is one successful provider-side measurement. Reader startup, buffering under network jitter, long inputs and quality with alternate inputs still need testing. Keep regular production synthesis unchanged.
+
+The study Worker `2856b91e-54ae-4296-b39e-260a80c6cfdb` served 100% of traffic. The temporary authenticated submission endpoint was closed after completion in commit `3967463`, dashboard `c214eb82-b670-4aaf-a642-90c8b75b21a5`. For rollback use the pre-study dashboard and Worker in the credit recovery section. Do not reactivate the temporary submission route. Both Chrome and WebKit played and switched all nine previews across four selections locally. No physical-device or subjective listening verdict is implied.

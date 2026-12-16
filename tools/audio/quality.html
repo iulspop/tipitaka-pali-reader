@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TPR · Listening study</title>
+<style>
+:root{color-scheme:dark;color:#f7efdf;background:#191613;font:16px/1.55 system-ui;--gold:#ffce86;--line:#534739}
+body{max-width:760px;margin:0 auto;padding:clamp(18px,6vw,64px)}
+header{display:flex;align-items:center;justify-content:space-between;text-transform:uppercase;letter-spacing:.16em;color:var(--gold);font-size:12px}
+h1{font:italic clamp(38px,6vw,56px) Georgia;margin:36px 0 8px}
+p,small{color:#cfc0ab}p{margin:0 0 20px}
+button,select{font:inherit;background:none;color:inherit;cursor:pointer;border:1px solid var(--line);padding:10px 15px;border-radius:8px}
+select{min-height:48px;width:100%;background:#28221c;font:22px Georgia;padding:14px}
+button:hover,button:focus-visible{border-color:var(--gold)}
+button[aria-pressed=true]{color:#241a10;background:var(--gold);border-color:transparent}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin:20px 0}
+audio{width:100%;margin-top:10px}
+#markers .join{box-shadow:inset 0 -3px #d6984f}
+#markers button{font-variant-numeric:tabular-nums;font-size:14px}
+section{border-block:1px solid var(--line);margin:24px 0;padding:22px 0 8px}
+strong{font-weight:500;color:var(--gold)}small{display:block}
+</style>
+<header><span>Tipiṭaka · Audio</span><span>Private study</span></header>
+<h1>Listen for the joins</h1>
+<p>Switch versions as you listen. Each follows the same passage, even when George changes pace.</p>
+<select aria-label="Recording" id="pieces"></select>
+<section>
+<strong>George · Creative</strong>
+<nav id="takes" aria-label="Performance"></nav>
+<audio controls preload="metadata"></audio>
+<nav id="markers" aria-label="Passages"></nav>
+<small id="note"></small>
+</section>
+<p>Listen for changes in pitch, pacing and pronunciation as Pāḷi gives way to English. Pay special attention to pauses across recording boundaries.</p>
+<small>Local MP3 previews · Original PCM retained privately. The streaming comparison plays the completed recording, so both versions start immediately.</small>
+<script>
+const items=/*SAMPLES*/;
+const audio=document.querySelector("audio"),pieces=document.querySelector("#pieces"),takes=document.querySelector("#takes"),markers=document.querySelector("#markers"),note=document.querySelector("#note");
+items.forEach((s,i)=>pieces.add(new Option(s.title,i)));
+let version;
+function play(){audio.play().catch(()=>{note.textContent="Press play to continue."})}
+function select(next,reset=false){
+ const resume=!reset&&!audio.paused;
+ let pos=0;
+ if(!reset&&version&&audio.duration){
+ const i=version.starts.findLastIndex(s=>s<=audio.currentTime);
+ const frac=(audio.currentTime-version.starts[i])/((version.starts[i+1]??audio.duration)-version.starts[i]);
+ pos=next.starts[i]+frac*((next.starts[i+1]??next.duration)-next.starts[i]);
+ }
+ version=next;
+ audio.src=next.src;
+ audio.currentTime=pos;
+ if(resume)play();
+ for(const btn of takes.children)btn.setAttribute("aria-pressed",String(btn.textContent===next.label));
+ markers.replaceChildren();
+ next.starts.forEach((s,i)=>{
+ const btn=document.createElement("button");
+ btn.textContent=String(i+1).padStart(2,"0");
+ const join=items[pieces.selectedIndex].breaks.includes(i);
+ if(join)btn.className="join";
+ btn.title="Play passage "+(i+1)+(join?" at a batch boundary":"");
+ btn.onclick=()=>{audio.currentTime=Math.max(0,s-2);play()};
+ markers.append(btn);
+ });
+ note.textContent=next.starts.length>1?"Underlined passages start a new "+(pieces.selectedIndex===2?"section":"progressive batch")+". Tap to hear the two seconds leading into the join.":"Same opening passage, two delivery methods.";
+}
+audio.ontimeupdate=()=>{if(version)Array.from(markers.children).forEach((b,i)=>b.setAttribute("aria-pressed",String(i===version.starts.findLastIndex(s=>s<=audio.currentTime))))};
+pieces.onchange=()=>{
+ const item=items[pieces.selectedIndex];
+ takes.replaceChildren();
+ item.versions.forEach(v=>{
+ const btn=document.createElement("button");btn.textContent=v.label;
+ btn.onclick=()=>select(v);takes.append(btn);
+ });
+ select(item.versions[0],true);
+};
+pieces.onchange();
+</script>
+</html>

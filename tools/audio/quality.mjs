@@ -1,0 +1,205 @@
+// Offline listening comparison. Run from tools/audio with private trial files.
+// No provider, HTTP or publication calls. Never deploy the resulting HTML.
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { trials } from "./trials.mjs";
+const root = "../../build/narration/",
+  dir = root + "quality/";
+const read = (p) => fs.readFileSync(dir + p);
+const json = (p) => JSON.parse(read(p));
+const digest = (b) => createHash("sha256").update(b).digest("hex");
+const release = JSON.parse(fs.readFileSync(root + "release/index.json"));
+function object(hash) {
+  const data = fs.readFileSync(root + "release/" + hash);
+  assert.equal(digest(data), hash);
+  return data;
+}
+const result = { attempts: [], comparisons: [] };
+const clips = {};
+for (const [name, [id, start, end, chars]] of Object.entries(trials)) {
+  const log = json(name + ".json"),
+    take = json(name + ".take");
+  assert.equal(log.state, "done");
+  assert.equal(log.chars, chars);
+  assert.equal(take.starts.length, chars);
+  const pcm = Buffer.concat(
+    Array.from({ length: Math.ceil(take.size / 1572864) }, (_, i) =>
+      read(name + ".pcm" + i),
+    ),
+  );
+  assert.equal(pcm.length, take.size);
+  assert.equal(log.duration, pcm.length / 48000);
+  assert(
+    take.starts.every(
+      (v, i) =>
+        Number.isFinite(v) &&
+        v >= 0 &&
+        v <= log.duration + 0.1 &&
+        (!i || v >= take.starts[i - 1]),
+    ),
+  );
+  const groups = JSON.parse(fs.readFileSync("catalog/" + id)).slice(start, end);
+  let pos = 0;
+  clips[name] = groups.map((g, i) => {
+    const left = pos;
+    pos += g.length + 2;
+    const cut = (j) =>
+      Math.round(12000 * (take.starts[j] + take.starts[j - 2])) * 2;
+    return pcm.subarray(
+      i ? cut(left) : 0,
+      i === groups.length - 1 ? pcm.length : cut(pos),
+    );
+  });
+  assert(Buffer.concat(clips[name]).equals(pcm));
+  result.attempts.push({ ...log, sha256: digest(pcm) });
+}
+const { data, arrivals } = json("frames.json");
+let end = 0,
+  received = 0,
+  first = null,
+  margin = Infinity;
+const samples = [];
+for (const line of data.split("\n")) {
+  end += line.length + 1;
+  if (!line.trim()) continue;
+  const bytes = Buffer.from(JSON.parse(line).audio_base64, "base64");
+  const ms = arrivals.find(([, length]) => length >= end - 1)[0];
+  if (first === null) first = ms;
+  else margin = Math.min(margin, received / 48 - (ms - first));
+  received += bytes.length;
+  samples.push(bytes);
+}
+assert(Buffer.concat(samples).equals(clips["crossing-stream"][0]));
+const a = clips["crossing-1"][0],
+  b = clips["crossing-stream"][0];
+let dot = 0,
+  xx = 0,
+  yy = 0;
+for (let i = 0; i < Math.min(a.length, b.length); i += 2) {
+  const x = a.readInt16LE(i),
+    y = b.readInt16LE(i);
+  dot += x * y;
+  xx += x * x;
+  yy += y * y;
+}
+const streamStarts = json("crossing-stream.take").starts;
+result.stream = {
+  first,
+  last: arrivals.at(-1)[0],
+  frames: samples.length,
+  margin,
+  correlation: dot / Math.sqrt(xx * yy),
+  maxAlignmentDelta: Math.max(
+    ...json("crossing-1.take").starts.map((t, i) =>
+      Math.abs(t - streamStarts[i]),
+    ),
+  ),
+};
+const items = [];
+function compare(title, name, count, choices) {
+  const [id] = trials[name];
+  const manifest = JSON.parse(object(release.documents[id]));
+  const original = manifest.entries.slice(0, count).map(([entry]) => {
+    const data = object(entry.asset);
+    return data.subarray(4 + data.readUInt32BE());
+  });
+  const versions = [];
+  for (const [label, list] of Object.entries(choices)) {
+    const groups = list
+      .flatMap((n) =>
+        n === "original"
+          ? original
+          : n === "opening"
+            ? [original[0]]
+            : clips[n],
+      )
+      .slice(0, count);
+    assert.equal(groups.length, count);
+    let elapsed = 0;
+    const joins = groups.map((b, i) => {
+      const start = elapsed;
+      elapsed += b.length / 48000;
+      return {
+        start,
+        step: i
+          ? Math.abs(
+              groups[i - 1].readInt16LE(groups[i - 1].length - 2) -
+                b.readInt16LE(),
+            ) / 32768
+          : 0,
+      };
+    });
+    const pcm = Buffer.concat(groups);
+    const audio = execFileSync(
+      "ffmpeg",
+      [
+        "-loglevel",
+        "error",
+        "-f",
+        "s16le",
+        "-ar",
+        "24000",
+        "-ac",
+        "1",
+        "-i",
+        "pipe:0",
+        "-b:a",
+        "112k",
+        "-f",
+        "mp3",
+        "pipe:1",
+      ],
+      { input: pcm, maxBuffer: 32 * 1024 * 1024 },
+    );
+    versions.push({
+      label,
+      duration: elapsed,
+      starts: joins.map((j) => j.start),
+      src: "data:audio/mpeg;base64," + audio.toString("base64"),
+    });
+    result.comparisons.push({ title, label, seconds: elapsed, joins });
+  }
+  const breaks = [];
+  let previous = 0;
+  for (const n of Object.values(choices).at(-1).slice(0, -1)) {
+    previous += n === "opening" ? 1 : clips[n].length;
+    if (previous < count) breaks.push(previous);
+  }
+  items.push({ title, versions, breaks });
+}
+compare("SN 1.1 · Crossing the Flood", "crossing-1", 7, {
+  "One shot": ["original"],
+  Progressive: ["crossing-1", "crossing-2", "crossing-3"],
+});
+compare("SN 22.59 · Opening", "discourse-1", 11, {
+  "One shot": ["original"],
+  Stable: ["discourse-stable"],
+  Progressive: ["discourse-1", "discourse-2", "discourse-3"],
+});
+compare("Daily Chanting · Opening", "daily-2", 8, {
+  "Individual groups": ["original"],
+  "Section breaks": ["opening", "daily-2", "daily-3"],
+});
+compare("SN 1.1 · First passage", "crossing-stream", 1, {
+  Standard: ["crossing-1"],
+  Streaming: ["crossing-stream"],
+});
+fs.writeFileSync(dir + "report.json", JSON.stringify(result, null, 2));
+fs.writeFileSync(
+  dir + "listen.html",
+  fs
+    .readFileSync("quality.html", "utf8")
+    .replace("/*SAMPLES*/", () => JSON.stringify(items)),
+);
+console.log(result.stream);
+console.table(result.attempts.map(({ sha256, ...r }) => r));
+console.table(
+  result.comparisons.map(({ title, label, seconds, joins }) => ({
+    title,
+    label,
+    seconds,
+    step: Math.max(...joins.map((j) => j.step)),
+  })),
+);
