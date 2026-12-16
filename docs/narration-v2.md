@@ -7,13 +7,13 @@ Flutter stays the sole reader. George Creative records the bilingual performance
 | Stage | Acceptance gate | Evidence so far |
 |---|---|---|
 | Quality | Compare SN 1.1, SN 22.59 and Daily Chanting. Require listening review before replacing a preferred take. | Cached samples and batch plans below |
-| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | Flutter timing source exported for fixtures |
-| Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Pending |
-| Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Pending |
-| Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Pending |
-| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Pending |
-| Scale | Simulate 1k and 10k daily users independently of peak sessions, 0–20% initial reuse, popular and distinct demand. Report stalls, waits and costs. | Pending |
-| Rollout | Pilot before expansion. Verify live versions, playback and rollback. Retest iOS selection, follow, locate, repeat, continuous playback, preferences and video export. | V1 remains live |
+| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 masters migrated and 15 plans activated |
+| Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
+| Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Resume pending |
+| Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Adaptation pending |
+| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Review and analytics pending |
+| Scale | Simulate 1k and 10k daily users independently of peak sessions, 0–20% initial reuse, popular and distinct demand. Report stalls, waits and costs. | Capacity scenarios below |
+| Rollout | Pilot before expansion. Verify live versions, playback and rollback. Retest iOS selection, follow, locate, repeat, continuous playback, preferences and video export. | Cached pilot widened. Physical iOS pending |
 
 Keep catalog addresses and edition identifiers separate from the performance recipe. Hash the exact synthesis input plus recipe for reuse. Record a separate digest of actual output. Use R2 for masters and immutable delivery objects, D1 for indexes and attempt accounting. The Worker must resolve only publisher-supplied inputs. Use a Durable Object to coordinate provider capacity across requests and queue deliveries. A new start should request a bounded window. Defer speculation when listeners leave or foreground demand grows. Credits and an optional generation budget gate misses only.
 
@@ -70,3 +70,43 @@ Ten Node tests passed with a mocked provider, including 25 simultaneous requests
 ### Incident and rollback gate
 
 On 2026-12-16 UTC the original V1 check query returned cached previews but still enqueued the entire chapter. The Daily Chanting first chapter job matched D1 attempts 173, 174 and 175 at 00:56:43, 00:59:49 and 01:02:55. All returned HTTP 524. The timing and input are consistent with the baseline probe triggering the chain. The total was 28,083 submitted characters. No conclusion about billing is possible from D1. Check ElevenLabs usage before considering any retry. The check-only hotfix a72fd7b9-aec2-43de-8f91-b219e4bdc2da deployed from cc268b1 with an early return on short hits. Both verification scripts now avoid the V1 endpoint entirely. Never roll back to the old check behavior.
+
+
+## Widening and operations
+
+After the SN 22.59 pilot the cached index expanded to 15 plans. The verification script matched one group and its timings per plan. Retain build/narration/before-widen.json as the previous index. Before restoring, check v2/current still matches the release being reversed. Stop if it has since changed. Restore the previous index with a conditional PUT against the checked ETag. Rerun the pilot verification. Paid capacity remains one.
+
+| Live service | Verified version |
+|---|---|
+| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 17348b5e-d025-40d9-b973-b4c7f8e1223b |
+| Audio | 6104a05c-9f65-4eb3-aee6-2bd494764a74 |
+| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 4a877485-1446-458f-ae68-8564bfd456c7 |
+
+Anonymous page and API requests returned 401. Authenticated requests returned 200. Sign in as admin with the separately provisioned password. Rotate ADMIN_PASSWORD through Wrangler if compromised. Disable generation in the console for unexpected spend, unresolved charges or sustained failures. Already claimed attempts may finish. Check queue age, actual usage against the provider, unknown ledger outcomes and available credits before resuming. Re-enable conservatively and verify delivery independently with the GET script. Keep the daily budget blank for unlimited generation within provider billing settings.
+
+Reader tests passed 150 with one skip. Emulated WebKit verified production selection and cached playback with V1 blocked. Two admin unit tests and the mocked Playwright flow passed. The audio suite passed 13 tests including Miniflare and capacity simulation.
+
+## Capacity experiment
+
+Run `node tools/audio/simulate.mjs`. Each simulated listener requests 20 minutes. Arrivals are uniform over a day except the shared case where 10% arrive together at noon across ten books. Peak includes waiting listeners. Distinct sessions each request a different book. A session switches to device speech after 600 seconds waiting for any batch. This patience assumption is only for simulation.
+
+Generation takes 5–9.6 seconds per 25 seconds of bilingual audio rounded up to seconds. Mono assumes twice the source audio per listening minute. Progressive batches use 350, 800, 2,000 then 4,500 characters at 761 characters per bilingual minute. Other scenarios use fixed 25-second units. One batch is requested ahead. Transfer takes one second or 3–30 seconds on slow networks. Linear generation speed, constant transfer per batch, no retries and perfect storage simplify the model. This estimates capacity and excludes Worker CPU, database throughput and actual provider billing.
+
+| Daily | Case | Initial % | Slots | Peak | Completed | Calls | Minutes served | Hit % | Start p95 s | Queue p95 s | Stalled transitions % | Million chars |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1000 | distinct | 0 | 1 | 94 | 43 | 12161 | 4723 | 0 | 590 | 585 | 99.7 | 3.86 |
+| 1000 | progressive | 20 | 10 | 24 | 1000 | 4836 | 20000 | 19.4 | 12 | 0 | 0 | 12.27 |
+| 1000 | distinct | 20 | 1 | 92 | 300 | 13646 | 9305 | 41.7 | 583 | 583 | 57.3 | 4.33 |
+| 1000 | distinct | 20 | 10 | 24 | 1000 | 38688 | 20000 | 19.4 | 11 | 0 | 0 | 12.27 |
+| 1000 | popular | 0 | 1 | 117 | 1000 | 480 | 20000 | 98.6 | 1 | 50 | 1.2 | 0.15 |
+| 1000 | slow | 100 | 1 | 24 | 1000 | 0 | 20000 | 100 | 29 | — | 18.1 | 0.0 |
+| 1000 | mono | 20 | 10 | 24 | 1000 | 38688 | 20000 | 19.4 | 20 | 4 | 1.5 | 24.53 |
+| 10000 | distinct | 0 | 1 | 162 | 29 | 12461 | 2940 | 0 | 599 | 591 | 99.9 | 3.95 |
+| 10000 | progressive | 20 | 10 | 222 | 2005 | 21359 | 68644 | 57.3 | 590 | 569 | 51 | 37.41 |
+| 10000 | distinct | 20 | 1 | 177 | 1990 | 12177 | 42552 | 92.5 | 595 | 591 | 3.8 | 3.86 |
+| 10000 | distinct | 20 | 10 | 860 | 2357 | 120071 | 86362 | 45.6 | 569 | 566 | 53.1 | 38.07 |
+| 10000 | popular | 0 | 1 | 1134 | 10000 | 480 | 200000 | 98.5 | 1 | 76 | 1.5 | 0.15 |
+| 10000 | slow | 100 | 1 | 177 | 10000 | 0 | 200000 | 100 | 29 | — | 17.8 | 0.0 |
+| 10000 | mono | 20 | 10 | 495 | 2312 | 71781 | 66388 | 59.3 | 566 | 548 | 38.4 | 45.52 |
+
+Start and queue percentiles exclude abandoned requests. Hit rate counts served minutes already cached at request time. Heavy abandonment inflates it because warm sessions finish while cold ones leave. Track completion and stalls alongside reuse. Multiply submitted characters by the contracted credits per character and effective cost per credit for an illustrative spend. Reconcile charges with provider reports. Neither one nor ten slots sustains the simulated 10,000 distinct mostly cold sessions. Protect active playback, show waits and offer device speech. Keep the pilot slot setting until live observations and provider capacity justify expansion.

@@ -1,6 +1,6 @@
 # TPR shared narration
 
-The Flutter reader sends an empty POST to `/v1/{catalog sha256}/{group index}?check=1`.
+For published recordings the reader uses immutable V2 GETs. See the [release and recovery guide](../../docs/narration-v2.md). For other groups the Flutter reader sends an empty POST to `/v1/{catalog sha256}/{group index}?check=1`.
 A hit returns audio directly. On a miss the Worker returns 204 without
 synthesizing. The reader then posts to the same path without the query to
 generate audio or join an existing generation (202).
@@ -65,7 +65,7 @@ wrangler deploy --config dist/tpr_audio/wrangler.json
 
 The Worker can serve stored takes without a provider secret. To enable paid
 synthesis, use `wrangler secret put ELEVENLABS_API_KEY --name tpr-audio` with
-a dedicated service credential. TPR imposes no daily character cap. Public
+a dedicated service credential. TPR defaults to no daily character cap. Public
 requests can consume all available credits and trigger any overage billing
 enabled on the provider account. R2 storage and request costs are separate.
 
@@ -76,16 +76,9 @@ platforms. An explicitly empty Dart define retains the earlier voice menu.
 
 ## Playback and recovery
 
-- A cold request generates a short bilingual group and waits for its timestamps.
-  The reader prefetches one group and keeps up to three in memory. A warm
-  request uses the full take when available. Previously buffered groups finish
-  before the switch. One-language playback uses the same recording.
-- Queue jobs start with the requested part of a book, then wrap around. Each
-  take fits 9,500 UTF-16 units unless a single group requires up to 10,000.
-  A changed text, model, voice, settings, or recipe revision gets a fresh key.
-- In-flight reservations suppress duplicates for up to 15 minutes. A reported failure releases the lock and records a sanitized code in attempts.failure. The queue
-  processes one take at a time. Ordinary playback falls back to device speech. Recording reports
-  errors so a failed request cannot silently change the voice in an MP4.
+- A miss joins a shared job for the requested batch. Short texts use one performance. Longer inputs grow progressively toward 4,500 units. No automatic full-volume chain runs.
+- The account Durable Object controls concurrency, optional budget and expiring offers. Reconcile uncertain charges before retrying. Keep the migration and binding through deployments.
+- Playback uses time-based buffering and offers device fallback. Export fails explicitly if the requested voice cannot be delivered.
 - The Worker publishes the timing manifest only after storing all PCM blocks.
   There is no automatic eviction of obsolete takes, previews or orphan blocks.
   Monitor R2 usage and D1 attempts as the catalog grows.
