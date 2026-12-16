@@ -61,6 +61,7 @@ class _CloudClip {
   String? waiting;
   late bool Function() current;
   final fallback = Completer<void>();
+  final promoted = Completer<void>();
 }
 
 class CloudAudio {
@@ -114,6 +115,7 @@ class CloudAudio {
           throw const ElevenError('Playback stopped.');
         }
         final foreground = identical(clip, _active);
+        final canPromote = !foreground && !clip.promoted.isCompleted;
         final intent =
             foreground ? (clip.prefetched ? 'stall' : 'start') : 'prefetch';
         final target = intent == 'start'
@@ -158,7 +160,10 @@ class CloudAudio {
               queued ? (seconds is int ? (seconds ~/ 4).clamp(1, 8) : 3) : 1;
           await Future.any([
             Future<void>.delayed(Duration(seconds: delay)),
-            clip.fallback.future
+            clip.fallback.future,
+            // Wake an outstanding background wait even when promotion
+            // happened during the request. Subsequent stall polls back off.
+            if (canPromote && queued && receipt != null) clip.promoted.future,
           ]);
           continue;
         }
@@ -239,6 +244,9 @@ class CloudAudio {
     final i = plan.index[position]!;
     // A prefetch may already be generating when playback catches up.
     final clip = _active = _get(plan, i, current);
+    if (clip.prefetched && !clip.promoted.isCompleted) {
+      clip.promoted.complete();
+    }
     final memoryHit = clip.ready;
     _update(clip);
     try {

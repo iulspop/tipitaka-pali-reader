@@ -37,13 +37,60 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(sent, ['[60000,25000,1,910,1,1,1500,0]']);
   });
-  for (final cancel in [false, true]) {
-    test('join an existing late prefetch without new demand, cancel=$cancel',
-        () async {
-      final plan = AudioPlan([
+  AudioPlan twoGroups() => AudioPlan([
         Passage(const Place('DN', 1), 'dhamma ' * 40),
         Passage(const Place('DN', 2), 'bhikkhu ' * 40)
       ]);
+
+  Response recording(String text) {
+    final header =
+        utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
+    return Response.bytes([
+      ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+      ...header,
+      ...Uint8List(text.length * 480)
+    ], 200);
+  }
+
+  for (final delayed in [false, true]) {
+    testWidgets(
+        'foreground promotes existing receipt immediately, delayed=$delayed',
+        (tester) async {
+      final plan = twoGroups();
+      final gate = Completer<void>();
+      final requests = <String>[];
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        if (r.url.path.endsWith('/0')) {
+          return recording(plan.groups.first.text);
+        }
+        requests.add('${r.url.query} ${r.body}');
+        if (r.url.query == 'check=1') return Response('', 204);
+        if (delayed) await gate.future;
+        return Response(
+            '{"state":"waiting","seconds":40,"receipt":"shared"}', 202);
+      }));
+      final start = audio.playFrom(plan, 0, () => true);
+      await tester.pump();
+      await start;
+      expect(requests, ['check=1 ', 'intent=prefetch ']);
+      final stalled = audio.playFrom(plan, 2, () => true);
+      gate.complete();
+      await tester.pump();
+      expect(requests, ['check=1 ', 'intent=prefetch ', 'intent=stall shared']);
+      await tester.pump(const Duration(seconds: 7));
+      expect(requests, hasLength(3));
+      final stopped = expectLater(stalled, throwsA(isA<ElevenError>()));
+      audio.useDevice();
+      await tester.pump();
+      await stopped;
+      await tester.pump(const Duration(seconds: 10));
+      expect(requests, hasLength(3));
+    });
+  }
+  for (final cancel in [false, true]) {
+    test('join an existing late prefetch without new demand, cancel=$cancel',
+        () async {
+      final plan = twoGroups();
       expect(plan.groups, hasLength(2));
       final gate = Completer<void>();
       final calls = <int>[];
@@ -52,14 +99,7 @@ void main() {
         final index = int.parse(r.url.pathSegments.last);
         calls.add(index);
         if (index == 1) await gate.future;
-        final text = plan.groups[index].text;
-        final header =
-            utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
-        return Response.bytes([
-          ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
-          ...header,
-          ...Uint8List(text.length * 480)
-        ], 200);
+        return recording(plan.groups[index].text);
       }));
       await audio.playFrom(plan, 0, () => current);
       final next = audio.bufferedSentence(plan, 2);
@@ -133,16 +173,18 @@ void main() {
         requests.add(r);
         if (r.url.path == '/v2/wait') {
           polls++;
-          if (polls == 1)
+          if (polls == 1) {
             return Response('{"state":"running","receipt":"anonymous"}', 202);
+          }
           return Response('', complete);
         }
 
         if (r.url.query == 'check=1') return Response('', 204);
         probes++;
-        if (probes == 1)
+        if (probes == 1) {
           return Response(
               '{"state":"waiting","receipt":"anonymous","seconds":8}', 202);
+        }
         return Response.bytes([
           ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
           ...header,
