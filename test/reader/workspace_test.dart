@@ -711,6 +711,23 @@ void main() {
       await t.pumpAndSettle();
       expect(audio.played, hasLength(2 * languages.length));
       expect(audio.queued, [...audio.played.skip(1), null]);
+      const key = 'reader.resume.M-i:280:1';
+      expect(Prefs.instance.containsKey(key), isFalse);
+      await Prefs.instance.setStringList(
+          key, [AudioPlan(rows).id, rows.last.place.key, languages.last]);
+      final last = audio.played.last;
+      audio.played.clear();
+      for (final finder in [
+        find.byTooltip('More'),
+        find.text('Voice and speed'),
+        find.text('Resume last passage')
+      ]) {
+        await t.ensureVisible(finder);
+        await t.tap(finder);
+        await t.pumpAndSettle();
+      }
+      expect(audio.played.single.bytes, last.bytes);
+      expect(Prefs.instance.containsKey(key), isFalse);
       expect(audio.plays, 0);
       await t.pumpWidget(const SizedBox.shrink());
     });

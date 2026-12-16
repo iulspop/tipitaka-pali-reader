@@ -682,6 +682,15 @@ extension _ReaderTools on _WorkspaceState {
           bool local = false;
           if (voice == Narrator.george && recording != null) {
             lastNarrator = managedAudio ? 'George' : 'ElevenLabs · George';
+            if (cloudGeorge && stopAfterSentence == null) {
+              final current = track!;
+              final key = 'reader.resume.${current.document.place!.key}';
+              unawaited(Prefs.instance.setStringList(key, [
+                current.audioPlan.id,
+                row.place.key,
+                lang
+              ]).catchError((_) => false));
+            }
             await eleven.playGeorge(recording, position, start, rate,
                 (a, b) => highlight(a - start, b - start),
                 continues: position != recording.batch.last,
@@ -773,6 +782,15 @@ extension _ReaderTools on _WorkspaceState {
               stopAfterSentence != null &&
               recording?.batch.last == position) {
             return;
+          }
+          if (cloudGeorge &&
+              stopAfterSentence == null &&
+              !useDevice &&
+              track!.nextAudioPosition(position, languages, _Ending.stop) ==
+                  null) {
+            unawaited(Prefs.instance
+                .remove('reader.resume.${track!.document.place!.key}')
+                .catchError((_) => false));
           }
           heard = true;
         }

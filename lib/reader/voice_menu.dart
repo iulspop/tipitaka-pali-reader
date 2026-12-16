@@ -129,6 +129,7 @@ extension _VoiceMenu on _WorkspaceState {
             }));
     stopPreview();
     if (start != _VoicePage.speed) eleven.stop();
+    if (record == false && mounted) await _resumeReading();
     if (record == true && mounted && lines.isNotEmpty) {
       if (!player) {
         speaking = lines
@@ -493,6 +494,16 @@ extension _VoiceMenu on _WorkspaceState {
           TextButton(
               onPressed: downloadNarration,
               child: const Text('Download available audio')),
+        if (cloudGeorge && _hasResume && lines.isNotEmpty)
+          TextButton(
+              onPressed: () {
+                if (eleven.audio is GestureAudio) {
+                  (eleven.audio as GestureAudio).unlock();
+                }
+                Navigator.of(scaffold.currentContext!, rootNavigator: true)
+                    .pop(false);
+              },
+              child: const Text('Resume last passage')),
         if (cloudGeorge && lines.isNotEmpty) ...[
           rule(),
           TextButton(

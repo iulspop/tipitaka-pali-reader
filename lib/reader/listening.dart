@@ -163,6 +163,42 @@ Future<(List<Passage>, Branch?, Branch)> narrationRows(Corpus corpus, Place at,
 extension _Listening on _WorkspaceState {
   String get _speechLanguage =>
       loc.language.isNotEmpty ? loc.language : loc.companionLanguage;
+  String? get _resumeKey {
+    final key = section?.libraryEntry.place?.key;
+    return key == null ? null : 'reader.resume.$key';
+  }
+
+  bool get _hasResume =>
+      _resumeKey != null && Prefs.instance.containsKey(_resumeKey!);
+
+  Future<void> _resumeReading() async {
+    final key = _resumeKey;
+    if (key == null || lines.isEmpty || !cloudGeorge) return;
+    final saved = Prefs.instance.getStringList(key);
+    if (saved == null || saved.length != 3) return;
+    pause();
+    final id = speechId;
+    try {
+      final target = await _loadTrack(loc.place, id);
+      if (!mounted || id != speechId || key != _resumeKey) return;
+      final index = target.index[saved[1]];
+      if (index == null || target.audioPlan.id != saved[0]) {
+        unawaited(Prefs.instance.remove(key));
+        message('This edition changed. Choose a new starting passage.');
+        return;
+      }
+      playbackLanguage = null;
+      await _moveTo(target, index, id, alignment: .25);
+      if (!mounted || id != speechId) return;
+      player = true;
+      spokenPart = math.max(0, spokenLanguages.indexOf(saved[2]));
+      offset = end = 0;
+      unawaited(play());
+    } catch (_) {
+      if (mounted && id == speechId) message('Could not resume this passage.');
+    }
+  }
+
   int get _position => speaking < lines.length
       ? track?.index[lines[speaking].place.key] ?? 0
       : 0;
