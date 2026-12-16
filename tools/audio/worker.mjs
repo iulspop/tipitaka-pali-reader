@@ -280,6 +280,23 @@ async function serve(request, env) {
     return new Response(null, { status: 404 });
   const id = match[1],
     index = Number(match[2]);
+  // The edition pointer is authoritative even when an old chapter master
+  // or split take is still present. A private draft never changes this path.
+  const current = await read(env, "v2/current");
+  const revision = current?.documents[id];
+  const manifest = revision
+    ? await readDigest(env.AUDIO, "v2/", revision)
+    : null;
+  if (manifest && (manifest.version !== 2 || manifest.edition !== id))
+    throw Error("Incompatible edition");
+  const entries = manifest?.entries ?? [];
+  const preferred = entries[index]?.[0];
+  if (preferred) {
+    if (!/^[0-9a-f]{64}$/.test(preferred.asset)) throw Error("Invalid asset");
+    const obj = await env.AUDIO.get("v2/" + preferred.asset);
+    if (!obj) throw Error("Missing published audio");
+    return new Response(obj.body);
+  }
   const doc = await catalog(env, id);
   if (!doc?.groups[index]) return new Response(null, { status: 404 });
   const group = doc.groups[index];
@@ -299,27 +316,13 @@ async function serve(request, env) {
   }
   let chars = batch.text.length,
     locator = [index];
-  // A previously published group may have been cut from a differently
-  // shaped performance. Resolve that wire before considering a new claim.
+  // Check compatible neighboring groups before paying for a missing run.
   if (!batch.oversize) {
-    const current = await read(env, "v2/current");
-    const revision = current?.documents[id];
-    const manifest = revision
-      ? await readDigest(env.AUDIO, "v2/", revision)
-      : null;
     if (
       manifest &&
-      (manifest.edition !== id ||
-        manifest.performance !== (await hash(JSON.stringify(recipe))))
+      manifest.performance !== (await hash(JSON.stringify(recipe)))
     )
       throw Error("Incompatible edition");
-    const entries = manifest?.entries ?? [];
-    const preferred = entries[index]?.[0];
-    if (preferred) {
-      const obj = await env.AUDIO.get("v2/" + preferred.asset);
-      if (!obj) throw Error("Missing published audio");
-      return new Response(obj.body);
-    }
     const shortWork =
       doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500;
     let sections = [];

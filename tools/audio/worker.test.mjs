@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Miniflare } from "miniflare";
+import { review } from "../narration-admin/src/review.ts";
 
 test("concurrent keyless listeners share one bounded bilingual performance", async (t) => {
   const groups = ["Bhikkhū\n\nMonks", "Ānanda\n\nFriend"];
@@ -259,6 +260,40 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     rev,
   );
   assert.deepEqual(calls, [groups.join("\n\n"), "Aa-nan-da\n\nFriend"]);
+
+  // Exercise the same approval handler used by the dashboard against the
+  // Worker fixture. An older chapter master must not mask a preferred edit.
+  const prefer = async (revision, asset) => {
+    const res = await review(
+      new Request("https://admin.test/api/review", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "prefer",
+          edition: id,
+          revision,
+          group: 1,
+          asset,
+        }),
+      }),
+      bucket,
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()).revision;
+  };
+  const checkPreferred = async (expected) => {
+    for (const path of [1, "1?check=1"]) {
+      const res = await get(path);
+      assert.equal(res.status, 200);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      assert.equal(createHash("sha256").update(bytes).digest("hex"), expected);
+    }
+    assert.equal(calls.length, 2);
+  };
+  await checkPreferred(entry.asset);
+  const approved = await prefer(rev, draft.entry.asset);
+  await checkPreferred(draft.entry.asset);
+  await prefer(approved, entry.asset);
+  await checkPreferred(entry.asset);
 
   const edited = [groups[0], "Only this changed", groups[1]];
   const editRaw = JSON.stringify(edited);
