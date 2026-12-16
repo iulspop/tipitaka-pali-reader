@@ -15,7 +15,8 @@ const { entries } = JSON.parse(
 const longWait = process.argv.includes("--long");
 const published = process.argv.includes("--published");
 import { previewResponse } from "./pool.mjs";
-const adjacent = process.argv.includes("--adjacent");
+const lostPoll = process.argv.includes("--lost-poll");
+const adjacent = lostPoll || process.argv.includes("--adjacent");
 const delta = adjacent || process.argv.includes("--delta");
 const prefix = delta || process.argv.includes("--prefix");
 const early = prefix || process.argv.includes("--early");
@@ -47,6 +48,7 @@ try {
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-store",
   };
+  let lostQuery;
   let polls = 0,
     sent = 0;
   const nextReceipt = crypto.randomUUID();
@@ -85,6 +87,23 @@ try {
     }
     if (url.pathname === "/v2/documents/" + plan) return answer(404);
     if (url.pathname === "/v2/wait" && req.postData() === receipt) {
+      if (lostPoll && polls === 2) {
+        // Fail the first request for the remainder of a playing preview.
+        // The retry can change intent while the first lines play.
+        const state = ["part", "after", "pcm"].map((k) =>
+          url.searchParams.get(k),
+        );
+        if (!lostQuery) {
+          await page.waitForFunction(() => window.started.length >= 2, null, {
+            timeout: 5000,
+          });
+          lostQuery = state;
+          events.push("disconnect");
+          return route.abort("connectionreset");
+        }
+        assert.deepEqual(state, lostQuery);
+        events.push("recovered");
+      }
       if (adjacent && polls === 3) {
         const audio = read(entries[1][0].asset);
         const length = JSON.parse(
@@ -215,6 +234,7 @@ try {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "platform", { get: () => "iPhone" });
     window.started = [];
+    window.schedule = [];
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
       this.disconnect();
@@ -224,6 +244,7 @@ try {
       mute.connect(this.context.destination);
       const result = start.apply(this, args);
       window.started.push(this.buffer.duration);
+      window.schedule.push({ at: args[0], seconds: this.buffer.duration });
       return result;
     };
   });
@@ -259,6 +280,10 @@ try {
     await page.waitForTimeout(100);
   }
   console.log(events, { promotionDelay });
+  if (lostPoll) {
+    for (const name of ["disconnect", "recovered", "enter", "probe"])
+      assert.equal(events.filter((e) => e === name).length, 1);
+  }
   if (adjacent) {
     assert(events.includes("shared"));
     assert(!events.includes("unexpected-reprobe"));
@@ -286,6 +311,15 @@ try {
     scheduledBeforeNext,
     { timeout: adjacent ? 10000 : 5000 },
   );
+  if (lostPoll) {
+    const lines = await page.evaluate(() => window.schedule.slice(0, 4));
+    assert.equal(lines.length, 4);
+    for (let i = 1; i < lines.length; i++)
+      assert(
+        Math.abs(lines[i].at - lines[i - 1].at - lines[i - 1].seconds) < 0.001,
+        "gap after lost poll",
+      );
+  }
   assert.ok(
     adjacent || promotionDelay < 7000,
     "stall should interrupt the eight-second sleep",

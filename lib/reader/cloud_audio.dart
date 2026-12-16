@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -142,10 +143,10 @@ class _CloudClip {
 
   // Keep a single cancellable timer. Attaching a listener to the lifetime
   // fallback future on each poll would retain the entire polling history.
-  Future<void> delay(int seconds, {required bool wakeOnPromotion}) async {
+  Future<void> delay(Duration duration, {required bool wakeOnPromotion}) async {
     if (fallback.isCompleted || (wakeOnPromotion && promoted)) return;
     final wake = _sleeping = Completer<void>();
-    final timer = Timer(Duration(seconds: seconds), wake.complete);
+    final timer = Timer(duration, wake.complete);
     try {
       await wake.future;
     } finally {
@@ -161,12 +162,14 @@ class _CloudClip {
 }
 
 class CloudAudio {
+  final int Function(int) _jitter;
   final String endpoint;
   final http.Client client;
   final NarrationStore? store;
   final Stopwatch Function() stopwatch;
   CloudAudio(this.endpoint, this.client,
-      {this.store, this.stopwatch = Stopwatch.new});
+      {this.store, this.stopwatch = Stopwatch.new, int Function(int)? jitter})
+      : _jitter = jitter ?? Random().nextInt;
   final _clips = <(AudioPlan, int), _CloudClip>{};
   final generating = ValueNotifier(false);
   _CloudClip? _active;
@@ -258,6 +261,8 @@ class CloudAudio {
       var received = 0;
       Uint8List? previous;
       var resume = true;
+      var retried = false;
+      var unknownWaits = 0;
       while (true) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
@@ -279,24 +284,46 @@ class CloudAudio {
             ? uri
             : uri.replace(queryParameters: {'intent': intent});
         final ticket = receipt;
-        final response = ticket == null
-            ? await client
-                .post(needsProbe || overdue ? check : target)
-                .timeout(const Duration(minutes: 2))
-            : await client
-                .post(
-                    Uri.parse('$endpoint/v2/wait').replace(queryParameters: {
-                      'intent': intent,
-                      if (part != null) 'part': part,
-                      if (part != null &&
-                          part.startsWith('0-') &&
-                          !clip.prefetched)
-                        'after': received.toString(),
-                      if (previous != null && resume)
-                        'pcm': previous.length.toString(),
-                    }),
-                    body: ticket)
+        final http.Response response;
+        if (ticket == null) {
+          // Never replay an admission on an ambiguous network failure.
+          response = await client
+              .post(needsProbe || overdue ? check : target)
+              .timeout(const Duration(minutes: 2));
+        } else {
+          final poll = Uri.parse('$endpoint/v2/wait').replace(queryParameters: {
+            'intent': intent,
+            if (part != null) 'part': part,
+            if (part != null && part.startsWith('0-') && !clip.prefetched)
+              'after': received.toString(),
+            if (previous != null && resume) 'pcm': previous.length.toString(),
+          });
+          try {
+            response = await client
+                .post(poll, body: ticket)
                 .timeout(const Duration(seconds: 12));
+            if (!retried &&
+                const {408, 500, 502, 504, 520, 522, 524}
+                    .contains(response.statusCode)) {
+              throw http.ClientException('Narration status unavailable', poll);
+            }
+          } catch (error) {
+            if (retried ||
+                (error is! TimeoutException &&
+                    error is! http.ClientException) ||
+                !clip.current() ||
+                clip.fallback.isCompleted ||
+                (store?.offline() ?? false)) {
+              rethrow;
+            }
+            // One recovery per receipt. Recheck cancellation, promotion
+            // and the prefetch deadline before sending the same handle.
+            retried = true;
+            await clip.delay(Duration(milliseconds: 300 + _jitter(400)),
+                wakeOnPromotion: canPromote);
+            continue;
+          }
+        }
         final held = response.statusCode == 503 || response.statusCode == 429;
         if (ticket != null &&
             (response.statusCode == 204 ||
@@ -308,6 +335,8 @@ class CloudAudio {
           // Completed, expired or rolled back to a server without receipts.
           // Resolve the passage again, including any remaining split pieces.
           receipt = null;
+          retried = false;
+          unknownWaits = 0;
           part = null;
           through = group;
           // An inherited receipt can expire before the next passage.
@@ -376,9 +405,27 @@ class CloudAudio {
                   : 'Waiting for George…')
               : null;
           _update(clip);
-          final delay =
-              queued ? (seconds is int ? (seconds ~/ 4).clamp(1, 8) : 3) : 1;
-          await clip.delay(delay,
+          // A deep queue has no reliable ETA. Back off only on repeated
+          // waits, never while offered or streaming. Spread long polls
+          // across a second while staying inside the 30 s demand lease.
+          if (status['state'] == 'waiting' &&
+              receipt != null &&
+              seconds == null) {
+            unknownWaits++;
+          } else {
+            unknownWaits = 0;
+          }
+          final delay = switch (seconds) {
+            _ when !queued => 1,
+            int eta => (eta ~/ 4).clamp(1, 8),
+            _ when unknownWaits >= 3 => 8,
+            _ when unknownWaits == 2 => 5,
+            _ => 3,
+          };
+          final spread = receipt != null && (delay == 8 || unknownWaits > 0)
+              ? _jitter(1000)
+              : 0;
+          await clip.delay(Duration(milliseconds: delay * 1000 - spread),
               wakeOnPromotion: canPromote && queued && receipt != null);
           continue;
         }

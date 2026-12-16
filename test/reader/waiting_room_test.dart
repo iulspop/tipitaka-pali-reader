@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random, max;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
@@ -482,6 +484,133 @@ void main() {
     });
   }
   final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ me sutaṃ.')]);
+  for (final failure in [
+    'timeout',
+    'disconnect',
+    'gateway',
+    'twice',
+    'skip',
+    'seek'
+  ]) {
+    testWidgets('status recovery preserves the original receipt, $failure',
+        (tester) async {
+      var polls = 0, admissions = 0, current = true;
+      final receipts = <(String, String?)>{};
+      final audio = CloudAudio('https://test', MockClient((request) async {
+        if (request.url.query == 'check=1') return Response('', 204);
+        if (request.url.path != '/v2/wait') {
+          admissions++;
+          return Response(
+              '{"state":"running","receipt":"live","part":"0-14"}', 202);
+        }
+        polls++;
+        receipts.add((request.body, request.url.queryParameters['part']));
+        if (polls == 1) {
+          if (failure == 'timeout') return Completer<Response>().future;
+          if (failure == 'gateway') return Response('', 502);
+          throw ClientException('offline');
+        }
+        if (failure == 'twice') throw ClientException('offline');
+        return recording(plan.groups.single.text);
+      }));
+      final playback = audio.playFrom(plan, 0, () => current);
+      final fails = ['twice', 'skip', 'seek'].contains(failure);
+      final done = expectLater(
+          playback, fails ? throwsA(isA<ElevenError>()) : completes);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      if (failure == 'timeout') await tester.pump(const Duration(seconds: 12));
+      expect(polls, 1);
+      if (failure == 'skip') audio.useDevice();
+      if (failure == 'seek') current = false;
+      await tester.pump(const Duration(milliseconds: 299));
+      expect(polls, 1);
+      await tester.pump(const Duration(milliseconds: 401));
+      await done;
+      await tester.pump(const Duration(seconds: 60));
+      expect(receipts, {('live', '0-14')});
+      expect(polls, failure == 'skip' || failure == 'seek' ? 1 : 2);
+      expect(admissions, 1);
+    });
+  }
+
+  test('a lost admission never gets replayed', () async {
+    var attempts = 0;
+    final audio = CloudAudio('https://test', MockClient((r) async {
+      if (r.url.query == 'check=1') return Response('', 204);
+      attempts++;
+      throw ClientException('lost response');
+    }));
+    await expectLater(
+        audio.playFrom(plan, 0, () => true), throwsA(isA<ElevenError>()));
+    expect(attempts, 1);
+  });
+
+  testWidgets(
+      '1000 synchronized unknown waits spread polls and release on fallback',
+      (tester) async {
+    final clock = tester.binding.clock.stopwatch()..start();
+    final random = Random(42);
+    final bins = <int, int>{};
+    final listeners = <CloudAudio>[];
+    var polls = 0, admissions = 0;
+    for (var i = 0; i < 1000; i++) {
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        if (r.url.query == 'check=1') return Response('', 204);
+        if (r.url.path == '/v2/wait') {
+          polls++;
+          bins.update(clock.elapsedMilliseconds ~/ 100, (value) => value + 1,
+              ifAbsent: () => 1);
+        } else {
+          admissions++;
+        }
+        return Response('{"state":"waiting","receipt":"shared"}', 202);
+      }), stopwatch: tester.binding.clock.stopwatch, jitter: random.nextInt);
+      listeners.add(audio);
+    }
+    final results = listeners
+        .map((audio) => expectLater(
+            audio.playFrom(plan, 0, () => true), throwsA(isA<ElevenError>())))
+        .toList();
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 1));
+    final peak = bins.values.reduce(max);
+    debugPrint(
+        '1000 listeners, 60s: $admissions admissions, $polls polls, peak $peak per 100ms');
+    expect(admissions, 1000);
+    expect(polls, inInclusiveRange(8000, 10000));
+    expect(peak, lessThan(160));
+    for (final audio in listeners) {
+      audio.useDevice();
+    }
+    await tester.pump();
+    await Future.wait(results);
+    final atStop = polls;
+    await tester.pump(const Duration(seconds: 30));
+    expect(polls, atStop);
+  });
+
+  testWidgets('unknown estimates back off until a job starts', (tester) async {
+    var polls = 0;
+    final audio = CloudAudio('https://test', MockClient((r) async {
+      if (r.url.query == 'check=1') return Response('', 204);
+      if (r.url.path == '/v2/wait') polls++;
+      if (polls == 4) return recording(plan.groups.single.text);
+      final state = polls == 3 ? 'running' : 'waiting';
+      return Response('{"state":"$state","receipt":"same"}', 202);
+    }), jitter: (_) => 0);
+    final playing = audio.playFrom(plan, 0, () => true);
+    await tester.pump();
+    for (final (before, after) in [(2, 1), (4, 1), (7, 1), (0, 1)].indexed) {
+      final (lower, upper) = after;
+      await tester.pump(Duration(seconds: lower));
+      expect(polls, before);
+      await tester.pump(Duration(seconds: upper));
+      expect(polls, before + 1);
+    }
+    await playing;
+  });
+
   testWidgets(
       'waiting has a separate estimate and device fallback stops polling immediately',
       (tester) async {
@@ -576,7 +705,7 @@ void main() {
         }
         return Response(
             '{"state":"waiting","seconds":720,"receipt":"shared"}', 202);
-      }), stopwatch: tester.binding.clock.stopwatch);
+      }), stopwatch: tester.binding.clock.stopwatch, jitter: (_) => 0);
       final playback = audio.playFrom(plan, 0, () => current);
       final done = outcome == 'ready'
           ? expectLater(playback, completes)
@@ -624,7 +753,7 @@ void main() {
       queries.add(request.url.query);
       if (request.url.query == 'check=1') return Response('', 204);
       return Response('{"state":"waiting","seconds":720}', 202);
-    }), stopwatch: tester.binding.clock.stopwatch);
+    }), stopwatch: tester.binding.clock.stopwatch, jitter: (_) => 0);
     final done = expectLater(
         audio.playFrom(plan, 0, () => true), throwsA(isA<AudioGap>()));
     await tester.pump();
@@ -652,7 +781,7 @@ void main() {
       intents.add(request.url.query);
       return Response(
           '{"state":"waiting","seconds":720,"receipt":"shared"}', 202);
-    }), stopwatch: tester.binding.clock.stopwatch);
+    }), stopwatch: tester.binding.clock.stopwatch, jitter: (_) => 0);
     await audio.playFrom(plan, 0, () => true);
     final next = audio.bufferedSentence(plan, 2);
     for (int i = 0; i < 77; i++) {
