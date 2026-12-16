@@ -10,16 +10,23 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--indexing-pilot', action='store_true')
-pilot = parser.parse_args().indexing_pilot
+parser.add_argument('--stream-probe', action='store_true')
+args = parser.parse_args()
+pilot = args.indexing_pilot
 root = Path(__file__).resolve().parents[2]
 build = root / 'build'
 content = build / 'content'
-if not (content / 'manifest.json').exists():
+build.mkdir(exist_ok=True)
+if not args.stream_probe and not (content / 'manifest.json').exists():
     raise SystemExit('Run python3 tools/reader_cloud/export.py first')
 with tempfile.TemporaryDirectory(dir=build) as tmp:
     stage = Path(tmp)
     for name in ('lib', 'packages', 'assets', 'docs', 'web'):
         (stage / name).symlink_to(root / name, target_is_directory=True)
+    entry = 'lib/main_cloud.dart'
+    if args.stream_probe:
+        entry = 'stream_probe.dart'
+        shutil.copy(root / 'tools/audio' / entry, stage)
     spec = (root / 'pubspec.yaml').read_text()
     (stage / 'pubspec.yaml').write_text(''.join(line for line in spec.splitlines(True)
         if 'assets/database/' not in line and not line.startswith(('  sherpa_onnx:', '  audioplayers:'))))
@@ -29,10 +36,16 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
                     *(['--dart-define=TPR_AUDIO_URL=' + os.environ['TPR_AUDIO_URL'].rstrip('/')]
                       if os.environ.get('TPR_AUDIO_URL') else []),
                     *(['--dart-define=TPR_INDEXING_PILOT=true'] if pilot else []),
-                    '--no-web-resources-cdn', '-t', 'lib/main_cloud.dart'], cwd=stage, check=True)
+                    '--no-web-resources-cdn', '-t', entry], cwd=stage, check=True)
     site = stage / 'build/web'
     if (site / 'assets/assets/database').exists():
         raise SystemExit('Unexpected native data in web build')
+    if args.stream_probe:
+        probe = build / 'stream-probe'
+        probe.mkdir(exist_ok=True)
+        shutil.copy(site / 'main.dart.js', probe)
+        shutil.copytree(site / 'canvaskit', probe / 'canvaskit', dirs_exist_ok=True)
+        raise SystemExit(0)
     # Flutter 3.38 precaches /index.html but its offline navigation looks up /.
     worker = site / 'flutter_service_worker.js'
     js = worker.read_text()

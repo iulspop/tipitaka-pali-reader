@@ -285,3 +285,24 @@ SN 1.1 took 162.32 seconds in the original and 166.40 seconds progressively. The
 The [timestamped dialogue stream](https://elevenlabs.io/docs/api-reference/text-to-dialogue/stream-with-timestamps) returned 13 frames for the 257-character opening. The Worker received its first complete audio frame after 711 ms and the last after 5,773 ms. Replaying observed arrivals against a continuous 24 kHz decoder gives 467.5 ms minimum remaining audio before any subsequent frame, without transport from Worker to listener. Streamed and standard requests each produced 21.60 seconds. Character starts matched within 4e-15 seconds, but PCM hashes differed. This is one successful provider-side measurement. Reader startup, buffering under network jitter, long inputs and quality with alternate inputs still need testing. Keep regular production synthesis unchanged.
 
 The study Worker `2856b91e-54ae-4296-b39e-260a80c6cfdb` served 100% of traffic. The temporary authenticated submission endpoint was closed after completion in commit `3967463`, dashboard `c214eb82-b670-4aaf-a642-90c8b75b21a5`. For rollback use the pre-study dashboard and Worker in the credit recovery section. Do not reactivate the temporary submission route. Both Chrome and WebKit played and switched all nine previews across four selections locally. No physical-device or subjective listening verdict is implied.
+
+### Web playback and private stream replay
+
+Reader commit `adf51aa` lets Web Audio schedule an existing prefetch that completes during the preceding sentence. A missing prefetch creates no demand. A canceled or superseded clip cannot join the schedule. The reader tests passed 157 cases with one skip. Cloudflare reported 100% traffic on `57be2292-ce65-4f80-bdde-f210c3166734`. The live versioned JavaScript matched the build SHA-256 `70fb4a239d5a506bc332a57e2e2ae3364f782271702d831269be050bddd07c0b`. Mobile WebKit emulation played cached SN 22.59, tapped the native Read from here button and scheduled four consecutive clips with V1 blocked. Roll back the reader alone to `118eff1a-ae11-4cd7-8ace-9d40ff535a82` if needed. The authenticated status check showed one active generation slot configured, a five-slot ceiling, no daily budget and zero pending or overdue publications.
+
+The separate local experiment uses the private SN 1.1 trace, the reader's Web Audio implementation and a muted output. From the repository root with Flutter, dashboard Playwright dependencies, Chrome and WebKit installed, run
+
+```sh
+python3 tools/reader_cloud/build_web.py --stream-probe
+node tools/audio/check-stream.mjs
+```
+
+Set WEBKIT_PATH if using a non-default Playwright WebKit executable. The probe writes only to build/stream-probe and serves the capture on loopback. It replays observed frame times, adds a fixed delay, serializes NDJSON frames at the specified bitrate and optionally delays frame three by one second. The probe checks 257 UTF-16 units with ordered starts and hashes the PCM reconstructed from scheduled Web Audio buffers against the 21.60 s original.
+
+| Simulated transport | Minimum initial audio | WebKit start / gap | Chrome start / gap |
+|---|---:|---:|---:|
+| 4 Mbps, 80 ms | First frame | 878 / 0 ms | 1,081 / 0 ms |
+| 800 kbps, 250 ms, delayed third frame | First frame | 1,319 / 807 ms | 1,511 / 813 ms |
+| Same delayed connection | 800 ms | 2,764 / 0 ms | 2,845 / 0 ms |
+
+These are individual emulated runs from click to first scheduling call and gaps on the audio clock. The 800 ms threshold actually collected 1.58 s because the decoder waits for complete frames. On this trace the third frame absorbed the delay. The results support testing adaptive startup buffering. They do not establish the best threshold across texts, end-to-end speaker latency, background behavior or real iPhone performance. Production synthesis and preferred recordings remain unchanged.
