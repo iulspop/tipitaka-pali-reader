@@ -206,3 +206,10 @@ fieldset [aria-pressed="true"] {
   padding: 4px 0 4px 14px;
   color: #ccbeac;
 }
+.capacity-plan summary {
+  color: var(--gold);
+  cursor: pointer;
+}
+.capacity-plan .scroll {
+  margin-top: 12px;
+}

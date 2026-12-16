@@ -1,3 +1,4 @@
+import { CapacityPlan } from "../CapacityPlan";
 import { ReviewPanel } from "../ReviewPanel";
 import { createFileRoute } from "@tanstack/solid-router";
 import { createSignal, For, onMount, onCleanup, Show } from "solid-js";
@@ -558,6 +559,13 @@ function Studio() {
                 {s().config.observed ?? "unknown"}. Cached audio stays available
                 when generation is paused.
               </p>
+              <CapacityPlan
+                attempts={s().attempts}
+                slots={s().config.effective ?? s().config.capacity}
+                ceiling={s().config.accountCeiling ?? 5}
+                budget={s().config.budget}
+                paused={!s().config.enabled || s().config.resume > Date.now()}
+              />
             </section>
             <section>
               <ReviewPanel documents={s().documents} refresh={refresh} />
