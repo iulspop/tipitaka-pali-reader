@@ -10,8 +10,8 @@ Flutter stays the sole reader. George Creative records the bilingual performance
 | Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 masters migrated and 15 plans activated |
 | Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
 | Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Local resume tested in all three modes |
-| Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Adaptation pending |
-| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Recording review live. Regeneration and analytics pending |
+| Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Priority adapts to buffer pressure, age and measured speed |
+| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Recording review live. Optional analytics live. Regeneration pending |
 | Scale | Simulate 1k and 10k daily users independently of peak sessions, 0–20% initial reuse, popular and distinct demand. Report stalls, waits and costs. | Capacity scenarios below |
 | Rollout | Pilot before expansion. Verify live versions, playback and rollback. Retest iOS selection, follow, locate, repeat, continuous playback, preferences and video export. | Cached pilot widened. Physical iOS pending |
 
@@ -63,7 +63,7 @@ The production web reader version 3107a4bb-2411-478d-9e2e-5beabe3513c6 deployed 
 
 A single SQLite Durable Object named `elevenlabs:primary` grants revocable Queue offers. A fresh offer is required to claim a provider call. Queue messages contain an input hash and a random token. The consumer resolves catalog content privately, checks the hash and checks R2 again before generation. The public client cannot submit text. Old chain messages are retired. Existing chapter takes still win over previews. New short works fit one 4,500-unit performance. Longer texts use progressive batches and only the requested batch enters the pool.
 
-One slot is configured initially. The observed maximum concurrency header can reduce capacity. The queue consumer ceiling is ten. Budget is unlimited by default. When set, the UTC daily budget reserves submitted character count, including uncertain outcomes. Provider-reported cost is a separate field. A rotating anonymous network key limits simultaneous distinct waiting jobs and is removed at completion. Waiting demand expires after 30 seconds without renewal. Running attempts have an 11-minute lease, longer than the provider timeout. Ambiguous 524s and lost responses remain on hold. Never clear one based only on elapsed time. Check the provider request ID, ledger, D1 and R2. Only a confirmed size rejection or a known oversized input authorizes splitting. Explicit 429s back off with at most three attempts in one retry cycle. Credential and credit rejections temporarily pause admission.
+One slot is configured initially. The observed maximum concurrency header can reduce capacity. The account owner confirmed a maximum of five concurrent calls. The Queue consumer, admin form and Durable Object enforce this ceiling. A higher provider header cannot lift it. Budget is unlimited by default. When set, the UTC daily budget reserves submitted character count, including uncertain outcomes. Provider-reported cost is a separate field. A rotating anonymous network key limits simultaneous distinct waiting jobs and is removed at completion. Waiting demand expires after 30 seconds without renewal. Running attempts have an 11-minute lease, longer than the provider timeout. Ambiguous 524s and lost responses remain on hold. Never clear one based only on elapsed time. Check the provider request ID, ledger, D1 and R2. Only a confirmed size rejection or a known oversized input authorizes splitting. Explicit 429s back off with at most three attempts in one retry cycle. Credential and credit rejections temporarily pause admission.
 
 Ten Node tests passed with a mocked provider, including 25 simultaneous requests sharing one bilingual call, a simulated process restart with an unresolved charge, 413 split and reassembly, bounded 429 handling and budget reservations. Production synthesis is not exercised by these tests. Wrangler reads the generated SQLite migration from dist/tpr_audio/wrangler.json. Preserve its tag on later builds.
 
@@ -78,13 +78,13 @@ After the SN 22.59 pilot the cached index expanded to 15 plans. The verification
 
 | Live service | Verified version |
 |---|---|
-| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 4c6ceb7e-ff92-4938-8878-aba7b5c7e8d8 |
-| Audio | 6104a05c-9f65-4eb3-aee6-2bd494764a74 |
-| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 06616502-4fc4-49ad-b690-d0d94347ca0c |
+| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 8622bf24-d5d4-49b2-ac3f-6ade2fc41ee6 |
+| Audio | 57ef07a3-e34c-41ad-b510-17f9e75611af |
+| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 47e5a120-5e8b-4c7f-b77e-5a49ffb82c29 |
 
 Anonymous page and API requests returned 401. Authenticated requests returned 200. Sign in as admin with the separately provisioned password. Rotate ADMIN_PASSWORD through Wrangler if compromised. Disable generation in the console for unexpected spend, unresolved charges or sustained failures. Already claimed attempts may finish. Check queue age, actual usage against the provider, unknown ledger outcomes and available credits before resuming. Re-enable conservatively and verify delivery independently with the GET script. Keep the daily budget blank for unlimited generation within provider billing settings.
 
-Reader tests passed 150 with one skip. Emulated WebKit verified production selection and cached playback with V1 blocked. Five admin unit tests and two mocked Playwright flows passed. The audio suite passed 13 tests including Miniflare and capacity simulation.
+Reader tests passed 151 with one skip. Emulated WebKit verified production selection and cached playback with V1 blocked. Five admin unit tests and three mocked Playwright flows passed. The audio suite passed 18 tests including Miniflare and capacity simulation.
 
 ## Capacity experiment
 
@@ -95,21 +95,21 @@ Generation takes 5–9.6 seconds per 25 seconds of bilingual audio rounded up to
 | Daily | Case | Initial % | Slots | Peak | Completed | Calls | Minutes served | Hit % | Start p95 s | Queue p95 s | Stalled transitions % | Million chars |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 1000 | distinct | 0 | 1 | 94 | 43 | 12161 | 4723 | 0 | 590 | 585 | 99.7 | 3.86 |
-| 1000 | progressive | 20 | 10 | 24 | 1000 | 4836 | 20000 | 19.4 | 12 | 0 | 0 | 12.27 |
+| 1000 | progressive | 20 | 5 | 24 | 1000 | 4836 | 20000 | 19.4 | 46 | 41 | 5.5 | 12.27 |
 | 1000 | distinct | 20 | 1 | 92 | 300 | 13646 | 9305 | 41.7 | 583 | 583 | 57.3 | 4.33 |
-| 1000 | distinct | 20 | 10 | 24 | 1000 | 38688 | 20000 | 19.4 | 11 | 0 | 0 | 12.27 |
+| 1000 | distinct | 20 | 5 | 24 | 1000 | 38688 | 20000 | 19.4 | 12 | 11 | 1.9 | 12.27 |
 | 1000 | popular | 0 | 1 | 117 | 1000 | 480 | 20000 | 98.6 | 1 | 50 | 1.2 | 0.15 |
 | 1000 | slow | 100 | 1 | 24 | 1000 | 0 | 20000 | 100 | 29 | — | 18.1 | 0.0 |
-| 1000 | mono | 20 | 10 | 24 | 1000 | 38688 | 20000 | 19.4 | 20 | 4 | 1.5 | 24.53 |
+| 1000 | mono | 20 | 5 | 205 | 728 | 31542 | 16912 | 22.9 | 581 | 564 | 76.5 | 20.0 |
 | 10000 | distinct | 0 | 1 | 162 | 29 | 12461 | 2940 | 0 | 599 | 591 | 99.9 | 3.95 |
-| 10000 | progressive | 20 | 10 | 222 | 2005 | 21359 | 68644 | 57.3 | 590 | 569 | 51 | 37.41 |
+| 10000 | progressive | 20 | 5 | 202 | 1976 | 14772 | 53418 | 73.6 | 581 | 559 | 40 | 18.61 |
 | 10000 | distinct | 20 | 1 | 177 | 1990 | 12177 | 42552 | 92.5 | 595 | 591 | 3.8 | 3.86 |
-| 10000 | distinct | 20 | 10 | 860 | 2357 | 120071 | 86362 | 45.6 | 569 | 566 | 53.1 | 38.07 |
+| 10000 | distinct | 20 | 5 | 485 | 2032 | 58293 | 60698 | 64.8 | 568 | 568 | 32.3 | 18.48 |
 | 10000 | popular | 0 | 1 | 1134 | 10000 | 480 | 200000 | 98.5 | 1 | 76 | 1.5 | 0.15 |
 | 10000 | slow | 100 | 1 | 177 | 10000 | 0 | 200000 | 100 | 29 | — | 17.8 | 0.0 |
-| 10000 | mono | 20 | 10 | 495 | 2312 | 71781 | 66388 | 59.3 | 566 | 548 | 38.4 | 45.52 |
+| 10000 | mono | 20 | 5 | 300 | 2139 | 36488 | 51923 | 75.8 | 569 | 554 | 20.6 | 23.14 |
 
-Start and queue percentiles exclude abandoned requests. Hit rate counts served minutes already cached at request time. Heavy abandonment inflates it because warm sessions finish while cold ones leave. Track completion and stalls alongside reuse. Multiply submitted characters by the contracted credits per character and effective cost per credit for an illustrative spend. Reconcile charges with provider reports. Neither one nor ten slots sustains the simulated 10,000 distinct mostly cold sessions. Protect active playback, show waits and offer device speech. Keep the pilot slot setting until live observations and provider capacity justify expansion.
+Start and queue percentiles exclude abandoned requests. Hit rate counts served minutes already cached at request time. Heavy abandonment inflates it because warm sessions finish while cold ones leave. Track completion and stalls alongside reuse. Multiply submitted characters by the contracted credits per character and effective cost per credit for an illustrative spend. Reconcile charges with provider reports. Neither one nor five slots sustains the simulated 10,000 distinct mostly cold sessions. Protect active playback, show waits and offer device speech. Keep the pilot slot setting until live observations and provider capacity justify expansion.
 
 
 ## Listener and operator checks
@@ -119,3 +119,14 @@ Voice and speed offers **Resume last passage** for an interrupted George reading
 In Recording review choose the edition by the first twelve characters of its plan digest. SN 22.59 starts with 9e5095421a81. Choose a group and audition each alternative, pausing to record notes at the playhead. The panel loads the latest 20 group notes and shows those for the selected take. Notes are private and remain outside the public digest namespace. Confirm approval only after listening across both joins in all three modes. Reopening the same group and approving its prior take restores it. A concurrent index change rejects the write. Reopen the edition before trying again. Previously downloaded offline copies can remain on the older take.
 
 Production review returned the 30-group SN 22.59 manifest and a matching asset digest. Publication, reversal, stale writes, invalid assets and private notes were tested with fixtures only. No preferred recording changed in this check.
+
+
+## Playback statistics and admission
+
+The production dashboard reported account ceiling 5, effective capacity 1 and no daily budget after deployment. The configured slot count applies to TPR. Keep headroom if other software shares the same account. Confirm a changed plan with the owner before editing tools/audio/account.mjs and rebuilding the Queue configuration. Cached GETs, local downloads and system speech bypass these limits.
+
+Voice and speed has an opt-in playback statistics switch, off by default. The reader counts completed audio milliseconds adjusted for playback rate, reused milliseconds, starts, first-group loading time, group transitions, waits over 250 ms, time spent in those waits and device fallbacks. It sends batches after about a minute of listening or when playback exits. Offline listening and clip export skip reporting. Closing the browser can lose unsent samples. The eight counters contain no document, account, session, location or language fields. Like other HTTP endpoints, the network receives the connection IP. The scheduler uses a rotating network hash for an in-memory report rate limit. It keeps SQLite minute totals, querying the latest day and pruning older totals on the next report.
+
+The dashboard distinguishes missing cost headers from zero charges. First-group latency excludes device output and does not establish audible startup. Sampled waits indicate buffer pressure. The five-minute uncached listening rate, last 30 successful audio generation speeds, queue age and stall ratio adjust the priority window from 5 to 30 seconds under pressure. Admission still enforces configured slots, provider maximum, pauses and optional budget before paid claims. Anonymous samples cannot increase those limits. Provider credit exhaustion is detected reactively. No live credit balance is assumed.
+
+The compiled production JavaScript matched the local build byte for byte. WebKit emulation again exercised cached playback and the native Read from here button. No production sample counts were available during verification.
