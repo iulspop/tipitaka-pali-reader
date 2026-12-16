@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 
 import 'corpus.dart';
+import 'narration_boundaries.dart';
 import 'narration_store.dart';
 import 'eleven.dart';
 import 'speech_pcm.dart';
@@ -19,7 +20,22 @@ class AudioPlan {
   late final String catalog = jsonEncode(groups.map((b) => b.text).toList());
   late final String id = sha256.convert(utf8.encode(catalog)).toString();
 
-  AudioPlan(List<Passage> rows) {
+  // Reuse the previous edition's row boundaries only when every passage
+  // address still matches. The text itself always determines the audio ID.
+  static String layoutId(List<Passage> rows) => sha256
+      .convert(utf8.encode(jsonEncode(rows.map((r) => r.place.key).toList())))
+      .toString();
+
+  static Set<int>? _boundaries(List<Passage> rows) {
+    if (rows.isEmpty) return null;
+    final layouts = narrationBoundaries[rows.first.place.key];
+    final starts = layouts?[layoutId(rows)];
+    return starts?.split(',').map(int.parse).toSet();
+  }
+
+  AudioPlan(List<Passage> rows,
+      {Set<int>? boundaries, Set<int>? captureStarts}) {
+    final starts = boundaries ?? _boundaries(rows);
     final pending = <(int, String)>[];
     var length = 0;
     void finish() {
@@ -41,7 +57,8 @@ class AudioPlan {
         (2 * i + 1, rows[i].speechText(false))
       ];
       final size = pair[0].$2.length + pair[1].$2.length + 4;
-      if (length + size > 380) finish();
+      if (length + size > 380 || (starts?.contains(i) ?? false)) finish();
+      if (pending.isEmpty) captureStarts?.add(i);
       for (final line in pair) {
         if (length + line.$2.length + 2 > GeorgeBatch.limit) finish();
         pending.add(line);
