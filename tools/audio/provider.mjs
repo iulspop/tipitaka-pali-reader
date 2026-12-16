@@ -73,12 +73,14 @@ export async function storeTake(bucket, key, text, body) {
   let metadata = "",
     audio = "",
     state = "before",
+    signal = false,
     size = 0;
   async function flush(length) {
     const decoded = Uint8Array.fromBase64(audio.slice(0, length));
     audio = audio.slice(length);
     if (size + decoded.length > 64 * 1024 * 1024)
       throw Error("Audio too large");
+    signal ||= decoded.some((byte) => byte !== 0);
     await bucket.put(prefix + "/" + size / blockSize, decoded);
     size += decoded.length;
   }
@@ -111,6 +113,7 @@ export async function storeTake(bucket, key, text, body) {
     JSON.parse(metadata).alignment;
   if (
     state !== "after" ||
+    !signal ||
     !size ||
     size % 2 ||
     characters.join("") !== text ||
