@@ -219,4 +219,95 @@ void main() {
     expect(await open().group('book', 64), bytes);
     expect(paths.length, 7);
   });
+  test(
+      'interrupted refresh keeps downloaded groups and retries only missing bytes',
+      () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = PackCache(dir);
+    final plan = AudioPlan([
+      for (var i = 1; i <= 3; i++)
+        Passage(Place('SN', i), 'dhamma ' * 30, translation: 'teaching ' * 10)
+    ]);
+    expect(plan.groups, hasLength(3));
+    final files = <String, List<int>>{};
+    String put(List<int> data) {
+      final key = sha256.convert(data).toString();
+      files[key] = data;
+      return key;
+    }
+
+    final size = plan.groups.first.text.length;
+    final header = utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+    String take(int sample) => put([
+          ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+          ...header,
+          ...List.filled(480 * size, sample)
+        ]);
+    final a = take(1), b = take(2), c = take(3), edit = take(4);
+    String manifest(List<String?> ids) => put(utf8.encode(jsonEncode({
+          'version': 2,
+          'edition': plan.id,
+          'entries': [
+            for (final id in ids)
+              [
+                if (id != null) {'asset': id}
+              ]
+          ]
+        })));
+    var selected = manifest([a, b, null]);
+    var offline = false, interrupt = true;
+    final requests = <String>[];
+    final client = MockClient((r) async {
+      requests.add(r.url.pathSegments.last);
+      expect(r.method, 'GET');
+      expect(offline, isFalse);
+      final id = requests.last;
+      if (id == plan.id) {
+        return Response(jsonEncode({'manifest': selected}), 200);
+      }
+      if (id == '0') return Response('', 404);
+      if (id == c && interrupt) return Response('', 503);
+      return Response.bytes(files[id]!, 200);
+    });
+    NarrationStore open() =>
+        NarrationStore('https://audio.test', client, () => offline,
+            open: () async => cache);
+    Future<(int, int)> download() => open().download(plan.id, groupCount: 3);
+    expect(await download(), (2, 3));
+    selected = manifest([edit, null, c]);
+    await expectLater(download(), throwsFormatException);
+    offline = true;
+    final previous = open();
+    expect(await previous.group(plan.id, 0), files[a]);
+    expect(await previous.group(plan.id, 1), files[b]);
+    expect(await previous.group(plan.id, 2), isNull);
+    offline = interrupt = false;
+    requests.clear();
+    expect(await download(), (3, 3));
+    expect(requests, [plan.id, '0', c]);
+    expect(await open().group(plan.id, 1), isNull);
+    offline = true;
+    final refreshed = open();
+    expect(await refreshed.group(plan.id, 0), files[edit]);
+    expect(await refreshed.group(plan.id, 1), files[b]);
+    expect(await refreshed.group(plan.id, 2), files[c]);
+
+    await cache.put('audio-$b', Uint8List(1));
+    offline = false;
+    requests.clear();
+    expect(await download(), (2, 3));
+    expect(requests, [plan.id, '0']);
+    offline = true;
+    final audio = CloudAudio('https://audio.test', client, store: open());
+    Future<int> play(int pos) async =>
+        (await audio.playFrom(plan, pos, () => true, prefetch: false))
+            .pcm
+            .bytes
+            .first;
+    expect(await play(0), 4);
+    await expectLater(play(2), throwsA(isA<OfflineAudioGap>()));
+    expect(await play(5), 3);
+    expect(requests, [plan.id, '0']);
+  });
 }

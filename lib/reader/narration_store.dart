@@ -36,12 +36,21 @@ class NarrationStore {
     }
   }
 
-  Future<Uint8List> _fetch(String digest) async {
-    if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
+  static final _digest = RegExp(r'^[a-f0-9]{64}$');
+
+  Future<Uint8List?> _verifiedCopy(String digest) async {
+    if (!_digest.hasMatch(digest)) {
       throw const FormatException();
     }
     final data = await _read(digest);
-    if (data != null && sha256.convert(data).toString() == digest) return data;
+    return data != null && sha256.convert(data).toString() == digest
+        ? data
+        : null;
+  }
+
+  Future<Uint8List> _fetch(String digest) async {
+    final data = await _verifiedCopy(digest);
+    if (data != null) return data;
     if (offline()) throw StateError('Audio not downloaded');
     final r = await client
         .get(Uri.parse('$endpoint/v2/assets/$digest'))
@@ -79,12 +88,27 @@ class NarrationStore {
         }
       } catch (_) {/* Retain the last verified edition during outages. */}
     }
-    final bytes = await _read('download-$plan') ?? await _read(key);
+    return await _localEntries(plan, 'download-$plan') ??
+        await _localEntries(plan, key);
+  }
+
+  Future<List?> _localEntries(String plan, String key) async {
+    final bytes = await _read(key);
     if (bytes == null) return null;
-    final map = jsonDecode(utf8.decode(bytes));
-    return map['version'] == 2 && map['edition'] == plan
-        ? map['entries'] as List
-        : null;
+    try {
+      final map = jsonDecode(utf8.decode(bytes));
+      if (map
+          case {
+            'version': 2,
+            'edition': String edition,
+            'entries': List entries
+          } when edition == plan) {
+        return entries;
+      }
+    } on FormatException {
+      // An unreadable local index can be replaced by a fresh download.
+    }
+    return null;
   }
 
   // Leave the current take alone while the reader is playing. At the
@@ -179,16 +203,31 @@ class NarrationStore {
     }
     final rows = List<dynamic>.generate(total, (i) => published?[i] ?? []);
     if (!offline() && groupCount != null) await _fillGaps(plan, rows);
+    // A server rollback or partial catalog can omit earlier selections.
+    // Keep them only in the offline index, never fetch a withdrawn take.
+    final prior = rows.any((row) => row.isEmpty)
+        ? await _localEntries(plan, 'download-$plan')
+        : null;
     var saved = 0;
-    for (final row in rows) {
-      if (row.isEmpty) continue;
+    for (var i = 0; i < total; i++) {
+      final row = rows[i];
+      if (row.isEmpty) {
+        if (prior == null || prior.length != total) continue;
+        if (prior[i] case [{'asset': String id}, ...]) {
+          if (_digest.hasMatch(id) && await _verifiedCopy(id) != null) {
+            rows[i] = [
+              {'asset': id}
+            ];
+            saved++;
+          }
+        }
+        continue;
+      }
       final id = row.first['asset'] as String;
       final bytes = await _asset(id);
-      final copy = await _read(id);
-      if (copy == null || sha256.convert(copy).toString() != id) {
+      if (await _verifiedCopy(id) == null) {
         await _save(id, bytes, required: true);
-        final verified = await _read(id);
-        if (verified == null || sha256.convert(verified).toString() != id) {
+        if (await _verifiedCopy(id) == null) {
           throw StateError('Storage unavailable');
         }
       }

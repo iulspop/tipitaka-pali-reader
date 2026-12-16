@@ -52,6 +52,10 @@ class AudioPlan {
   }
 }
 
+class OfflineAudioGap extends ElevenError {
+  const OfflineAudioGap() : super('Some audio isn’t downloaded.');
+}
+
 class _CloudClip {
   late final Future<GeorgeRecording> audio;
   bool missed = false;
@@ -115,7 +119,7 @@ class CloudAudio {
         } catch (_) {
           // A failed immutable fetch can still use the legacy cache.
         }
-        if (store!.offline()) throw const ElevenError('Audio not downloaded.');
+        if (store!.offline()) throw const OfflineAudioGap();
       }
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
       final check = uri.replace(queryParameters: {'check': '1'});

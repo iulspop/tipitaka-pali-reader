@@ -566,7 +566,9 @@ extension _ReaderTools on _WorkspaceState {
       }
 
       GeorgeRecording? recording;
-      var useDevice = false;
+      var deviceForSession = false;
+      GeorgeBatch? missingOffline;
+      var warnedOffline = false;
       bool heard = false;
       TtsPlan.paliVoiceKey = paliVoice;
       String? previous;
@@ -583,6 +585,7 @@ extension _ReaderTools on _WorkspaceState {
           final position = cloudGeorge
               ? _position * 2 + (pali ? 0 : 1)
               : _position * languages.length + spokenPart;
+          var useDevice = deviceForSession;
           if (cloudGeorge && !useDevice) {
             final plan = track!.audioPlan;
             if (!plan.index.containsKey(position)) {
@@ -593,7 +596,12 @@ extension _ReaderTools on _WorkspaceState {
               }
               continue;
             }
-            if (recording?.batch != plan.groups[plan.index[position]!]) {
+            final batch = plan.groups[plan.index[position]!];
+            // Retry George at the next group, not on every bilingual line.
+            if (identical(batch, missingOffline) && offlineSpeech) {
+              recording = null;
+              useDevice = true;
+            } else if (recording?.batch != batch) {
               preparingSpeech = id;
               refresh();
               try {
@@ -610,7 +618,16 @@ extension _ReaderTools on _WorkspaceState {
                 totals?.fallback();
                 useDevice = true;
                 recording = null;
-                message('${error.message} Using device speech.');
+                if (error is OfflineAudioGap) {
+                  missingOffline = batch;
+                  if (!warnedOffline) {
+                    message('Using device speech for passages missing offline.');
+                    warnedOffline = true;
+                  }
+                } else {
+                  deviceForSession = true;
+                  message('${error.message} Using device speech.');
+                }
               } finally {
                 if (preparingSpeech == id) preparingSpeech = null;
               }
@@ -796,7 +813,7 @@ extension _ReaderTools on _WorkspaceState {
           }
           if (cloudGeorge &&
               stopAfterSentence == null &&
-              !useDevice &&
+              !deviceForSession &&
               track!.nextAudioPosition(position, languages, _Ending.stop) ==
                   null) {
             unawaited(Prefs.instance
