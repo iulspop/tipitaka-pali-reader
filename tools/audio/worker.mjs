@@ -171,6 +171,29 @@ async function consume(env, ticket) {
 
 async function serve(request, env) {
   const { pathname, searchParams } = new URL(request.url);
+  const intent = searchParams.get("intent");
+  const priority = intent === "stall" ? 0 : intent === "prefetch" ? 2 : 1;
+  if (pathname === "/v2/wait" && request.method === "POST") {
+    // Plain text avoids a browser preflight and keeps handles out of URLs.
+    if (!request.body || Number(request.headers.get("content-length")) > 36)
+      return new Response(null, { status: 400 });
+    let receipt = "";
+    for await (const chunk of request.body) {
+      if (receipt.length + chunk.byteLength > 36)
+        return new Response(null, { status: 400 });
+      receipt += new TextDecoder("ascii").decode(chunk);
+    }
+    if (
+      !env.POOL ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt)
+    )
+      return new Response(null, { status: 400 });
+    const status = await pool(env)("poll", { receipt, priority });
+    if (status.state === "refresh") return new Response(null, { status: 204 });
+    return Response.json(status, {
+      status: status.state === "paused" ? 503 : 202,
+    });
+  }
   const match = /^\/v1\/([a-f0-9]{64})\/(0|[1-9]\d{0,5})$/.exec(pathname);
   if (!match || request.method !== "POST")
     return new Response(null, { status: 404 });
@@ -213,8 +236,6 @@ async function serve(request, env) {
       ":" +
       (request.headers.get("CF-Connecting-IP") ?? "local"),
   );
-  const intent = searchParams.get("intent");
-  const priority = intent === "stall" ? 0 : intent === "prefetch" ? 2 : 1;
   const status = await pool(env)("enter", {
     job,
     doc: id,

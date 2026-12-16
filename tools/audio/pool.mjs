@@ -42,6 +42,12 @@ export class CapacityPool {
     this.q(
       "CREATE INDEX IF NOT EXISTS release_due ON releases(due) WHERE tries<3",
     );
+    this.q(
+      "CREATE TABLE IF NOT EXISTS polls(job TEXT PRIMARY KEY, receipt TEXT UNIQUE)",
+    );
+    this.q(
+      "CREATE TRIGGER IF NOT EXISTS clear_poll AFTER DELETE ON jobs BEGIN DELETE FROM polls WHERE job=old.job; END",
+    );
     this.networks = new Map();
     this.q("INSERT OR IGNORE INTO settings VALUES(1,1,NULL,NULL,1,0)");
   }
@@ -195,6 +201,100 @@ export class CapacityPool {
     }
     return { state: "waiting" };
   }
+  // Use the same snapshot ordering for admission and displayed queue estimates.
+  ranked(now, slots, remaining, limit) {
+    const { stressed } = this.pressure(now, slots);
+    const boost = stressed ? 30000 : 5000;
+    const deferAfter = slots > 1 ? now - (stressed ? 30000 : 10000) : now;
+    return this.q(
+      `SELECT job,chars,(priority=2 AND created>?) deferred FROM jobs
+       WHERE state='waiting' AND ready<=? AND expires>? AND chars<=?
+       ORDER BY deferred, created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
+      deferAfter,
+      now,
+      now,
+      Number.isFinite(remaining) ? remaining : 10000,
+      boost,
+      boost + 5000,
+      limit,
+    );
+  }
+  // This is time to admission, excluding synthesis of the listener's own audio.
+  // Don't extrapolate a deep queue, a missed deadline, or an unknown service rate.
+  estimate(job, now) {
+    const { slots, remaining, enabled } = this.limits(now);
+    if (!enabled) return null;
+    const recent = this.q(
+      `SELECT count(*) n,sum(ms)*1.0/sum(chars) cost FROM
+      (SELECT chars,ended-started ms FROM ledger WHERE state='done' AND chars>0 AND ended>started AND started>=? ORDER BY started DESC LIMIT 30)`,
+      now - day,
+    )[0];
+    if (recent.n < 3) return null;
+    const active = this.q(
+      `SELECT jobs.chars,ledger.started FROM jobs LEFT JOIN ledger ON ledger.token=jobs.token WHERE jobs.state IN ('running','offered')`,
+    );
+    const lanes = active.map(
+      (row) =>
+        row.chars * recent.cost - (row.started == null ? 0 : now - row.started),
+    );
+    if (lanes.length > slots || lanes.some((ms) => ms <= 0)) return null;
+    while (lanes.length < slots) lanes.push(0);
+    let budget =
+      remaining -
+      active.reduce((n, row) => n + (row.started == null ? row.chars : 0), 0);
+    for (const row of this.ranked(now, slots, remaining, 128)) {
+      if (row.deferred || row.chars > budget) return null;
+      const wait = Math.min(...lanes);
+      if (row.job === job) return wait > 0 ? Math.ceil(wait / 1000) : null;
+      lanes[lanes.indexOf(wait)] += recent.cost * row.chars;
+      budget -= row.chars;
+    }
+    return null;
+  }
+  // One anonymous status handle per shared job, separate from paid claim tokens.
+  // It can renew live demand but cannot create a job or resurrect a finished one.
+  progress(job, now) {
+    const row = this.q("SELECT state FROM jobs WHERE job=?", job)[0];
+    if (!row || !["running", "offered", "waiting"].includes(row.state))
+      return { state: "refresh" };
+    let receipt = this.q("SELECT receipt FROM polls WHERE job=?", job)[0]
+      ?.receipt;
+    if (!receipt) {
+      receipt = crypto.randomUUID();
+      this.q("INSERT INTO polls VALUES(?,?)", job, receipt);
+    }
+    return {
+      state: row.state,
+      receipt,
+      seconds: row.state === "waiting" ? this.estimate(job, now) : null,
+    };
+  }
+  renew({ receipt, priority }, now) {
+    const row = this.q(
+      "SELECT jobs.job,state,chars,expires,priority,deadline FROM polls JOIN jobs USING(job) WHERE receipt=?",
+      receipt,
+    )[0];
+    if (!row || !["running", "offered", "waiting"].includes(row.state))
+      return { state: "refresh" };
+    // Polls do one indexed lookup for active synthesis. The alarm handles
+    // cleanup. A late heartbeat must never revive an expired reservation.
+    if (row.state === "running")
+      return row.deadline > now
+        ? { state: "running", receipt, seconds: null }
+        : { state: "refresh" };
+    if (row.expires <= now) return { state: "refresh" };
+    if (!this.config.enabled || this.limits(now).remaining < row.chars)
+      return { state: "paused" };
+    if (row.priority > priority || row.expires - now < heartbeat - 2000) {
+      this.q(
+        "UPDATE jobs SET expires=?,priority=min(priority,?) WHERE job=?",
+        now + heartbeat,
+        priority,
+        row.job,
+      );
+    }
+    return this.progress(row.job, now);
+  }
   offer(now) {
     const { enabled, slots, remaining } = this.limits(now);
     if (!enabled) return [];
@@ -205,32 +305,8 @@ export class CapacityPool {
       )[0].n;
     if (free <= 0) return [];
     const offers = [];
-    // Under pressure give a draining buffer up to 30s of priority over a
-    // fresh start. The finite window ages out even under constant demand.
-    const { stressed } = this.pressure(now, slots);
-    const boost = stressed ? 30000 : 5000;
-    // Sort deferrable prefetch last *before* LIMIT so an older speculative
-    // request cannot hide the listener eligible for the reserved slot.
-    const deferAfter = slots > 1 ? now - (stressed ? 30000 : 10000) : now;
-    // Aging prevents repeated new starts starving an older request.
-    for (const row of this.q(
-      `SELECT job,priority,created FROM jobs WHERE state='waiting' AND ready<=? AND expires>? AND chars<=?
-     ORDER BY (priority=2 AND created>?), created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
-      now,
-      now,
-      Number.isFinite(remaining) ? remaining : 10000,
-      deferAfter,
-      boost,
-      boost + 5000,
-      free,
-    )) {
-      if (
-        row.priority === 2 &&
-        slots > 1 &&
-        free === 1 &&
-        row.created > deferAfter
-      )
-        continue;
+    for (const row of this.ranked(now, slots, remaining, free)) {
+      if (row.deferred && free === 1) continue;
       const token = crypto.randomUUID();
       this.q(
         "UPDATE jobs SET token=?,state='offered',deadline=? WHERE job=?",
@@ -445,6 +521,7 @@ export class CapacityPool {
     const body = await request.json();
     const now = Date.now();
     const op = new URL(request.url).pathname;
+    if (op === "/poll") return Response.json(this.renew(body, now));
     if (op === "/measure") return Response.json(this.measure(body, now));
     this.expire(now);
     let result;
@@ -488,27 +565,10 @@ export class CapacityPool {
         return new Response(null, { status: 404 });
     }
     await this.pump(now);
-    if (op === "/enter" && result.state === "waiting") {
-      const row = this.q(
-        "SELECT state,created,rowid FROM jobs WHERE job=?",
-        body.job,
-      )[0];
-      const ahead = this.q(
-        "SELECT count(*) n FROM jobs WHERE state IN ('waiting','offered','running') AND (created<? OR (created=? AND rowid<?))",
-        row?.created ?? now,
-        row?.created ?? now,
-        row?.rowid ?? 0,
-      )[0].n;
-      const avg = this.q(
-        "SELECT avg(ms) ms FROM (SELECT ended-started ms FROM ledger WHERE state='done' ORDER BY started DESC LIMIT 30)",
-      )[0].ms;
-      result = {
-        state: row?.state ?? "waiting",
-        ahead,
-        seconds: avg
-          ? Math.ceil((ahead * avg) / 1000 / this.limits(now).slots)
-          : null,
-      };
+    if (op === "/enter" && ["waiting", "running"].includes(result.state)) {
+      const status = this.progress(body.job, Date.now());
+      // A completed master may have landed during the catalog lookup.
+      result = status.state === "refresh" ? { state: "running" } : status;
     }
     return Response.json(result);
   }

@@ -8,6 +8,7 @@ import { Miniflare } from "miniflare";
 test("concurrent keyless listeners share one bounded bilingual performance", async (t) => {
   const groups = ["Bhikkhū\n\nMonks", "Ānanda\n\nFriend"];
   const calls = [];
+  const gate = Promise.withResolvers();
   let active = 0,
     peak = 0;
   const mf = new Miniflare({
@@ -24,7 +25,7 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     },
     outboundService: async (req) => {
       peak = Math.max(++active, peak);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await gate.promise;
       active--;
       const { inputs, settings, model_id } = await req.json();
       assert.equal(settings.stability, 0);
@@ -138,6 +139,32 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     answers.every((r) => [200, 202].includes(r.status)),
     answers.map((r) => r.status).join(","),
   );
+  const receipts = await Promise.all(
+    answers
+      .filter((r) => r.status === 202)
+      .map(async (r) => (await r.json()).receipt),
+  );
+  const receipt = receipts.find(Boolean);
+  assert.ok(receipt);
+  assert.ok(receipts.every((x) => !x || x === receipt));
+  const poll = (token) =>
+    mf.dispatchFetch("https://audio.test/v2/wait", {
+      method: "POST",
+      body: token,
+    });
+  const waiting = await poll(receipt);
+  assert.equal(waiting.status, 202);
+  assert.equal((await waiting.json()).receipt, receipt);
+  gate.resolve();
+  assert.equal((await poll("invalid")).status, 400);
+  assert.equal((await poll(crypto.randomUUID())).status, 204);
+  const options = await mf.dispatchFetch("https://audio.test/v2/wait", {
+    method: "OPTIONS",
+  });
+  assert.match(
+    options.headers.get("access-control-allow-headers"),
+    /Content-Type/i,
+  );
   async function untilReady(url) {
     for (let i = 0; i < 150; i++) {
       const response = await mf.dispatchFetch(url + "?check=1", {
@@ -149,6 +176,13 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     assert.fail("Recording did not appear");
   }
   const response = await untilReady("https://audio.test/v1/" + id + "/1");
+  for (let i = 0; i < 50; i++) {
+    const reply = await poll(receipt);
+    if (reply.status === 204) break;
+    assert.equal(reply.status, 202);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal((await poll(receipt)).status, 204);
   const data = Buffer.from(await response.arrayBuffer());
   const end = data.readUInt32BE() + 4;
   assert.equal(JSON.parse(data.subarray(4, end)).length, groups[1].length);

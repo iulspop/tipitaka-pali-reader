@@ -257,3 +257,50 @@ test("a 1000-listener burst shares popular work and never exceeds five claims", 
     1,
   );
 });
+
+test("shared wait receipts survive restart, promote a stall, and expire without creating work", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("shared", 2), 0);
+  const { receipt, seconds } = p.progress("shared", 1);
+  assert.equal(seconds, null);
+  assert.equal(p.progress("shared", 2).receipt, receipt);
+  const next = restart();
+  next.enter(demand("start"), 24000);
+  assert.equal(next.renew({ receipt, priority: 0 }, 25000).state, "waiting");
+  next.expire(31000);
+  const [ticket] = next.offer(31000);
+  assert.equal(ticket.job, "shared");
+  assert.notEqual(ticket.token, receipt);
+  assert.equal(next.claim({ job: "shared", token: receipt }, 31000), null);
+  assert.ok(next.claim(ticket, 31000));
+  assert.equal(next.renew({ receipt, priority: 1 }, 32000).state, "running");
+  next.finish(ticket, 33000);
+  assert.equal(next.renew({ receipt, priority: 1 }, 34000).state, "refresh");
+  next.expire(64000);
+  assert.equal(next.renew({ receipt, priority: 1 }, 64000).state, "refresh");
+  assert.equal(next.q("SELECT count(*) n FROM polls")[0].n, 0);
+  assert.deepEqual(next.offer(64000), []);
+  assert.equal(next.status(64000).usage.attempts, 1);
+});
+
+test("admission estimate follows stall order, remaining work and concurrent lanes", (t) => {
+  const { pool: p } = fixture(t);
+  for (let i = 0; i < 3; i++) {
+    const now = i * 10000;
+    p.enter(demand("sample" + i), now);
+    const [ticket] = p.offer(now);
+    p.claim(ticket, now);
+    p.finish({ ...ticket, duration: 20 }, now + 10000);
+  }
+  p.configure({ capacity: 2, enabled: true, budget: null });
+  p.enter(demand("short"), 30000);
+  p.enter({ ...demand("long"), chars: 150 }, 30000);
+  for (const ticket of p.offer(30000)) p.claim(ticket, 30000);
+  p.enter(demand("start"), 31000);
+  p.enter(demand("stall", 0), 32000);
+  assert.equal(p.progress("stall", 34000).seconds, 6);
+  assert.equal(p.progress("start", 34000).seconds, 16);
+  assert.equal(p.progress("start", 41000).seconds, null);
+  p.q("UPDATE settings SET resume=60000");
+  assert.equal(p.progress("start", 35000).seconds, null);
+});
