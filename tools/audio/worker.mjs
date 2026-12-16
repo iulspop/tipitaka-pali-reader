@@ -12,7 +12,7 @@ import {
 import { pool } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
 import { batches, splitInput, missingRun } from "./batches.mjs";
-import { deliver } from "./delivery.mjs";
+import { deliver, publicAsset } from "./delivery.mjs";
 import {
   joinedSegment,
   generate,
@@ -250,8 +250,8 @@ async function consume(env, ticket) {
   await call("finish", report);
 }
 
-async function serve(request, env) {
-  const { pathname, searchParams } = new URL(request.url);
+async function serve(request, env, ctx) {
+  const { origin, pathname, searchParams } = new URL(request.url);
   const intent = searchParams.get("intent");
   const priority = intent === "stall" ? 0 : intent === "prefetch" ? 2 : 1;
   if (pathname === "/v2/wait" && request.method === "POST") {
@@ -291,12 +291,13 @@ async function serve(request, env) {
     throw Error("Incompatible edition");
   const entries = manifest?.entries ?? [];
   const preferred = entries[index]?.[0];
-  if (preferred) {
-    if (!/^[0-9a-f]{64}$/.test(preferred.asset)) throw Error("Invalid asset");
-    const obj = await env.AUDIO.get("v2/" + preferred.asset);
-    if (!obj) throw Error("Missing published audio");
-    return new Response(obj.body);
+  async function playback(take) {
+    const response = await publicAsset(origin, take.asset, env, ctx);
+    if (!response) throw Error("Missing published audio");
+    // V1 must remain private and mutable even when the GET is immutable.
+    return new Response(response.body);
   }
+  if (preferred) return playback(preferred);
   const doc = await catalog(env, id);
   if (!doc?.groups[index]) return new Response(null, { status: 404 });
   const group = doc.groups[index];
@@ -341,12 +342,7 @@ async function serve(request, env) {
       for (const [i, take] of found) {
         if (!entries[i]?.length) entries[i] = [take];
       }
-      if (found.has(index)) {
-        const take = found.get(index);
-        const obj = await env.AUDIO.get("v2/" + take.asset);
-        if (!obj) throw Error("Missing reusable audio");
-        return new Response(obj.body);
-      }
+      if (found.has(index)) return playback(found.get(index));
     }
     const span = missingRun(batch, index, entries, sections, shortWork);
     if (span[0] !== batch.start || span[1] !== batch.end) {
@@ -435,7 +431,7 @@ export default {
           : request.method === "POST" &&
               new URL(request.url).pathname === "/v2/metrics"
             ? await measure(request, env)
-            : await serve(request, env);
+            : await serve(request, env, ctx);
     } catch (error) {
       console.error({ event: "audio_request_failed" });
       const code =

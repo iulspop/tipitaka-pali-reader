@@ -542,3 +542,67 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   assert.equal(timing.passages[1].start, 1);
   assert.deepEqual(calls, [1002, 500, 500]);
 });
+
+test("compatibility playback shares immutable GET cache but rechecks the selection", async (t) => {
+  const mf = new Miniflare({
+    modules: true,
+    scriptPath: "worker.mjs",
+    compatibilityDate: "2026-07-30",
+    r2Buckets: ["AUDIO"],
+    outboundService() {
+      throw Error("unexpected provider request");
+    },
+  });
+  t.after(() => mf.dispose());
+  const bucket = await mf.getR2Bucket("AUDIO");
+  const edition = "a".repeat(64);
+  const put = async (data) => {
+    const key = createHash("sha256").update(data).digest("hex");
+    await bucket.put("v2/" + key, data);
+    return key;
+  };
+  const select = async (asset) => {
+    const revision = await put(
+      JSON.stringify({ version: 2, edition, entries: [[{ asset }]] }),
+    );
+    await bucket.put(
+      "v2/current",
+      JSON.stringify({ documents: { [edition]: revision } }),
+    );
+  };
+  const get = (asset) =>
+    mf.dispatchFetch("https://audio.test/v2/assets/" + asset);
+  const post = () =>
+    mf.dispatchFetch("https://audio.test/v1/" + edition + "/0?check=1", {
+      method: "POST",
+    });
+  const original = await put("original");
+  await select(original);
+  const first = await get(original);
+  assert.equal(await first.text(), "original");
+  const cached = async (asset) => {
+    const cache = (await mf.getCaches()).default;
+    for (let n = 0; n < 100; n++) {
+      const hit = await cache.match("https://audio.test/v2/assets/" + asset);
+      if (hit) return hit.text();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail("asset missing from cache");
+  };
+  assert.equal(await cached(original), "original");
+  await bucket.delete("v2/" + original);
+  const hit = await post();
+  assert.equal(await hit.text(), "original");
+  assert.equal(hit.headers.get("cache-control"), "private, no-store");
+  const replacement = await put("replacement");
+  await select(replacement);
+  const updated = await post();
+  assert.equal(await updated.text(), "replacement");
+  assert.equal(await cached(replacement), "replacement");
+  await bucket.delete("v2/" + replacement);
+  const reverse = await get(replacement);
+  assert.match(reverse.headers.get("cache-control"), /immutable/);
+  assert.equal(await reverse.text(), "replacement");
+  await select(original);
+  assert.equal(await (await post()).text(), "original");
+});

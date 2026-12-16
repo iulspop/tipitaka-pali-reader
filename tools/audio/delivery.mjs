@@ -60,15 +60,26 @@ export async function deliver(request, env, ctx) {
     const manifest = current && (await current.json()).documents[id];
     return manifest ? Response.json({ manifest }, { headers }) : missing();
   }
+  return (await publicAsset(url.origin, id, env, ctx)) ?? missing();
+}
+
+// Resolve mutable edition preferences before calling this. Both protocols
+// use the same public GET key. Neither caches a POST or a missing asset.
+export async function publicAsset(origin, id, env, ctx) {
+  if (!/^[0-9a-f]{64}$/.test(id)) throw Error("Invalid asset");
   const cache = caches.default;
-  const key = new Request(url.origin + url.pathname);
-  const hit = await cache.match(key);
-  if (hit) return hit;
+  const key = new Request(origin + "/v2/assets/" + id);
+  try {
+    const hit = await cache.match(key);
+    if (hit) return hit;
+  } catch {
+    console.warn({ event: "cache_read_failed" });
+  }
   const object = await env.AUDIO.get("v2/" + id);
-  if (!object) return missing();
+  if (!object) return null;
   const result = new Response(object.body, {
     headers: {
-      ...headers,
+      "Access-Control-Allow-Origin": "*",
       "Content-Type": "application/octet-stream",
       "Cache-Control": "public, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
