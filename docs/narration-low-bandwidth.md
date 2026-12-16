@@ -136,4 +136,26 @@ Starting on one packet caused an initial stall in five of six stable Opus simula
 
 Reader version `f905ecf8-f7c8-42bb-954f-dc315ce2093f` deployed the cancellation changes from `fa2ea03`. Both main.dart.js and the service worker matched the local build. A live, unthrottled mobile WebKit check scheduled the first two interleaved SN 22.59 lines in order, starting at 454 ms with no measured gap. Roll back to `0ea70945-1bf2-465f-acc6-88373c0d19ec` if needed.
 
-The separate Worker queue integration remains undeployed. OPUS_PUBLICATION defaults to 0. Local workerd tested opt-in derivatives after a simulated generation with 25 listeners sharing one provider call. The regular manifest retained the PCM master. Before enabling the switch, verify concurrent rebases, stale selectors and recovery, then connect the incremental receipt path to the reader. Existing live generation continues to deliver PCM.
+### Incremental Opus pilot, 16 December
+
+[Try SN 22.59 with Opus](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audio=opus). Remove `audio=opus` to return to normal playback. Native clients and ordinary browser sessions keep their existing delivery path. The opt-in applies to delivery quality only. Both paths use the same underlying George performance.
+
+The queue consumer prepares completed sentence cuts as the provider stream grows. It reuses finished packets within that attempt. The existing 20 MiB ephemeral window counts both formats. An opted-in reader polls its existing receipt for up to two audible lines at a time. It checks prior hashes, packet digests, sample counts and timing before appending. A bad packet retries PCM on that receipt. Receipt bytes stay out of the persistent cache. Completed public recordings get a separate queue job to publish immutable derivatives. An exact master match gates selection. The job cannot enter provider admission. There is no bulk conversion of old recordings.
+
+The reader starts a partial compact preview at two audible lines or eight seconds of playable audio at the chosen speed. Complete groups can start earlier. Previously cached compact assets retain adaptive lookahead. Generation may still require waiting for a provider slot, sufficient alignment, a final group, or publication. A missing derivative, an unsupported codec, or an overlapping edition can still require PCM.
+
+- All 126 Worker tests and 245 Flutter reader tests passed. The Worker tests include concurrent rebases, failed writes, master replacement and shared generation. Flutter tested corruption recovery with one admission.
+- Mobile WebKit replay on the deployed JavaScript used the local SN 22.59 master and intercepted every audio request. The first two Pāḷi lines used 66,479 bytes and the third used 40,905. Together they used 91.7% fewer bytes than the 1,300,816-byte bilingual PCM group. This comparison includes skipping English. Scheduling crossed into the next group within 1 ms of the expected boundary. No fresh paid synthesis was run.
+- A separate test used the live cached bilingual variant. First scheduling took 1.203 s unthrottled and 4.933 s in the local 128 kbps simulation. In each case one HTML audio element played three lines with Now Playing metadata and transport handlers registered. The hidden-page test cannot establish physical iPhone lock-screen continuity or measure sample-level gaps in HTML audio.
+
+Reproduce with the private snapshot and WebKit environment above.
+
+```sh
+node tools/audio/check-wait.mjs --opus-preview
+FIXTURE=sn22_59 PAIR=1 SENTENCES=3 node tools/audio/check-slow.mjs --local --compact --lock
+FIXTURE=sn22_59 PAIR=1 SENTENCES=3 node tools/audio/check-slow.mjs --live --compact --lock
+```
+
+Cloudflare reported 100% traffic on audio Worker `65b46e56-7a83-4ed0-a875-da0f03580e7a` and reader `7d53c286-5a39-4f8f-a786-537818246e93`. Both deployed reader scripts matched the build. The scheduler still reported one effective slot, an account ceiling of five, no application budget cap and no outstanding billing holds.
+
+To stop incremental encoding set `OPUS_PREVIEW` to 0. To stop derivative jobs and ignore generated selectors set `OPUS_PUBLICATION` to 0. Rebuild and deploy the audio Worker. Static pilot variants remain available to opted-in clients. For full version rollback restore reader `2eb43439-38db-4c88-98f3-da2c9419e248` and audio Worker `a2d4f603-f8ae-48f7-a229-9bbf4eec210e`. No master deletion or database migration is needed.
