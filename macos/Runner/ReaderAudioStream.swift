@@ -78,10 +78,12 @@ final class ReaderAudioStream {
       result(nil)
       return true
     }
-    if call.method == "playPcm", let args = call.arguments as? [String: Any],
+    if ["playPcm", "queuePcm"].contains(call.method), let args = call.arguments as? [String: Any],
        let audio = args["audio"] as? FlutterStandardTypedData,
        let rate = args["rate"] as? NSNumber {
-      play(audio.data, rate: rate.floatValue, continues: args["continues"] as? Bool ?? false) { ok in
+      play(audio.data, rate: rate.floatValue,
+           continues: args["continues"] as? Bool ?? false,
+           append: call.method == "queuePcm" && args["append"] as? Bool == true) { ok in
         if ok { result(nil) }
         else { result(FlutterError(code: "playback", message: "Audio unavailable", details: nil)) }
       }
@@ -117,12 +119,8 @@ final class ReaderAudioStream {
   }
 
   private func interrupt() {
-    guard pending != nil || sessionActive else { return }
-    generation += 1
-    player.stop()
-    engine.stop()
-    deactivate()
-    finish(false)
+    guard !pending.isEmpty || sessionActive else { return }
+    reset(false)
   }
 
   private func deactivate() {
@@ -132,13 +130,17 @@ final class ReaderAudioStream {
   }
   #endif
 
-  private let engine = AVAudioEngine()
+  private let engine: AVAudioEngine
   private let player = AVAudioPlayerNode()
   private let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
-  private var pending: ((Bool) -> Void)?
+  // Serialize conversion so a short successor cannot reach the mixer first.
+  private let conversion = DispatchQueue(label: "tpr.reader.pcm", qos: .userInitiated)
+  private var pending: [Int: (Bool) -> Void] = [:]
+  private var sequence = 0
   private var generation = 0
 
-  init() {
+  init(engine: AVAudioEngine = AVAudioEngine()) {
+    self.engine = engine
     #if os(iOS)
     observeSession()
     #endif
@@ -146,33 +148,30 @@ final class ReaderAudioStream {
     engine.connect(player, to: engine.mainMixerNode, format: format)
   }
 
-  func play(_ data: Data, rate: Float, continues: Bool, completion: @escaping (Bool) -> Void) {
-    if pending != nil { stop() }
-    generation += 1
+  func play(_ data: Data, rate: Float, continues: Bool, append: Bool,
+            completion: @escaping (Bool) -> Void) {
+    if !append && !pending.isEmpty { stop() }
+    guard pending.count < 2 else { return completion(false) }
+    sequence += 1
+    let id = sequence
     let token = generation
-    pending = completion
-    DispatchQueue.global(qos: .userInitiated).async {
+    pending[id] = completion
+    conversion.async {
       let samples = data.withUnsafeBytes { raw in
         raw.bindMemory(to: Int16.self).map { Float($0) / 32768.0 }
       }
       let output = SpeechTempo.process(samples, rate: rate)
       DispatchQueue.main.async { [weak self] in
         guard let self = self, token == self.generation else { return }
-        self.schedule(output, continues: continues, token: token)
+        self.schedule(output, continues: continues, token: token, id: id)
       }
     }
   }
 
-  private func finish(_ ok: Bool) {
-    let callback = pending
-    pending = nil
-    callback?(ok)
-  }
-
-  private func schedule(_ output: [Float], continues: Bool, token: Int) {
+  private func schedule(_ output: [Float], continues: Bool, token: Int, id: Int) {
     let frames = AVAudioFrameCount(output.count)
     guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
-          let out = buffer.floatChannelData?[0] else { return finish(false) }
+          let out = buffer.floatChannelData?[0] else { return reset(false) }
     buffer.frameLength = frames
     output.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: output.count) }
     if !engine.isRunning {
@@ -188,19 +187,20 @@ final class ReaderAudioStream {
         #if os(iOS)
         deactivate()
         #endif
-        return finish(false)
+        return reset(false)
       }
     }
     // Only drain the output pipeline after the last clip.
     player.scheduleBuffer(buffer, completionCallbackType: continues ? .dataRendered : .dataPlayedBack) { [weak self] _ in
       DispatchQueue.main.async {
         guard let self = self, token == self.generation else { return }
-        self.finish(true)
+        self.pending.removeValue(forKey: id)?(true)
         #if os(iOS)
         // A successor reuses the mixer. Release the session during long
         // network waits and after the final sentence.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-          guard let self = self, token == self.generation else { return }
+          guard let self = self, token == self.generation,
+                self.sequence == id, self.pending.isEmpty else { return }
           self.stop()
         }
         #endif
@@ -209,13 +209,17 @@ final class ReaderAudioStream {
     if !player.isPlaying { player.play() }
   }
 
-  func stop() {
+  func stop() { reset(true) }
+
+  private func reset(_ ok: Bool) {
     generation += 1
     player.stop()
     engine.stop()
     #if os(iOS)
     deactivate()
     #endif
-    finish(true)
+    let callbacks = pending
+    pending.removeAll()
+    for callback in callbacks.values { callback(ok) }
   }
 }

@@ -22,6 +22,7 @@ void main() {
       final calls = <MethodCall>[];
       final saved = <Uint8List>[];
       ClipAudio.failed = () => fail('clip failed');
+      expect((reader.audio as QueuedAudio).canQueue, isFalse);
       ClipAudio.write = (bytes, format, rate) async {
         expect(format, 'wav');
         expect(rate, 1.25);
@@ -47,6 +48,100 @@ void main() {
       expect(saved, [pcm.wav(), pcm.wav()]);
     });
   }
+
+  group('Apple sentence queue', () {
+    late ElevenReader reader;
+    late QueuedAudio output;
+    final second = SpeechPcm.range(Uint8List.fromList([2, 3]));
+    final calls = <String>[];
+    final gates = <Completer<void>>[];
+    Future<void> flush() => Future<void>.delayed(Duration.zero);
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      reader = createEleven();
+      output = reader.audio as QueuedAudio;
+      calls.clear();
+      gates.clear();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'stopPcm') {
+          calls.add('stop');
+          for (final gate in gates) {
+            if (!gate.isCompleted) gate.complete();
+          }
+          return null;
+        }
+        expect(call.method, 'queuePcm');
+        calls.add(call.arguments['append'] == true ? 'append' : 'start');
+        final gate = Completer<void>();
+        gates.add(gate);
+        await gate.future;
+        return null;
+      });
+    });
+    tearDown(() {
+      reader.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    for (final platform in [TargetPlatform.iOS, TargetPlatform.macOS]) {
+      test('$platform schedules once and awaits each playback boundary',
+          () async {
+        debugDefaultTargetPlatformOverride = platform;
+        expect(output.canQueue, isTrue);
+        final first = output.playQueued(pcm, (_) {}, () async => second);
+        await flush();
+        expect(calls, ['start', 'append']);
+        gates.first.complete();
+        await first;
+        var finished = false;
+        final last =
+            output.playQueued(second, (_) {}, () async => null).then((_) {
+          finished = true;
+        });
+        await flush();
+        expect(finished, isFalse);
+        expect(calls, ['start', 'append']);
+        gates.last.complete();
+        await last;
+        expect(finished, isTrue);
+      });
+    }
+
+    test('stop discards late lookahead', () async {
+      final delayed = Completer<SpeechPcm?>();
+      final first = output.playQueued(pcm, (_) {}, () => delayed.future);
+      reader.stop();
+      delayed.complete(second);
+      await first;
+      await flush();
+      expect(calls, ['start', 'stop']);
+    });
+
+    test('a seek cancels the pending successor before starting again',
+        () async {
+      final first = output.playQueued(pcm, (_) {}, () async => second);
+      await flush();
+      gates.first.complete();
+      await first;
+      final replay = output.playQueued(pcm, (_) {}, () async => null);
+      await flush();
+      expect(calls, ['start', 'append', 'stop', 'start']);
+      gates.last.complete();
+      await replay;
+    });
+
+    test('older shells fall back to ordinary PCM', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'queuePcm') throw MissingPluginException();
+        return null;
+      });
+      await output.playQueued(pcm, (_) {}, () async => null);
+      expect(calls, ['queuePcm', 'playPcm']);
+      expect(output.canQueue, isFalse);
+    });
+  });
 
   test('a late error from an interrupted sentence cannot stop its replacement',
       () async {

@@ -977,4 +977,19 @@ The iOS runner and macOS window now register the same 24 kHz PCM player. It reta
 
 The unsigned macOS debug target built with Xcode. The normal signed build lacked a local development profile. All 221 Flutter reader tests passed with FFmpeg enabled. The three new channel tests simulate Apple targets and verify rate, raw bytes, recording capture and replacement after interruption. The iOS app delegate, shared player and exporter compiled together to an arm64 object targeting iOS 15 with the iPhoneOS SDK and Flutter framework. The full iOS build stopped because Xcode lacked the iOS 26.2 destination component. No simulator runtime was available. No native release was distributed.
 
-Before iOS release, verify rapid sentence transitions, pauses on calls and headset removal, resume, speed changes, silent mode, lock screen and exported audio on hardware. Test file playback on Android, Linux and Windows separately. The Apple engine still schedules each sentence on request. These checks do not establish gapless playback.
+Before iOS release, verify rapid sentence transitions, pauses on calls and headset removal, resume, speed changes, silent mode, lock screen and exported audio on hardware. Test file playback on Android, Linux and Windows separately.
+
+### Apple playback lookahead
+
+At normal speed the Apple player can schedule a buffered George sentence while the current one plays. It accepts at most two buffers and reuses the second by identity. A seek to a different sentence cancels the queue. A generation counter discards late conversion results after stop. Lookahead only reads buffered or already requested audio. Recording and speed adjustments retain single-sentence playback. Older shells fall back to ordinary PCM when the queue method is unavailable.
+
+All 226 Flutter reader tests passed with FFmpeg, including eight Apple channel tests. The unsigned macOS debug app built and the iOS bridge compiled to an arm64 object. Offline AVAudioEngine rendering matched 48,000 consecutive frames across two synthetic clips with no missing or repeated frames at the join. Cancellation also prevented queued conversions from restarting the engine. Offline rendering cannot verify hardware completion callbacks, Bluetooth latency or network stalls. No native build was distributed.
+
+To reproduce on macOS with FLUTTER_ROOT set to the tested Flutter SDK, run from the repository root.
+
+```sh
+framework="$FLUTTER_ROOT/bin/cache/artifacts/engine/darwin-x64/FlutterMacOS.xcframework/macos-arm64_x86_64"
+xcrun swiftc -F "$framework" -Xlinker -rpath -Xlinker "$framework" \
+  macos/Runner/ReaderAudioStream.swift tools/audio/check-apple-queue.swift \
+  -o /tmp/check-apple-queue && /tmp/check-apple-queue
+```

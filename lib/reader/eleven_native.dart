@@ -11,14 +11,95 @@ import 'package:flutter/foundation.dart'
 
 ElevenReader createEleven() => ElevenReader(_NativeAudio(), http.Client());
 
-class _NativeAudio implements VoiceAudio, PcmOutput {
+enum _Result { played, unsupported, failed }
+
+class _NativeAudio implements VoiceAudio, PcmOutput, QueuedAudio {
   static const channel = MethodChannel('tpr/system_audio');
   bool _streaming = false;
   bool _hasChannel = true;
   int _epoch = 0;
+  bool _queueSupported = true;
+  ({SpeechPcm clip, Future<_Result> done})? _queued;
+
+  @override
+  bool get canQueue =>
+      _queueSupported &&
+      _hasChannel &&
+      ClipAudio.failed == null &&
+      (defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  // The successor can fail before Flutter asks to play it. Keep the outcome
+  // on the queued clip and only surface an error when that clip is needed.
+  Future<_Result> _schedule(SpeechPcm clip, bool append) async {
+    try {
+      await channel.invokeMethod<void>('queuePcm', {
+        'audio': clip.bytes,
+        'rate': 1.0,
+        'append': append,
+      });
+      return _Result.played;
+    } on MissingPluginException {
+      _queueSupported = false;
+      return _Result.unsupported;
+    } catch (_) {
+      return _Result.failed;
+    }
+  }
+
+  @override
+  Future<void> playQueued(SpeechPcm clip, void Function(double) tick,
+      Future<SpeechPcm?> Function() next) async {
+    final queued = _queued;
+    _queued = null;
+    final reuse = identical(queued?.clip, clip);
+    if (queued != null && !reuse) stop();
+    final epoch = ++_epoch;
+    _streaming = true;
+    final done = reuse ? queued!.done : _schedule(clip, false);
+    final clock = Stopwatch()..start();
+    final timer = Timer.periodic(const Duration(milliseconds: 35), (_) {
+      if (epoch == _epoch) tick(clock.elapsedMicroseconds / 1000000);
+    });
+    var active = true;
+    Future<void> buffer() async {
+      try {
+        final successor = await next();
+        if (successor != null && active && epoch == _epoch && canQueue) {
+          _queued = (clip: successor, done: _schedule(successor, true));
+        }
+      } catch (_) {
+        // The next reader iteration can still fetch the missing sentence.
+      }
+    }
+
+    unawaited(buffer());
+    final _Result result;
+    try {
+      result = await done.timeout(
+          Duration(seconds: (clip.bytes.length / 2 / SpeechPcm.hz).ceil() + 10),
+          onTimeout: () => _Result.failed);
+    } finally {
+      active = false;
+      timer.cancel();
+    }
+    if (epoch != _epoch || result == _Result.played) return;
+    if (result == _Result.unsupported) {
+      _queued = null;
+      _streaming = false;
+      return playPcm(clip, 1, tick, continues: false);
+    }
+    stop();
+    throw const ElevenError('Could not play the voice on this device.');
+  }
+
+  @override
+  void dispose() => stop();
+
   @override
   Future<void> playPcm(SpeechPcm clip, double rate, void Function(double) tick,
       {required bool continues}) async {
+    if (_queued != null) stop();
     if (!_hasChannel ||
         (defaultTargetPlatform != TargetPlatform.macOS &&
             defaultTargetPlatform != TargetPlatform.iOS)) {
@@ -62,6 +143,7 @@ class _NativeAudio implements VoiceAudio, PcmOutput {
   @override
   void stop() {
     _epoch++;
+    _queued = null;
     if (_streaming) {
       _streaming = false;
       unawaited(channel
