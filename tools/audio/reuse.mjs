@@ -24,13 +24,29 @@ export async function remember(db, id, groups, start, map, additions) {
     ]),
   );
   for (let n = 0; n < rows.length; n += 100) {
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset)
-     SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(?)`,
-      )
-      .bind(JSON.stringify(rows.slice(n, n + 100)))
-      .run();
+    // Keep the first reference stable. A namespaced second slot allows a
+    // different public source to survive withdrawals without a schema cutover.
+    const data = JSON.stringify(rows.slice(n, n + 100));
+    const candidates = `SELECT json_extract(value,'$[0]') AS fp,
+      json_extract(value,'$[1]') AS ed, json_extract(value,'$[2]') AS pos,
+      json_extract(value,'$[3]') AS digest FROM json_each(?)`;
+    await db.batch([
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset)
+        ${candidates}`,
+        )
+        .bind(data),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset)
+        SELECT 'alt:' || fp, ed, pos, digest FROM (${candidates})
+        JOIN reusable_groups ON fingerprint = fp
+        WHERE edition != ed OR position != pos
+        ORDER BY edition = ed, pos`,
+        )
+        .bind(data),
+    ]);
   }
 }
 
@@ -45,29 +61,37 @@ export async function matches(env, current, groups, start, map) {
     const { results: rows } = await env.DB.prepare(
       "SELECT * FROM reusable_groups WHERE fingerprint IN (SELECT value FROM json_each(?))",
     )
-      .bind(JSON.stringify(keys.slice(n, n + 100)))
+      .bind(
+        JSON.stringify(
+          keys.slice(n, n + 100).flatMap((key) => [key, "alt:" + key]),
+        ),
+      )
       .all();
     for (const row of rows) found.set(row.fingerprint, row);
   }
   const sources = new Map();
   const performance = await hash(JSON.stringify(recipe));
   for (const [i, key] of keys.entries()) {
-    const row = found.get(key);
-    if (!row) continue;
-    const revision = current.documents[row.edition];
-    if (!revision) continue;
-    if (!sources.has(revision))
-      sources.set(revision, await read(env.AUDIO, "v2/", revision));
-    const source = sources.get(revision);
-    const preferred = source.entries[row.position]?.[0];
-    // Reject withdrawn, superseded or mismatched references. Never use a
-    // private retake or copy a pronunciation edit into an unrelated edition.
-    if (
-      source.performance === performance &&
-      source.edition === row.edition &&
-      preferred?.asset === row.asset
-    )
-      results.set(start + i, preferred);
+    for (const candidate of [key, "alt:" + key]) {
+      const row = found.get(candidate);
+      if (!row) continue;
+      const revision = current.documents[row.edition];
+      if (!revision) continue;
+      if (!sources.has(revision))
+        sources.set(revision, await read(env.AUDIO, "v2/", revision));
+      const source = sources.get(revision);
+      const preferred = source.entries[row.position]?.[0];
+      // Reject withdrawn, superseded or mismatched references. Never use a
+      // private retake or copy a pronunciation edit into an unrelated edition.
+      if (
+        source.performance === performance &&
+        source.edition === row.edition &&
+        preferred?.asset === row.asset
+      ) {
+        results.set(start + i, preferred);
+        break;
+      }
+    }
   }
   return results;
 }

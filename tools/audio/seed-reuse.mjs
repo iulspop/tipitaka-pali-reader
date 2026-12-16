@@ -18,6 +18,8 @@ function checked(dir, key) {
 const index = JSON.parse(readFileSync(root + "release/index.json"));
 const assetIds = new Map();
 const rows = new Map(),
+  alternatives = new Map(),
+  primary = new Map(),
   texts = new Set(),
   occupied = new Set();
 for (const [id, key] of Object.entries(index.documents)) {
@@ -34,8 +36,15 @@ for (const [id, key] of Object.entries(index.documents)) {
     const lines = map.lines.filter((l) => l[0] === i);
     assert(lines.length);
     const fp = await fingerprint(groups[i], lines);
-    if (!rows.has(fp))
+    if (!rows.has(fp)) {
+      primary.set(fp, id);
       rows.set(fp, "('" + fp + "','" + id + "'," + i + ",'" + asset + "')");
+    } else if (
+      !alternatives.has(fp) ||
+      (alternatives.get(fp).edition === primary.get(fp) &&
+        id !== primary.get(fp))
+    )
+      alternatives.set(fp, { edition: id, position: i, asset });
     if (!assetIds.has(fp)) assetIds.set(fp, asset);
     texts.add(groups[i]);
     occupied.add(id + "/" + i);
@@ -50,7 +59,21 @@ for (let i = 0; i < values.length; i += 50)
     values.slice(i, i + 50).join(",") +
     ";\n";
 writeFileSync(root + "reuse.sql", sql);
-console.log({ published: occupied.size, unique: rows.size });
+const alternateSql = [...alternatives]
+  .map(
+    ([fp, { edition, position, asset }]) =>
+      `INSERT OR IGNORE INTO reusable_groups(fingerprint,edition,position,asset) SELECT 'alt:${fp}','${edition}',${position},'${asset}' FROM reusable_groups WHERE fingerprint='${fp}' AND (edition!='${edition}' OR position!=${position});`,
+  )
+  .join("\n");
+writeFileSync(root + "reuse-alternates.sql", alternateSql);
+console.log({
+  published: occupied.size,
+  unique: rows.size,
+  alternatives: alternatives.size,
+  crossEdition: [...alternatives].filter(
+    ([fp, row]) => primary.get(fp) !== row.edition,
+  ).length,
+});
 const verify = process.argv.includes("--verify-downloads");
 if (verify || process.argv.includes("--audit")) {
   const pages = new Map(),

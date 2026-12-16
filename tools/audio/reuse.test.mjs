@@ -53,3 +53,47 @@ test("withdrawn, superseded or incompatible audio cannot be reused", async () =>
   assert.equal((await lookup("base", "old")).size, 0);
   assert.equal((await lookup("base", performance, true)).size, 0);
 });
+
+test("a second public source survives withdrawal, preference changes and replay", async (t) => {
+  const { Miniflare } = await import("miniflare");
+  const { readFileSync } = await import("node:fs");
+  const { remember } = await import("./reuse.mjs");
+  const mf = new Miniflare({
+    modules: true,
+    script: "export default {}",
+    d1Databases: ["DB"],
+    r2Buckets: ["AUDIO"],
+  });
+  t.after(() => mf.dispose());
+  const DB = await mf.getD1Database("DB"),
+    AUDIO = await mf.getR2Bucket("AUDIO");
+  await DB.prepare(readFileSync("migrations/0004_reusable.sql", "utf8")).run();
+  const groups = ["Same"],
+    map = { rows: [[[0, "here", "en", 0]]] };
+  const performance = await hash(JSON.stringify(recipe));
+  const documents = {};
+  async function publish(edition, asset) {
+    const data = JSON.stringify({
+      edition,
+      performance,
+      entries: [[{ asset }]],
+    });
+    documents[edition] = await hash(data);
+    await AUDIO.put("v2/" + documents[edition], data);
+  }
+  for (const edition of ["first", "first", "second", "second"]) {
+    await publish(edition, edition);
+    await remember(DB, edition, groups, 0, map, [[0, { asset: edition }]]);
+  }
+  const lookup = async () =>
+    (await matches({ DB, AUDIO }, { documents }, groups, 0, map)).get(0)?.asset;
+  assert.equal(await lookup(), "first");
+  delete documents.first;
+  assert.equal(await lookup(), "second");
+  await publish("first", "pronunciation");
+  assert.equal(await lookup(), "second");
+  await publish("second", "retake");
+  assert.equal(await lookup(), undefined);
+  await publish("first", "first");
+  assert.equal(await lookup(), "first");
+});
