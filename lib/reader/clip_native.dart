@@ -155,9 +155,12 @@ class FileClipEncoder {
       if (length <= 0) continue;
       args.addAll(['-i', _file('audio$i.wav')]);
       final tempo = math.sqrt(sound.rate);
+      final speed = sound.rate == 1 ? '' : 'atempo=$tempo,atempo=$tempo,';
+      // The delay and tempo filters can leave discontinuous timestamps.
+      // Count output samples before trimming each sentence to the clock.
       filters.add('[${i + 1}:a]aresample=44100,aformat=channel_layouts=mono,'
-          'atempo=$tempo,atempo=$tempo,adelay=${(delay * 1000).round()},'
-          'apad,atrim=duration=${length.toStringAsFixed(6)},asetpts=PTS-STARTPTS[a$i]');
+          '${speed}adelay=${(delay * 1000).round()},'
+          'apad,asetpts=N/SR/TB,atrim=duration=${length.toStringAsFixed(6)}[a$i]');
       inputs.write('[a$i]');
     }
     filters.add('${inputs}concat=n=${filters.length}:v=0:a=1[narration]');
@@ -179,6 +182,9 @@ class FileClipEncoder {
       'aac',
       '-b:a',
       '128k',
+      // The final repeated image can inherit the preceding frame's duration.
+      '-t',
+      (stop - start).toStringAsFixed(6),
       '-movflags',
       '+faststart',
       output

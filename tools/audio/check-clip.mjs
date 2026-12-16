@@ -128,6 +128,7 @@ function envelope(bytes) {
   return levels;
 }
 const apple = process.argv.includes("--apple");
+const fileEncoder = process.argv.includes("--ffmpeg");
 const encoder =
   apple && join(mkdtempSync(join(tmpdir(), "tpr-swift-")), "check");
 if (apple) {
@@ -139,16 +140,22 @@ if (apple) {
     encoder,
   ]);
 }
-function checkApple(dir, file, sentences, waves) {
+function checkNative(dir, file, sentences, waves) {
   waves.forEach((wave, i) =>
     writeFileSync(
       join(dir, "speech" + i + ".wav"),
       Buffer.from(wave, "base64"),
     ),
   );
-  const times = sentences.length === 1 ? [0, 1, 2.25] : [0, 1, 4, 5.65];
-  times.forEach((time, i) =>
-    execFileSync("ffmpeg", [
+  const times = [0];
+  let cursor = 0.2;
+  for (const speech of sentences) {
+    times.push(cursor + speech.length / 200);
+    cursor += speech.length / 100;
+  }
+  times.push(cursor + 0.2);
+  times.forEach((time, i) => {
+    const args = [
       "-loglevel",
       "error",
       "-ss",
@@ -157,15 +164,77 @@ function checkApple(dir, file, sentences, waves) {
       file,
       "-frames:v",
       "1",
-      "-pix_fmt",
-      "rgba",
-      "-f",
-      "rawvideo",
-      join(dir, "frame" + i + ".rgba"),
-    ]),
-  );
-  execFileSync(encoder, [dir, String(sentences.length)], { timeout: 50000 });
-  verify(join(dir, "apple.mp4"), sentences, true);
+    ];
+    if (apple)
+      execFileSync("ffmpeg", [
+        ...args,
+        "-pix_fmt",
+        "rgba",
+        "-f",
+        "rawvideo",
+        join(dir, "frame" + i + ".rgba"),
+      ]);
+    if (fileEncoder)
+      execFileSync("ffmpeg", [...args, join(dir, "frame" + i + ".png")]);
+  });
+  if (apple) {
+    execFileSync(encoder, [dir, String(sentences.length)], { timeout: 50000 });
+    verify(join(dir, "apple.mp4"), sentences, true);
+  }
+  if (fileEncoder) {
+    execFileSync(
+      process.platform === "win32" ? "flutter.bat" : "flutter",
+      [
+        "test",
+        "--no-pub",
+        "-r",
+        "expanded",
+        "tools/audio/check_file_clip_test.dart",
+      ],
+      {
+        env: {
+          ...process.env,
+          TPR_CLIP_DIR: dir,
+          TPR_CLIP_COUNT: String(sentences.length),
+        },
+        shell: process.platform === "win32",
+        stdio: "inherit",
+        timeout: 90000,
+      },
+    );
+    const output = join(dir, "file.mp4");
+    verify(output, sentences);
+    // Constant-rate output duplicates stills. Locate the largest changes
+    // in decoded brightness instead of counting encoded frames.
+    const stats = execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-i",
+        output,
+        "-an",
+        "-vf",
+        "signalstats,metadata=print:key=lavfi.signalstats.YDIF:file=-",
+        "-f",
+        "null",
+        "-",
+      ],
+      { encoding: "utf8" },
+    );
+    const expected = [...times.slice(1, -1), cursor];
+    const changes = Array.from(
+      stats.matchAll(/pts_time:(\S+)\s+lavfi\.signalstats\.YDIF=(\S+)/g),
+      ([, time, delta]) => ({ time: Number(time), delta: Number(delta) }),
+    )
+      .sort((a, b) => b.delta - a.delta)
+      .slice(0, expected.length)
+      .map((c) => c.time)
+      .sort((a, b) => a - b);
+    console.log({ changes, expected });
+    assert.equal(changes.length, expected.length);
+    expected.forEach((time, i) => assert(Math.abs(changes[i] - time) < 0.15));
+  }
 }
 const browser = await chromium.launch({
   channel: "chrome",
@@ -220,7 +289,7 @@ async function check(next) {
  window.sentences=[];
  window.waves=[];
  proto.play=function(wav,...args){
-   if (${apple}) window.waves.push(new Uint8Array(wav).toBase64());
+   if (${apple || fileEncoder}) window.waves.push(new Uint8Array(wav).toBase64());
    window.sentences.push(envelope(wav.subarray(44)));
    return play.call(this,wav,...args);
  };
@@ -245,8 +314,13 @@ async function check(next) {
     const sentences = await page.evaluate(() => window.sentences);
     assert.equal(sentences.length, next ? 2 : 1);
     verify(file, sentences);
-    if (apple)
-      checkApple(dir, file, sentences, await page.evaluate(() => window.waves));
+    if (apple || fileEncoder)
+      checkNative(
+        dir,
+        file,
+        sentences,
+        await page.evaluate(() => window.waves),
+      );
     assert.deepEqual(blocked, []);
   } catch (error) {
     await page.screenshot({ path: join(dir, "debug.png") });
