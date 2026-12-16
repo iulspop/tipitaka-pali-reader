@@ -6,10 +6,91 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
+import 'package:tipitaka_pali/reader/cloud_audio.dart';
+import 'package:tipitaka_pali/reader/corpus.dart';
 import 'package:tipitaka_pali/reader/narration_store.dart';
 import 'package:tipitaka_pali/reader/pack_cache_io.dart';
 
 void main() {
+  test(
+      'new playback honors a preferred retake and rollback without disrupting the active take',
+      () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = PackCache(dir);
+    final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ me sutaṃ.')]);
+    final size = plan.groups.single.text.length;
+    final header = utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+    final files = <String, List<int>>{};
+    String put(List<int> data) {
+      final key = sha256.convert(data).toString();
+      files[key] = data;
+      return key;
+    }
+
+    String take(int sample) {
+      final id = put([
+        ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+        ...header,
+        ...List.filled(480 * size, sample)
+      ]);
+      return put(utf8.encode(jsonEncode({
+        'version': 2,
+        'edition': plan.id,
+        'entries': [
+          [
+            {'asset': id}
+          ]
+        ]
+      })));
+    }
+
+    final original = take(1), edit = take(2);
+    var selected = original;
+    var clock = DateTime.utc(2026);
+    var offline = false;
+    final requests = <String>[];
+    final client = MockClient((r) async {
+      requests.add(r.method);
+      final key = r.url.pathSegments.last;
+      if (key == plan.id) {
+        return Response(jsonEncode({'manifest': selected}), 200);
+      }
+      return Response.bytes(files[key]!, 200);
+    });
+    final store = NarrationStore('https://audio.test', client, () => offline,
+        open: () async => cache, now: () => clock);
+    final audio = CloudAudio('https://audio.test', client, store: store);
+    Future<int> play() async {
+      audio.beginPlayback();
+      return (await audio.playFrom(plan, 0, () => true)).pcm.bytes.first;
+    }
+
+    expect(await play(), 1);
+    selected = edit;
+    expect(await play(), 1);
+    expect(requests, hasLength(3));
+    clock = clock.add(const Duration(seconds: 31));
+    expect((await audio.bufferedSentence(plan, 0))!.bytes.first, 1);
+    expect(await play(), 2);
+    expect(requests, hasLength(6));
+    selected = original;
+    clock = clock.add(const Duration(seconds: 31));
+    expect(await play(), 1);
+    expect(requests, hasLength(7));
+    offline = true;
+    expect(await play(), 1);
+    expect(requests, List.filled(7, 'GET'));
+
+    // A fresh download invalidates decoded clips even inside the 30 s window.
+    offline = false;
+    selected = edit;
+    expect(await store.download(plan.id), (1, 1));
+    offline = true;
+    expect(await play(), 2);
+    expect(requests, List.filled(8, 'GET'));
+  });
+
   test('share verified GETs, save only available groups and restart offline',
       () async {
     final dir = await Directory.systemTemp.createTemp();

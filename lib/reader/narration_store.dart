@@ -87,6 +87,20 @@ class NarrationStore {
         : null;
   }
 
+  // Leave the current take alone while the reader is playing. At the
+  // next start, recheck old pointers and retain immutable assets on disk.
+  static const _maxAge = Duration(seconds: 30);
+  void refreshOnStart() {
+    final time = now();
+    final local = offline();
+    _plans.removeWhere((_, plan) =>
+        plan.offline != local ||
+        (!local && time.difference(plan.checked) >= _maxAge));
+  }
+
+  // Download, eviction and a refreshed gap can also replace the plan.
+  Object? selection(String plan) => _plans[plan]?.rows;
+
   Future<List?> _entries(String plan, {int? index}) async {
     final prior = _plans[plan];
     if (prior != null && prior.offline != offline()) {
@@ -101,8 +115,7 @@ class NarrationStore {
       // Recheck gaps on demand, sharing the refresh across concurrent reads.
       if (offline() ||
           available ||
-          (!prior.offline &&
-              now().difference(prior.checked) < const Duration(seconds: 30))) {
+          (!prior.offline && now().difference(prior.checked) < _maxAge)) {
         return rows;
       }
       if (_plans[plan] == prior) _plans.remove(plan);

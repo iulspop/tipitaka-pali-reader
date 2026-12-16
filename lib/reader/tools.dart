@@ -538,6 +538,7 @@ extension _ReaderTools on _WorkspaceState {
     if (!player) resetFollow();
     player = playing = true;
     final id = ++speechId;
+    if (cloudGeorge) cloudAudio.beginPlayback();
     bool reporting() =>
         mounted &&
         !offlineSpeech &&

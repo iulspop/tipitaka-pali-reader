@@ -57,6 +57,7 @@ class _CloudClip {
   bool missed = false;
   bool generating = false;
   bool ready = false;
+  Object? selection;
   bool prefetched = false;
   String? waiting;
   late bool Function() current;
@@ -74,6 +75,16 @@ class CloudAudio {
   _CloudClip? _active;
   final waiting = ValueNotifier<String?>(null);
   double _networkSeconds = 2;
+  void beginPlayback() {
+    final library = store;
+    if (library == null) return;
+    library.refreshOnStart();
+    _clips.removeWhere((key, clip) =>
+        clip.ready &&
+        (clip.selection == null ||
+            !identical(clip.selection, library.selection(key.$1.id))));
+  }
+
   void useDevice() {
     final clip = _active;
     if (clip != null && !clip.fallback.isCompleted) clip.fallback.complete();
@@ -205,6 +216,7 @@ class CloudAudio {
             .7 * _networkSeconds + .3 * timer.elapsedMilliseconds / 1000;
       }
       clip.waiting = null;
+      clip.selection = store?.selection(plan.id);
       clip.ready = true;
       clip.generating = false;
     }, onError: (Object error) {
