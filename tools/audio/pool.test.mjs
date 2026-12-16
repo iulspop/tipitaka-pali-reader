@@ -177,3 +177,41 @@ test("five is the hard account ceiling even after restart or a higher advertised
   assert.equal(pool.status().config.effective, 2);
   assert.equal(pool.offer(5).length, 0);
 });
+
+test("lost release messages survive restart without reissuing a provider claim", async (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter({ ...demand("master"), idx: "[1]" }, 0);
+  const [ticket] = p.offer(1);
+  p.claim(ticket, 2);
+  p.finish(ticket, 3);
+  let alarm;
+  p.ctx.storage.setAlarm = async (time) => {
+    alarm = time;
+  };
+  p.env.JOBS = {
+    sendBatch: async () => {
+      throw Error("unavailable");
+    },
+  };
+  await assert.rejects(p.pump(4), /unavailable/);
+  assert.equal(alarm, 900004);
+  const next = restart();
+  const sent = [];
+  next.env.JOBS = { sendBatch: async (rows) => sent.push(...rows) };
+  next.expire(alarm);
+  await next.pump(alarm);
+  assert.deepEqual(sent, [
+    { body: { ...ticket, kind: "release", doc: "master", idx: "[1]" } },
+  ]);
+  assert.equal(next.claim(ticket, alarm), null);
+  assert.equal(next.status(alarm).usage.attempts, 1);
+  await next.fetch(
+    new Request("https://internal/published", {
+      method: "POST",
+      body: JSON.stringify(ticket),
+    }),
+  );
+  await next.pump(alarm + 900000);
+  assert.equal(sent.length, 1);
+  assert.equal(next.status().releases.pending, 0);
+});

@@ -67,6 +67,23 @@ async function resolvePieces(env, group) {
 }
 
 async function consume(env, ticket) {
+  // A replay only has permission to publish existing masters. Never pass
+  // its token to the paid claim path, even if the recipe changes.
+  if (ticket?.kind === "release") {
+    const [index, , length, edit] = JSON.parse(ticket.idx);
+    const release = await read(env, "private/timings/current");
+    if (release)
+      await consume(env, {
+        kind: edit ? "stage" : length ? "assemble" : "publish",
+        edit,
+        index,
+        release: release.id,
+        doc: ticket.doc,
+        job: ticket.job,
+      });
+    await pool(env)("published", { token: ticket.token });
+    return;
+  }
   if (ticket?.kind === "assemble") {
     const doc = await catalog(env, ticket.doc);
     const { recordings } = await resolvePieces(env, doc.groups[ticket.index]);
@@ -150,20 +167,6 @@ async function consume(env, ticket) {
         .catch(() => {});
   }
   await call("finish", report);
-  // Publication can be retried independently, without a paid claim.
-  if (!report.failure) {
-    const [index, , length, edit] = JSON.parse(claim.idx);
-    const release = await read(env, "private/timings/current");
-    if (release)
-      await env.JOBS.send({
-        kind: edit ? "stage" : length ? "assemble" : "publish",
-        edit,
-        release: release.id,
-        doc: claim.doc,
-        index,
-        job: ticket.job,
-      });
-  }
 }
 
 async function serve(request, env) {

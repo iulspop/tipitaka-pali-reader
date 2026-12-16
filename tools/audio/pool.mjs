@@ -37,6 +37,11 @@ export class CapacityPool {
     this.q(`CREATE TABLE IF NOT EXISTS playback(
       minute INTEGER PRIMARY KEY, played INTEGER, reused INTEGER, starts INTEGER,
       latency INTEGER, transitions INTEGER, stalls INTEGER, stalled INTEGER, fallback INTEGER)`);
+    this.q(`CREATE TABLE IF NOT EXISTS releases(
+      token TEXT PRIMARY KEY, job TEXT, doc TEXT, idx TEXT, due INTEGER, tries INTEGER DEFAULT 0)`);
+    this.q(
+      "CREATE INDEX IF NOT EXISTS release_due ON releases(due) WHERE tries<3",
+    );
     this.networks = new Map();
     this.q("INSERT OR IGNORE INTO settings VALUES(1,1,NULL,NULL,1,0)");
   }
@@ -332,6 +337,16 @@ export class CapacityPool {
         : now + (state === "failed" ? 300000 : 30000),
       job,
     );
+    // Same synchronous SQLite transaction as the successful completion.
+    if (state === "done")
+      this.q(
+        "INSERT INTO releases(token,job,doc,idx,due) VALUES(?,?,?,?,?)",
+        token,
+        job,
+        row.doc,
+        row.idx,
+        now,
+      );
     return true;
   }
   configure({ capacity, budget, enabled }) {
@@ -368,6 +383,10 @@ export class CapacityPool {
   }
   status(now = Date.now()) {
     return {
+      releases: this.q(
+        "SELECT count(*) pending,count(CASE WHEN tries>=3 AND due<=? THEN 1 END) overdue FROM releases",
+        now,
+      )[0],
       playback: this.totals(now, 1440),
       pressure: this.pressure(now, this.limits(now).slots),
       usage: this.q(
@@ -388,12 +407,28 @@ export class CapacityPool {
   }
   async pump(now) {
     const offers = this.offer(now);
+    // Retry lost sends and missed acknowledgements independently of billing.
+    for (const row of this.q(
+      "SELECT token,job,doc,idx FROM releases WHERE tries<3 AND due<=? ORDER BY due LIMIT 5",
+      now,
+    )) {
+      this.q(
+        "UPDATE releases SET tries=tries+1,due=? WHERE token=?",
+        now + 900000,
+        row.token,
+      );
+      offers.push({ kind: "release", ...row });
+    }
+    const releaseDue = this.q(
+      "SELECT min(due) due FROM releases WHERE tries<3",
+    )[0].due;
     const next = this.q(
       "SELECT min(CASE WHEN state='waiting' THEN min(expires,?) ELSE deadline END) due FROM jobs WHERE state IN ('running','waiting','offered')",
       now + 2000,
     )[0].due;
-    if (next != null)
-      await this.ctx.storage.setAlarm(Math.max(now + 100, next));
+    const due = Math.min(next ?? Infinity, releaseDue ?? Infinity);
+    if (Number.isFinite(due))
+      await this.ctx.storage.setAlarm(Math.max(now + 100, due));
     if (offers.length)
       await this.env.JOBS.sendBatch(offers.map((body) => ({ body })));
   }
@@ -431,6 +466,9 @@ export class CapacityPool {
       case "/claim":
         result = this.claim(body, now);
         break;
+      case "/published":
+        this.q("DELETE FROM releases WHERE token=?", body.token);
+        return Response.json(true);
       case "/finish":
         result = this.finish(body, now);
         break;
