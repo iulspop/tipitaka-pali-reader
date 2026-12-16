@@ -9,18 +9,34 @@ import subprocess
 import time
 from urllib.request import Request, urlopen
 
-root = Path('build/narration/release')
-index = json.loads((root/'index.json').read_text())
 parser = argparse.ArgumentParser()
+parser.add_argument('--timings',action='store_true',help='Use private alignment archives instead of public assets')
 parser.add_argument('--upload', action='store_true')
 parser.add_argument('--activate', help='Full release digest to enable after verification')
 args = parser.parse_args()
-release = index['release']
+if args.timings:
+    root = Path('build/narration/packed-maps')
+    release = json.loads((root/'release.json').read_text())['release']
+    def load(key):
+        if not re.fullmatch('[0-9a-f]{64}',key):
+            raise ValueError('Invalid archive')
+        return json.loads((root/key).read_text())
+    objects = {release}
+    for key in load(release).values():
+        objects.add(key)
+        objects.add(load(key)['archive'])
+    prefix = 'private/timings'
+else:
+    root = Path('build/narration/release')
+    index = json.loads((root/'index.json').read_text())
+    release = index['release']
+    objects = index['objects']
+    prefix = 'v2'
 if args.activate and (not args.upload or args.activate != release):
     parser.error('Activation requires --upload and the exact local release digest')
 if args.upload:
     token = json.loads(subprocess.check_output(['wrangler','auth','token','--json']))['token']
-    base = 'https://api.cloudflare.com/client/v4/accounts/8790de571c0b0b9406c2387cad65933c/r2/buckets/tpr-audio/objects/v2/'
+    base = 'https://api.cloudflare.com/client/v4/accounts/8790de571c0b0b9406c2387cad65933c/r2/buckets/tpr-audio/objects/'+prefix+'/'
 
 
 def publish(key):
@@ -48,7 +64,11 @@ def publish(key):
 
 
 with concurrent.futures.ThreadPoolExecutor(5) as pool:
-    list(pool.map(publish,index['objects']))
-print('Verified',len(index['objects']),'objects',release,'remote' if args.upload else 'local')
+    list(pool.map(publish,objects))
+print('Verified',len(objects),'objects',release,'remote' if args.upload else 'local')
 if args.activate:
-    subprocess.run(['wrangler','r2','object','put','tpr-audio/v2/current','--remote','--file',str(root/release)],check=True)
+    pointer = root/release
+    if args.timings:
+        pointer = root/'pointer.json'
+        pointer.write_text(json.dumps({'id':release}))
+    subprocess.run(['wrangler','r2','object','put',f'tpr-audio/{prefix}/current','--remote','--file',str(pointer)],check=True)

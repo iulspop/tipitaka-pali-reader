@@ -55,10 +55,15 @@ class _CatalogCorpus extends CloudCorpus {
   }
 }
 
-Future<void> _writeMap(AudioPlan plan, List<Passage> rows) async {
+Future<void> _writeMap(AudioPlan plan, List<Passage> rows,
+    {String? alias}) async {
   if (!const bool.fromEnvironment('TIMINGS')) return;
-  final output =
-      await Directory('build/narration/maps').create(recursive: true);
+  final output = await Directory(alias != null
+          ? 'build/narration/alias-maps'
+          : const bool.fromEnvironment('FULL')
+              ? 'build/narration/catalog-maps'
+              : 'build/narration/maps')
+      .create(recursive: true);
   var previous = -1;
   final sections = <int>{};
   final lines = <List<Object>>[];
@@ -80,7 +85,8 @@ Future<void> _writeMap(AudioPlan plan, List<Passage> rows) async {
       ]);
     }
   }
-  await File('${output.path}/${plan.id}.json').writeAsString(jsonEncode({
+  await File('${output.path}/${alias ?? plan.id}.json')
+      .writeAsString(jsonEncode({
     'plan': plan.id,
     'sections': sections.toList(),
     'lines': lines,
@@ -90,8 +96,10 @@ Future<void> _writeMap(AudioPlan plan, List<Passage> rows) async {
 Future<void> _exportAll(_CatalogCorpus corpus) async {
   const shards = int.fromEnvironment('SHARDS', defaultValue: 1);
   const shard = int.fromEnvironment('SHARD');
-  final output =
-      await Directory('build/audio-catalog/$shard').create(recursive: true);
+  final output = await Directory(const bool.fromEnvironment('TIMINGS')
+          ? 'build/narration/catalog-index/$shard'
+          : 'build/audio-catalog/$shard')
+      .create(recursive: true);
   final index = File('${output.path}/index').openWrite();
   try {
     for (final (i, book) in corpus.books.keys.indexed) {
@@ -115,7 +123,9 @@ Future<void> _exportAll(_CatalogCorpus corpus) async {
           final plan = AudioPlan(rows);
           if (plan.groups.isEmpty) continue;
           await _writeMap(plan, rows);
-          await File('${output.path}/${plan.id}').writeAsString(plan.catalog);
+          if (!const bool.fromEnvironment('TIMINGS')) {
+            await File('${output.path}/${plan.id}').writeAsString(plan.catalog);
+          }
           index.writeln('${start.key} ${plan.id}');
         } catch (e) {
           stdout.writeln('FAILED ${start.key} $e');
@@ -138,6 +148,32 @@ void main() {
     final corpus = _CatalogCorpus(store);
     await corpus.load();
     expect(corpus.languages, contains('en'));
+    if (const bool.fromEnvironment('ALIASES')) {
+      final entries = <String, List<String>>{};
+      for (var i = 0;
+          i < const int.fromEnvironment('SHARDS', defaultValue: 8);
+          i++) {
+        for (final line
+            in await File('build/audio-catalog/$i/index').readAsLines()) {
+          final parts = line.split(' ');
+          entries.putIfAbsent(parts.last, () => []).add(parts.first);
+        }
+      }
+      final aliases = <String, String>{
+        for (final entry in entries.entries)
+          if (entry.value.length > 1)
+            for (final at in entry.value) at: entry.key
+      };
+      for (final key in aliases.keys.toList()..sort()) {
+        final (rows, _, _) = await narrationRows(
+            corpus, Place.parse(key), 'en', false, () => true);
+        final plan = AudioPlan(rows);
+        expect(plan.id, aliases[key], reason: key);
+        await _writeMap(plan, rows, alias: base64Url.encode(utf8.encode(key)));
+      }
+      stdout.writeln('Exported ${aliases.length} shared addresses');
+      return;
+    }
     if (const bool.fromEnvironment("FULL")) return _exportAll(corpus);
     final output =
         await Directory('tools/audio/catalog').create(recursive: true);
