@@ -138,6 +138,13 @@ export class CapacityPool {
     this.q(
       "CREATE TRIGGER IF NOT EXISTS clear_passages AFTER DELETE ON jobs BEGIN DELETE FROM job_passages WHERE job=old.job; END",
     );
+    // Preserve every occurrence, even when one group repeats in a batch.
+    this.q(
+      "CREATE TABLE IF NOT EXISTS stream_parts(job TEXT NOT NULL, part TEXT NOT NULL, fp TEXT NOT NULL, PRIMARY KEY(job,part))",
+    );
+    this.q(
+      "CREATE TRIGGER IF NOT EXISTS clear_stream_parts AFTER DELETE ON jobs BEGIN DELETE FROM stream_parts WHERE job=old.job; END",
+    );
     // A shared receipt has no listener identity. Track only the last live
     // deadline per foreground intent. Prefetch needs just the job deadline.
     this.q(`CREATE TABLE IF NOT EXISTS foreground(
@@ -376,7 +383,7 @@ export class CapacityPool {
       now,
     );
   }
-  enter({ job, owner, chars, doc, idx, priority, passages }, now) {
+  enter({ job, owner, chars, doc, idx, priority, passages, parts }, now) {
     const existing = this.q(
       `SELECT jobs.job,state,reason,priority,expires,until_ms FROM jobs
        LEFT JOIN foreground ON foreground.job=jobs.job AND intent=? WHERE jobs.job=?`,
@@ -417,6 +424,12 @@ export class CapacityPool {
           "INSERT OR IGNORE INTO job_passages(job,fp) SELECT ?,value FROM json_each(?)",
           job,
           JSON.stringify(passages),
+        );
+      if (parts?.length && parts.length === passages?.length)
+        this.q(
+          "INSERT INTO stream_parts(job,part,fp) SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)",
+          job,
+          JSON.stringify(parts.map((part, i) => [part, passages[i]])),
         );
       this.foreground(job, priority, now);
     } else {
@@ -944,6 +957,7 @@ export class CapacityPool {
       // Verify the active object revision separately from edge deployment.
       streaming: {
         protocol: 3,
+        sharedGroups: streamLimit(this.env) > 0,
         edition: this.env?.STREAM_EDITION ?? null,
         maxChars: streamLimit(this.env),
         comparisonChars: trialDemand("discourse-stream")?.chars ?? null,
@@ -1025,9 +1039,11 @@ export class CapacityPool {
       const part = url.searchParams.get("part");
       const now = Date.now();
       const row = this.q(
-        "SELECT deadline FROM jobs WHERE token=? AND state='running' AND deadline>?",
+        `SELECT deadline,fp FROM jobs LEFT JOIN stream_parts USING(job)
+          WHERE token=? AND state='running' AND deadline>? AND (part=? OR part IS NULL)`,
         token,
         now,
+        part,
       )[0];
       if (row) {
         let total = bytes.byteLength;
@@ -1039,6 +1055,7 @@ export class CapacityPool {
         if (total <= 20 * 1024 * 1024)
           this.previews.set(token + "/" + part, {
             bytes,
+            fp: row.fp,
             prefix: request.headers.get("X-Prefix") === "1",
             deadline: row.deadline,
           });
@@ -1064,6 +1081,26 @@ export class CapacityPool {
               body.after < entry.bytes.byteLength))
         )
           return previewResponse(entry, body.skip);
+      }
+      // Never transfer a partial performance or splice another take onto
+      // audio already received. The waiting receipt keeps its own offsets.
+      if (
+        body.part &&
+        status.state === "waiting" &&
+        this.previews.size &&
+        !body.skip &&
+        !body.after
+      ) {
+        const match = this.q(
+          "SELECT fp FROM polls JOIN stream_parts USING(job) WHERE receipt=? AND part=?",
+          body.receipt,
+          body.part,
+        )[0];
+        if (match)
+          for (const entry of this.previews.values()) {
+            if (entry.fp === match.fp && !entry.prefix && entry.deadline > now)
+              return previewResponse(entry, 0);
+          }
       }
       return Response.json(status);
     }

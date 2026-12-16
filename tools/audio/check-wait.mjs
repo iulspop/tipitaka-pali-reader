@@ -14,12 +14,15 @@ const { entries } = JSON.parse(
 );
 const longWait = process.argv.includes("--long");
 const published = process.argv.includes("--published");
-import { previewResponse } from "./pool.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { CapacityPool, previewResponse } from "./pool.mjs";
 const lostPoll = process.argv.includes("--lost-poll");
 const adjacent = lostPoll || process.argv.includes("--adjacent");
 const delta = adjacent || process.argv.includes("--delta");
 const prefix = delta || process.argv.includes("--prefix");
-const early = prefix || process.argv.includes("--early");
+const overlap = process.argv.includes("--overlap");
+assert(!(overlap && prefix));
+const early = prefix || overlap || process.argv.includes("--early");
 assert(!(early && published));
 const edition = Buffer.from(
   JSON.stringify({
@@ -29,7 +32,56 @@ const edition = Buffer.from(
   }),
 );
 const digest = createHash("sha256").update(edition).digest("hex");
-const receipt = crypto.randomUUID();
+let receipt = crypto.randomUUID();
+// Hold an unrelated source batch open while WebKit plays its shared group.
+// The group digest stands in for a verified equal fingerprint in this fixture.
+const db = overlap ? new DatabaseSync(":memory:") : null;
+const pool = overlap
+  ? new CapacityPool(
+      {
+        storage: {
+          sql: {
+            exec(sql, ...args) {
+              return { toArray: () => db.prepare(sql).all(...args) };
+            },
+          },
+        },
+      },
+      { STREAM_MAX_CHARS: "4500" },
+    )
+  : null;
+let source;
+function joinOverlap() {
+  const now = Date.now();
+  pool.configure({ capacity: 5, enabled: true, budget: null }, now);
+  const common = {
+    priority: 1,
+    chars: 343,
+    idx: 0,
+    passages: [entries[0][0].asset],
+  };
+  pool.enter(
+    {
+      ...common,
+      job: "source",
+      owner: "first",
+      doc: "other",
+      parts: ["80-343"],
+    },
+    now,
+  );
+  [source] = pool.offer(now);
+  assert(pool.claim(source, now));
+  pool.enter(
+    { ...common, job: "target", owner: "next", doc: plan, parts: ["0-343"] },
+    now,
+  );
+  assert.deepEqual(pool.offer(now), []);
+  const status = pool.progress("target", now);
+  assert.equal(status.state, "waiting");
+  receipt = status.receipt;
+  return { ...status, part: "0-343" };
+}
 const browser = await webkit.launch({
   executablePath: process.env.WEBKIT_PATH,
 });
@@ -121,6 +173,38 @@ try {
       }
       events.push("poll");
       polls++;
+      if (overlap) {
+        assert.equal(polls <= 2, true);
+        if (polls === 2) {
+          await pool.fetch(
+            new Request("https://internal/preview?part=80-343", {
+              method: "POST",
+              headers: { "X-Attempt": source.token },
+              body: read(entries[0][0].asset),
+            }),
+          );
+        }
+        const result = await pool.fetch(
+          new Request("https://internal/poll", {
+            method: "POST",
+            body: JSON.stringify({
+              receipt,
+              priority: 1,
+              part: url.searchParams.get("part"),
+              after: Number(url.searchParams.get("after")),
+            }),
+          }),
+        );
+        if (polls === 1) {
+          const status = await result.json();
+          assert.equal(status.state, "waiting");
+          return answer(202, JSON.stringify(status));
+        }
+        const audio = Buffer.from(await result.arrayBuffer());
+        assert(audio.equals(read(entries[0][0].asset)));
+        events.push("early0");
+        return answer(200, audio);
+      }
       if (prefix && polls === 2) {
         assert.equal(url.searchParams.get("after"), "0");
         const full = read(entries[0][0].asset);
@@ -191,6 +275,7 @@ try {
           return answer(204);
         }
         events.push("enter");
+        if (overlap) return answer(202, JSON.stringify(joinOverlap()));
         // Advance the Dart web stopwatch after admission. Real browser
         // timeouts and Web Audio scheduling still run at normal speed.
         if (longWait)
@@ -294,6 +379,11 @@ try {
   );
   assert.equal(events.filter((e) => e === "stall").length, adjacent ? 0 : 1);
   assert.ok(events.includes("audio1"));
+  if (overlap) {
+    assert.equal(events.filter((e) => e === "enter").length, 1);
+    assert.equal(pool.status().usage.attempts, 1);
+    assert.equal(pool.status().overlapWaits, 1);
+  }
   if (early) {
     if (prefix) assert.ok(events.includes("full"));
     const durations = await page.evaluate(() => window.started);
@@ -325,5 +415,6 @@ try {
     "stall should interrupt the eight-second sleep",
   );
 } finally {
+  db?.close();
   await browser.close();
 }

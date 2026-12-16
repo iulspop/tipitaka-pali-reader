@@ -1314,3 +1314,48 @@ test("a large set of overlapping waiters still admits independent work", (t) => 
     ["j1", "other0", "other1", "other2", "other3"],
   );
 });
+
+test("repeated shared groups keep separate selectors and lose transient bytes on restart", async (t) => {
+  const { pool: p, restart } = fixture(t);
+  const now = Date.now();
+  p.enter({ ...demand("source"), passages: ["same"], parts: ["2-4"] }, now);
+  const [ticket] = p.offer(now);
+  assert(p.claim(ticket, now));
+  p.enter(
+    {
+      ...demand("other"),
+      passages: ["same", "same", "different"],
+      parts: ["0-4", "6-4", "12-4"],
+    },
+    now,
+  );
+  const { receipt } = p.progress("other", now);
+  const poll = (obj, part) =>
+    obj.fetch(
+      new Request("https://internal/poll", {
+        method: "POST",
+        body: JSON.stringify({ receipt, priority: 1, part }),
+      }),
+    );
+  const packet = new Uint8Array([0, 0, 0, 2, 91, 93, 1, 2]);
+  await p.fetch(
+    new Request("https://internal/preview?part=2-4", {
+      method: "POST",
+      headers: { "X-Attempt": ticket.token },
+      body: packet,
+    }),
+  );
+  for (const part of ["0-4", "6-4"])
+    assert.deepEqual(
+      new Uint8Array(await (await poll(p, part)).arrayBuffer()),
+      packet,
+    );
+  assert.equal((await (await poll(p, "12-4")).json()).state, "waiting");
+  const q = restart();
+  assert.equal((await (await poll(q, "0-4")).json()).state, "waiting");
+  q.expire(Date.now() + 31000);
+  assert.equal(
+    q.q("SELECT count(*) n FROM stream_parts WHERE job='other'")[0].n,
+    0,
+  );
+});

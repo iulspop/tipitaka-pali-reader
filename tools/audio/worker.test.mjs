@@ -756,6 +756,52 @@ test(
         if (sql.trim()) await db.prepare(sql).run();
     const bucket = await mf.getR2Bucket("AUDIO");
     await bucket.put("catalog/" + id, raw);
+    // The shared group is first in the source and last in the target.
+    // The target also has an equal-length passage with different text.
+    const target = ["X".repeat(groups[0].length), groups[0]];
+    const targetRaw = JSON.stringify(target);
+    const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    const targetId = digest(targetRaw);
+    await bucket.put("catalog/" + targetId, targetRaw);
+    const save = async (data) => {
+      const bytes = Buffer.isBuffer(data)
+        ? data
+        : Buffer.from(JSON.stringify(data));
+      const key = digest(bytes);
+      await bucket.put("private/timings/" + key, bytes);
+      return key;
+    };
+    const shards = {};
+    for (const [edition, texts] of [
+      [id, groups],
+      [targetId, target],
+    ]) {
+      const block = gzipSync(
+        JSON.stringify(
+          texts.map((_, i) => [[i, edition + ":" + i, "pi", 0, [[0, 0, 4]]]]),
+        ),
+      );
+      const archive = await save(block);
+      const shard = await save({
+        archive,
+        plans: {
+          [edition]: {
+            document: edition,
+            blocks: [[0, block.length, archive]],
+          },
+        },
+      });
+      assert.ok(!shards[edition.slice(0, 2)]);
+      shards[edition.slice(0, 2)] = shard;
+    }
+    await bucket.put(
+      "private/timings/current",
+      JSON.stringify({ id: await save(shards) }),
+    );
+    await bucket.put(
+      "v2/current",
+      JSON.stringify({ version: 2, documents: {} }),
+    );
     const post = (path, body) =>
       mf.dispatchFetch("https://audio.test/" + path, { method: "POST", body });
     const path = "v1/" + id + "/0";
@@ -786,8 +832,28 @@ test(
       202,
     );
     assert.equal((await post(poll, receipt)).status, 202);
+    const other = await (await post("v1/" + targetId + "/1")).json();
+    assert.notEqual(other.receipt, receipt);
+    assert.equal(other.state, "waiting");
+    assert.equal(other.part, target[0].length + 2 + "-" + groups[0].length);
+    const cross = "v2/wait?part=" + other.part;
+    assert.equal((await post(cross + "&after=0", other.receipt)).status, 202);
     passage.resolve();
     const early = await ready(poll, receipt);
+    const shared = await post(cross, other.receipt);
+    assert.equal(shared.status, 200);
+    assert.equal(
+      shared.headers.get("Content-Type"),
+      "application/octet-stream",
+    );
+    assert.deepEqual(Buffer.from(await shared.arrayBuffer()), early);
+    assert.equal((await post(poll, other.receipt)).status, 202);
+    assert.equal(
+      (await post(cross + "&after=100&pcm=100", other.receipt)).status,
+      202,
+    );
+    assert.equal((await post(cross, crypto.randomUUID())).status, 204);
+    assert.equal((await post("v1/" + targetId + "/1?check=1")).status, 204);
     const delta = await post(
       poll + "&after=" + prefix.length + "&pcm=" + 36 * 4800,
       receipt,

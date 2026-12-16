@@ -530,11 +530,24 @@ async function serve(request, env, ctx) {
   );
   // Keep the first five fields compatible with older publication workers.
   locator[5] = selection?.etag ?? null;
+  const streaming = streamEnabled(env, id, chars) && !locator[2];
+  // Local offsets can differ across editions even for an identical passage.
+  // Only complete, unsplit batches may receive a cross-edition preview.
+  let offset = 0;
+  const parts = streaming
+    ? passages?.map((_, n) => {
+        const length = doc.groups[batch.start + n].length;
+        const part = offset + "-" + length;
+        offset += length + 2;
+        return part;
+      })
+    : undefined;
   const status = await pool(env)("enter", {
     job,
     doc: id,
     idx: JSON.stringify(locator),
     passages,
+    parts,
     chars,
     priority,
     owner,
@@ -542,13 +555,12 @@ async function serve(request, env, ctx) {
   const pending = ["waiting", "running", "offered"].includes(status.state);
   if (
     pending &&
-    streamEnabled(env, id, chars) &&
-    !locator[2] &&
-    index + 1 < batch.end
+    streaming &&
+    (index + 1 < batch.end || (parts && status.state === "waiting"))
   ) {
     status.part = batch.offset + "-" + group.length;
-    // Adjacent groups in the same missing run share one receipt. The last
-    // group always waits for publication and has no preview selector.
+    // Only chain through groups that can stream in this batch. A waiting
+    // final group can still match an earlier group in a different batch.
     if (index + 2 < batch.end) status.previewThrough = batch.end - 2;
   }
   return Response.json(status, { status: pending ? 202 : 503 });
