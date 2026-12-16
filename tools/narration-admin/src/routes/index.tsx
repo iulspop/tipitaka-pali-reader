@@ -38,6 +38,7 @@ type Status = {
     due: number;
   }[];
   releases?: { pending: number; overdue: number };
+  overlapWaits?: number;
   backlog?: {
     intent: keyof typeof priorities;
     pending: number;
@@ -111,7 +112,10 @@ function duration(seconds: number | null) {
   const rest = seconds % 60;
   return minutes + " min" + (rest ? " " + rest + " s" : "");
 }
-function Backlog(props: { rows: NonNullable<Status["backlog"]> }) {
+function Backlog(props: {
+  rows: NonNullable<Status["backlog"]>;
+  overlapWaits?: number;
+}) {
   return (
     <section>
       <h2>Waiting now</h2>
@@ -142,6 +146,12 @@ function Backlog(props: { rows: NonNullable<Status["backlog"]> }) {
       <p>
         Public jobs waiting for their first generation slot, including offers
         awaiting a claim. Each shared job counts once.
+        <Show when={props.overlapWaits !== undefined}>
+          {" "}
+          <strong>{fmt(props.overlapWaits ?? 0)}</strong>{" "}
+          {props.overlapWaits === 1 ? "job is" : "jobs are"} waiting for a
+          shared passage.
+        </Show>
       </p>
     </section>
   );
@@ -461,7 +471,9 @@ function Studio() {
               </For>
             </div>
             <Show when={s().backlog}>
-              {(rows) => <Backlog rows={rows()} />}
+              {(rows) => (
+                <Backlog rows={rows()} overlapWaits={s().overlapWaits} />
+              )}
             </Show>
             <Show when={s().admissions}>
               {(rows) => <Admissions rows={rows()} />}

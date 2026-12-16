@@ -97,6 +97,7 @@ test("shared queue outcomes are visible without opt-in playback reports",async({
 test("current long waits stay distinct from admitted jobs", async ({page})=>{
   await page.route("**/api/status",route=>route.fulfill({json:{
     config:{capacity:1,enabled:1,budget:null},plans:1,documents:{},counts:[{state:"offered",n:1,oldest:0}],attempts:[],legacy:[],
+    overlapWaits:1,
     backlog:[
       {intent:"stall",pending:1,oldestSeconds:721,overTen:1},
       {intent:"start",pending:0,oldestSeconds:null,overTen:0},
@@ -109,6 +110,7 @@ test("current long waits stay distinct from admitted jobs", async ({page})=>{
     ],
   }}));
   await page.goto("/");
+  await expect(page.getByText(/waiting for a shared passage/)).toContainText("1 job is waiting for a shared passage");
   const live=page.getByRole("table",{name:"Waiting now"});
   await expect(live.getByRole("row").nth(1).getByRole("cell")).toHaveText(["Playback waiting","1","12 min 1 s","1"]);
   await expect(live.getByRole("row").nth(2).getByRole("cell")).toHaveText(["New starts","0","—","0"]);
