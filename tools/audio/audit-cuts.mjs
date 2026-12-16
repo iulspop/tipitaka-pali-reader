@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { group, localAsset } from "./verify-recode.mjs";
 import { performanceCuts } from "./performance-cuts.mjs";
+import { createHash } from "node:crypto";
 
 const root = "build/narration/",
   out = root + "recode/review/";
@@ -14,10 +15,14 @@ const examples = new Map([
   ["S-i:51:1", "SN 1.7"],
   ["S-i:58:1", "SN 1.8"],
   ["S-i:64:1", "SN 1.9"],
+  ["S-i:265:1", "S-i 265"],
+  ["S-i:278:1", "S-i 278"],
+  ["S-i:280:1", "S-i 280"],
+  ["annya_chant_daily:227:1", "Daily Chanting · 227"],
+  ["A-i:38:1", "A-i 38"],
 ]);
 
-function clip(pcm, start, end) {
-  const data = pcm.subarray(start * 2, end * 2);
+function clip(data) {
   const header = Buffer.alloc(44);
   header.write("RIFF");
   header.writeUInt32LE(36 + data.length, 4);
@@ -58,6 +63,7 @@ function audit(doc, run) {
     ),
   );
   lines += spans.length;
+  const before = spans.map((x) => x.start).concat(audio.length / 2);
   for (const [i, s] of spans.entries()) {
     const g = run[s.group],
       [, place, lang, base, tokens] = g.lines[s.line];
@@ -73,20 +79,46 @@ function audit(doc, run) {
       );
       words++;
     }
+    if (lang === "pi" && examples.has(place)) {
+      // Use two complete pairs in the same take, even at a take edge.
+      const first = i >= 2 ? i - 2 : i;
+      const pair = spans.slice(first, first + 4);
+      assert.deepEqual(
+        pair.map((x) => x.lang),
+        ["pi", "en", "pi", "en"],
+      );
+      const last = first + pair.length;
+      const reference = clip(
+        audio.subarray(
+          Math.min(before[first], cuts[first]) * 2,
+          Math.max(before[last], cuts[last]) * 2,
+        ),
+      );
+      const clips = [before, cuts].map((c) =>
+        ["pi", "en"].map((language) => {
+          const pieces = pair.flatMap((x, j) =>
+            x.lang === language
+              ? [audio.subarray(c[first + j] * 2, c[first + j + 1] * 2)]
+              : [],
+          );
+          return clip(Buffer.concat(pieces));
+        }),
+      );
+      for (const [n, c] of [before, cuts].entries()) {
+        const length = clips[n].reduce(
+          (sum, wav) => sum + Buffer.from(wav, "base64").readUInt32LE(40),
+          0,
+        );
+        assert.equal(
+          length,
+          2 * (c[last] - c[first]),
+          "Review must contain both full pairs",
+        );
+      }
+      review.push({ label: examples.get(place), reference, clips });
+    }
     if (!i || spans[i - 1].lang === lang) continue;
     const a = spans[i - 1];
-    if (
-      a.lang === "en" &&
-      lang === "pi" &&
-      (examples.has(place) || Math.abs(cuts[i] - s.start) > 7200)
-    ) {
-      const before = spans.map((x) => x.start).concat(audio.length / 2);
-      const clips = [before, cuts].map((c) => [
-        clip(audio, Math.max(c[i - 1], c[i] - 60000), c[i]),
-        clip(audio, c[i], Math.min(c[i + 1], c[i] + 60000)),
-      ]);
-      review.push({ label: examples.get(place) ?? place, clips });
-    }
     report.push({
       doc,
       place,
@@ -94,10 +126,12 @@ function audit(doc, run) {
       group: g.index,
       line: s.line,
       across: a.group !== s.group,
+      moved: cuts[i] !== s.start,
       ms: Math.round((cuts[i] - s.start) / 24),
       before: level(audio, s.start),
       after: level(audio, cuts[i]),
       unsafe: cuts[i] <= a.lastWord || cuts[i] > s.firstWord,
+      finalCharConflict: cuts[i] <= a.finalChar,
     });
   }
 }
@@ -127,11 +161,15 @@ for (const [doc, m] of Object.entries(documents)) {
 }
 const stats = (rows) => ({
   joins: rows.length,
-  moved: rows.filter((r) => r.ms).length,
+  moved: rows.filter((r) => r.moved).length,
   loudBefore: rows.filter((r) => r.before > -45).length,
   loudAfter: rows.filter((r) => r.after > -45).length,
   worse: rows.filter((r) => r.after > -45 && r.after > r.before).length,
   unsafe: rows.filter((r) => r.unsafe).length,
+  finalCharConflicts: rows.filter((r) => r.finalCharConflict).length,
+  movedConflicts: rows.filter(
+    (r) => r.moved && (r.finalCharConflict || r.unsafe),
+  ).length,
 });
 console.log({
   takes,
@@ -147,6 +185,7 @@ writeFileSync(
   out + "joins.json",
   JSON.stringify(report.sort((a, b) => b.after - a.after)),
 );
+assert(review.length, "No matching review pairs in this snapshot");
 const page = readFileSync(
   new URL("./review-cuts.html", import.meta.url),
   "utf8",
@@ -160,6 +199,14 @@ writeFileSync(
   out + "listen.html",
   page.replace(
     'id="clips">[]',
-    () => 'id="clips">' + JSON.stringify(review).replaceAll("<", "\\u003c"),
+    () =>
+      'id="clips">' +
+      JSON.stringify({
+        id: createHash("sha256")
+          .update(JSON.stringify(review))
+          .digest("hex")
+          .slice(0, 16),
+        review,
+      }).replaceAll("<", "\\u003c"),
   ),
 );

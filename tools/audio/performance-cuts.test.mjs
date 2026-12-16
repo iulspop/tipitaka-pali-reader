@@ -79,6 +79,20 @@ test("leave quiet or same-language joins alone", () => {
   groups[1].lines[0][2] = "en";
   assert.equal(performanceCuts(groups).cuts[1], 24000);
 });
+test("a long final word owns quiet gaps before its last character", () => {
+  const groups = example();
+  groups[0].lines[0][4] = [
+    [0, 0, 1],
+    [1, 2, 5],
+  ];
+  groups[0].times = [0.08, 0.5, 0.72, 0.96];
+  groups[0].pcm.fill(0, 16000 * 2, 22000 * 2);
+  const result = performanceCuts(groups);
+  assert.equal(result.spans[0].finalChar, 23040);
+  assert.equal(result.cuts[1], 24000);
+  groups[0].times.pop();
+  assert.throws(() => performanceCuts(groups), /final character/);
+});
 test("never splice across unverified takes, missing groups or edits", () => {
   for (const change of [
     { audio: null },

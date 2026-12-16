@@ -238,8 +238,8 @@ For a delivery rollback, use the previous variant manifest for each unchanged ma
 
 #### Private separation review
 
-After verification run `node tools/audio/audit-cuts.mjs build/narration/recode/verified.json` and open `build/narration/recode/review/listen.html`. The offline page pairs original and revised English endings with the corresponding Pāḷi openings. Keep the page and the accompanying joins.json private. Production retains its original cuts.
+After verification run `node tools/audio/audit-cuts.mjs build/narration/recode/verified.json` and open `build/narration/recode/review/listen.html`. The [full-line review](narration-bilingual-boundaries.md#full-line-review) replaces the 2.5-second excerpts. Keep the page and the accompanying joins.json private. Production retains its original cuts.
 
 The candidate preserves joins with 40 ms of quiet on both sides. If the ordinary search fails at a loud splice, it looks up to 600 ms back for at least 120 ms of sustained quiet. Two joins required this wider search. Review them for a misplaced final English syllable or missing Pāḷi onset before rollout.
 
-The December 16 audit covered 190 contiguous runs. It excluded 134 boundaries between runs. All PCM samples reconstructed exactly and 24,405 word starts kept their absolute positions. Of 2,608 language changes, 1,544 moved. The count above −45 dBFS RMS in a 20 ms window fell from 176 to one. The remaining join was Daily Chanting 227:1. Thirty original joins conflicted with word timestamps and stayed unchanged. These measures detect risk, but only listening can confirm syllable ownership. Chrome and WebKit loaded all 20 clip durations at a 375 px viewport on macOS.
+The December 16 audit covered 190 contiguous runs and excluded 134 boundaries between runs. All PCM samples reconstructed exactly and 24,405 word starts kept their absolute positions. Of 2,608 language changes, the guarded candidate moved 1,538. The count above −45 dBFS RMS in a 20 ms window fell from 176 to five. The five loud joins and 33 timing conflicts stayed at their original boundaries. These measures detect risk, but only listening can confirm syllable ownership.

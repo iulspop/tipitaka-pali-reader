@@ -102,6 +102,12 @@ export function performanceCuts(groups) {
       const [, , lang, base, words] = line;
       const last = words.at(-1);
       const lastWord = at + Math.round(g.times[base + last[0]] * 24000);
+      // The stored map contains character starts only. Use the final
+      // character as a conservative lower bound, never as a proven end.
+      const finalIndex = base + last[0] + last[2] - last[1] - 1;
+      const finalChar = at + Math.round(g.times[finalIndex] * 24000);
+      if (!Number.isSafeInteger(finalChar) || finalChar < lastWord)
+        throw Error("Missing final character");
       const firstWord = at + Math.round(g.times[base + words[0][0]] * 24000);
       if (!Number.isSafeInteger(lastWord) || !Number.isSafeInteger(firstWord))
         throw Error("Missing word");
@@ -114,6 +120,7 @@ export function performanceCuts(groups) {
         end: at + old[j + 1],
         firstWord,
         lastWord,
+        finalChar,
       });
     }
     at += g.pcm.length / 2;
@@ -123,7 +130,7 @@ export function performanceCuts(groups) {
   for (let i = 1; i < spans.length; i++) {
     const a = spans[i - 1],
       b = spans[i];
-    const left = Math.max(cuts.at(-1) + 480, a.lastWord + 240);
+    const left = Math.max(cuts.at(-1) + 480, a.finalChar + 240);
     const right = Math.min(b.end - 480, b.firstWord);
     const cut =
       a.lang === b.lang ? b.start : quietGap(samples, b.start, left, right);

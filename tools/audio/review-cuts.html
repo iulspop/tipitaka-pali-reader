@@ -1,38 +1,109 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TPR · Listen to the joins</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TPR · Listening room</title>
 <style>
-:root{color-scheme:dark;background:#191612;color:#fff3db;font:17px/1.5 system-ui}
-body{max-width:760px;margin:5vh auto;padding:1em}
-h1,h2{font:italic 2.3em Georgia;color:#ffca81;margin:.4em 0}
-h2{font-size:1.6em}
-p{color:#ddc9ac}
-section{border-top:1px solid #645745;margin-top:1.6em;padding:.4em 0}
-div{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:1em}
-audio{width:100%;display:block;margin:.4em 0 1em}
+:root{color-scheme:dark;background:#191612;color:#fff3db;font:16px/1.5 system-ui;--line:#594a39;--gold:#ffcf87}
+body{max-width:840px;margin:4vh auto;padding:0 18px}
+header,nav,footer,.rating{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:14px}
+header span{font:italic 22px Georgia;color:var(--gold)}
+h1{font:italic 2.3em Georgia;margin:24px 0 8px}h2{font:1.45em Georgia;margin:0}
+p,small,output{color:#d8c4aa}p{margin:8px 0 18px}
+button,select,textarea{font:inherit;background:#2a231e;color:inherit;border:1px solid var(--line);border-radius:9px;padding:9px 13px;min-height:44px}
+button,select{cursor:pointer}
+button:hover,select:hover{border-color:var(--gold)}
+button:disabled{opacity:.4;cursor:default}
+button[aria-pressed=true],#next{color:#23170d;background:var(--gold)}
+#ref{display:block;padding:14px 0 20px;border-bottom:1px solid var(--line)}
+audio{display:block;width:100%;margin-top:12px}
+nav{margin:20px 0}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px}
+article{min-width:0;background:#221e19;border:1px solid var(--line);border-radius:15px;padding:18px}
+.rating{margin:20px 0 12px}.rating button{flex:1}
+textarea{display:block;resize:vertical;width:100%;box-sizing:border-box;background:#191612}
+footer{margin:22px 0}#save{background:none;color:var(--gold)}#warn{color:#ffb994}
 </style>
+<header><span>TPR · Listening room</span><output id="progress"></output><button id="save">Export results</button></header>
 <h1>Listen to the joins</h1>
-<p>Listen for a stray syllable at the end of the English, then check whether the Pāḷi starts cleanly. Both cuts use the same recording. The final two excerpts test larger timing corrections.</p>
+<p>Compare two full lines in one language. Listen for missing or stray syllables and unnatural pauses. A and B are shuffled and may sound identical.</p>
+<select aria-label="Passage" id="passage"></select>
+<label id="ref">Bilingual reference · Pāḷi and English<audio controls preload="metadata"></audio></label>
+<nav><div><button id="pi">Pāḷi</button> <button id="en">English</button></div><small id="step"></small></nav>
 <main></main>
+<footer><button id="prev">Previous</button><small id="state"></small><button id="next">Next</button></footer>
+<p id="warn" role="status"></p>
 <script type="application/json" id="clips">[]</script>
 <script>
-const review=JSON.parse(document.getElementById("clips").textContent);
-for(const {label,clips} of review){
-const section=document.createElement("section");
-const title=document.createElement("h2");title.textContent=label;section.append(title);
-for(const [i,name] of ["English ending","Pāḷi opening"].entries()){
-const row=document.createElement("div");
-for(const [j,version] of ["Original","Revised"].entries()){
-const cell=document.createElement("label");cell.textContent=name+" · "+version;
-const audio=document.createElement("audio");audio.controls=true;audio.src="data:audio/wav;base64,"+clips[j][i];
-audio.onplay=()=>{for(const other of document.querySelectorAll("audio"))if(other!==audio)other.pause()};
-cell.append(audio);row.append(cell);
+const {id,review}=JSON.parse(document.querySelector("#clips").textContent)
+const $=s=>document.querySelector(s)
+const key="tpr-joins-"+id
+const count=review.length*2
+let session
+try{ session=JSON.parse(localStorage.getItem(key)) }catch{}
+session??={id,index:0,items:Array.from({length:count},(_,i)=>({
+  passage:review[i>>1].label, language:i%2?"en":"pi",
+  order:crypto.getRandomValues(new Uint8Array(1))[0]%2,
+  votes:[null,null],notes:["",""]
+}))}
+function persist(){
+ const n=session.items.flatMap(x=>x.votes).filter(Boolean).length
+ $("#progress").textContent=n+" of "+count*2+" rated"
+ try{localStorage.setItem(key,JSON.stringify(session));$("#state").textContent="Saved in this browser"}
+ catch{$("#warn").textContent="Local saving is unavailable. Export results before closing."}
 }
-section.append(row);
+function source(audio,data){
+ audio.src="data:audio/wav;base64,"+data
+ audio.onplay=()=>{for(const other of document.querySelectorAll("audio"))if(other!==audio)other.pause()}
 }
-document.querySelector("main").append(section);
+review.forEach((r,i)=>$("#passage").add(new Option(r.label,i)))
+function show(i){
+ for(const a of document.querySelectorAll("audio"))a.pause()
+ session.index=i
+ const item=session.items[i], r=review[i>>1],lang=i%2
+ $("#passage").value=i>>1
+ source($("#ref audio"),r.reference)
+ $("#step").textContent="Comparison "+(i+1)+" of "+count
+ $("#pi").setAttribute("aria-pressed",lang===0)
+ $("#en").setAttribute("aria-pressed",lang===1)
+ $("#prev").disabled=!i
+ $("#next").textContent=i===count-1?"Export results":"Next"
+ $("main").replaceChildren()
+ for(const [j,name] of ["A","B"].entries()){
+ const card=document.createElement("article")
+ card.innerHTML='<h2></h2><audio controls preload="metadata"></audio><div class="rating"><button>Good</button><button>Bad</button></div><textarea rows="2" placeholder="Optional note"></textarea>'
+ card.querySelector("h2").textContent=name
+ const player=card.querySelector("audio")
+ player.setAttribute("aria-label",item.language+" "+name)
+ source(player,r.clips[item.order^j][lang])
+ const buttons=card.querySelectorAll("button")
+ const mark=()=>buttons.forEach(b=>b.setAttribute("aria-pressed",item.votes[j]===b.textContent))
+ for(const b of buttons){
+ b.setAttribute("aria-label",name+" "+b.textContent)
+ b.onclick=()=>{item.votes[j]=item.votes[j]===b.textContent?null:b.textContent;mark();persist()}
+ }
+ mark()
+ const note=card.querySelector("textarea")
+ note.setAttribute("aria-label",name+" optional note")
+ note.value=item.notes[j]
+ note.oninput=()=>{item.notes[j]=note.value;persist()}
+ $("main").append(card)
+ }
+ persist()
 }
+$("#passage").onchange=e=>show(+e.target.value*2+session.index%2)
+$("#pi").onclick=()=>show(session.index&~1)
+$("#en").onclick=()=>show(session.index|1)
+$("#prev").onclick=()=>show(session.index-1)
+$("#next").onclick=()=>session.index===count-1?$("#save").click():show(session.index+1)
+$("#save").onclick=()=>{
+ const results=session.items.map(x=>({passage:x.passage,language:x.language,ratings:x.votes.map((vote,j)=>({slot:j?"B":"A",version:(x.order^j)?"revised":"original",vote,note:x.notes[j]}))}))
+ const a=document.createElement("a")
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({id,results},null,2)],{type:"application/json"}))
+ a.download="TPR-joins-"+id+".json"
+ a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+show(session.index)
 </script>
 </html>
