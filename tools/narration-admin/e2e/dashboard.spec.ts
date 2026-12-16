@@ -70,3 +70,22 @@ test("distinguishes depleted credits from recovery and operator pause",async({pa
  await page.reload()
  await expect(page.getByText("Generation paused",{exact:true})).toBeVisible()
 })
+
+test("shared queue outcomes are visible without opt-in playback reports",async({page})=>{
+  await page.route("**/api/status",route=>route.fulfill({json:{
+    config:{capacity:1,enabled:1,budget:null},plans:1,documents:{},counts:[],attempts:[],legacy:[],playback:{},
+    admissions:[
+      {intent:"stall",admitted:40,p95:17,expired:2,cleared:4},
+      {intent:"start",admitted:0,p95:null,expired:5,cleared:0},
+      {intent:"prefetch",admitted:1,p95:601,expired:0,cleared:1},
+    ],
+  }}));
+  await page.goto("/");
+  const table=page.getByRole("table",{name:"Generation queue"});
+  await expect(table.getByRole("row").nth(1).getByRole("cell")).toHaveText(["Playback waiting","40","17 s","2","4"]);
+  await expect(table.getByRole("row").nth(2).getByRole("cell")).toHaveText(["New starts","0","—","5","0"]);
+  await expect(table.getByText(">10 min")).toBeVisible();
+  await expect(page.getByText("No playback reports yet.")).toBeVisible();
+  await page.setViewportSize({width:375,height:800});
+  expect(await page.evaluate(()=>document.body.scrollWidth)).toBeLessThanOrEqual(375);
+});

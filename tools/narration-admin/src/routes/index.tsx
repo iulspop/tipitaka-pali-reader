@@ -33,6 +33,13 @@ type Status = {
     due: number;
   }[];
   releases?: { pending: number; overdue: number };
+  admissions?: {
+    intent: "start" | "stall" | "prefetch";
+    admitted: number;
+    expired: number;
+    cleared: number;
+    p95: number | null;
+  }[];
   playback?: {
     played: number | null;
     reused: number | null;
@@ -80,6 +87,59 @@ const ratio = (
   multiplier: number,
   suffix: string,
 ) => (d && n !== null ? ((n / d) * multiplier).toFixed(1) + suffix : "—");
+function Admissions(props: { rows: NonNullable<Status["admissions"]> }) {
+  const labels = {
+    start: "New starts",
+    stall: "Playback waiting",
+    prefetch: "Upcoming audio",
+  };
+  return (
+    <section>
+      <h2>Generation queue · last 24 hours</h2>
+      <div class="scroll">
+        <table aria-label="Generation queue">
+          <thead>
+            <tr>
+              <th>Priority</th>
+              <th>Admitted</th>
+              <th>Wait p95</th>
+              <th>Expired</th>
+              <th>Cleared</th>
+            </tr>
+          </thead>
+          <tbody>
+            <For each={props.rows}>
+              {(row) => (
+                <tr>
+                  <td>{labels[row.intent]}</td>
+                  <td>{fmt(row.admitted)}</td>
+                  <td>
+                    {row.p95 === null
+                      ? "—"
+                      : row.p95 > 600
+                        ? ">10 min"
+                        : row.p95 + " s"}
+                  </td>
+                  <td>{fmt(row.expired)}</td>
+                  <td>{fmt(row.cleared)}</td>
+                </tr>
+              )}
+            </For>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Each shared job counts once at its final queue priority. Wait p95 shows
+        how long 95% of admitted jobs waited for a slot, rounded up to seconds.
+        Generation time is excluded.
+      </p>
+      <p>
+        Expired jobs lost demand before admission. A pause or provider hold
+        cleared the others. Private requests and retries are excluded.
+      </p>
+    </section>
+  );
+}
 function Playback(props: { status: Status }) {
   const wait = () =>
     props.status.counts.find((row) => row.state === "waiting")?.oldest;
@@ -297,6 +357,9 @@ function Studio() {
                 )}
               </For>
             </div>
+            <Show when={s().admissions}>
+              {(rows) => <Admissions rows={rows()} />}
+            </Show>
             <Playback status={s()} />
             <Show when={s().overduePublications?.length}>
               <section>
