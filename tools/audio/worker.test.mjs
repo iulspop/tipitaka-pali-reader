@@ -692,7 +692,7 @@ test(
       modules: true,
       scriptPath: "worker.mjs",
       compatibilityDate: "2026-07-30",
-      bindings: { ELEVENLABS_API_KEY: "fake", STREAM_MAX_CHARS: "3916" },
+      bindings: { ELEVENLABS_API_KEY: "fake", STREAM_MAX_CHARS: "4500" },
       durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
       d1Databases: ["DB"],
       r2Buckets: ["AUDIO"],
@@ -827,6 +827,8 @@ test("streaming can be narrowed or switched off without changing admission", asy
     assert.equal(streamEnabled({ STREAM_MAX_CHARS: value }, "a", 1), false);
   const env = { STREAM_MAX_CHARS: "3916" };
   assert(streamEnabled(env, "a", 3916));
+  assert(streamEnabled({ STREAM_MAX_CHARS: "4500" }, "b", 4500));
+  assert(!streamEnabled({ STREAM_MAX_CHARS: "4500" }, "b", 4501));
   assert(streamEnabled(env, "b", 3000));
   assert(!streamEnabled(env, "b", 3917));
   assert(!streamEnabled({ ...env, STREAM_EDITION: "a" }, "b", 3000));

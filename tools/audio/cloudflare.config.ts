@@ -17,7 +17,7 @@ export default defineConfig({
     },
     env: {
       // Remove to stop new streams. STREAM_EDITION may restrict a rollout.
-      STREAM_MAX_CHARS: bindings.text("3916"),
+      STREAM_MAX_CHARS: bindings.text("4500"),
       POOL: bindings.durableObject({
         worker: "tpr-audio",
         exportName: "CapacityPool",

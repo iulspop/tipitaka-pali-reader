@@ -244,3 +244,74 @@ test(
     assert.equal(count, 13);
   },
 );
+
+test("maximum bilingual stream preserves previews and every cut across storage blocks", async () => {
+  Uint8Array.fromBase64 ??= (data) => Buffer.from(data, "base64");
+  const groups = Array.from(
+    { length: 15 },
+    (_, i) =>
+      "Nibbānaṃ ".repeat(9) +
+      "\n\n" +
+      "English ".repeat(26) +
+      "refuge" +
+      " ".repeat(i === 14 ? 3 : 1),
+  );
+  const text = groups.join("\n\n");
+  assert.equal(text.length, 4500);
+  const blocks = new Map();
+  const bucket = {
+    put: (key, data) => blocks.set(key, data),
+    get: (key, { range }) =>
+      new Response(
+        blocks.get(key).slice(range.offset, range.offset + range.length),
+      ),
+  };
+  async function* records() {
+    for (let start = 0; start < text.length; start += 47) {
+      const characters = [...text.slice(start, start + 47)];
+      const frame = {
+        audio_base64: Buffer.alloc(
+          characters.length * 3840,
+          1 + (start % 250),
+        ).toString("base64"),
+        alignment: {
+          characters,
+          character_start_times_seconds: characters.map(
+            (_, i) => (start + i) * 0.08,
+          ),
+        },
+      };
+      yield Buffer.from(JSON.stringify(frame) + "\n");
+    }
+  }
+  const previews = [],
+    early = new Map();
+  const feed = earlyGroups(
+    groups,
+    (part, data) => early.set(part, data),
+    (_, data) => previews.push(Buffer.from(data)),
+  );
+  const take = await storeStream(bucket, "master", text, records(), feed);
+  assert.equal(take.size, 4500 * 3840);
+  assert.equal(early.size, groups.length - 1);
+  assert(previews.length > 0);
+  let offset = 0;
+  for (const [index, g] of groups.entries()) {
+    const final = Buffer.from(
+      await (await segment(bucket, take, offset, g.length)).arrayBuffer(),
+    );
+    if (index < groups.length - 1)
+      assert(final.equals(early.get(offset + "-" + g.length)));
+    if (index === 0)
+      for (const preview of previews) {
+        const p = 4 + preview.readUInt32BE(),
+          f = 4 + final.readUInt32BE();
+        assert(
+          preview.subarray(p).equals(final.subarray(f, f + preview.length - p)),
+        );
+        const starts = JSON.parse(preview.subarray(4, p));
+        assert.deepEqual(starts, take.starts.slice(0, starts.length));
+      }
+    offset += g.length + 2;
+  }
+});
