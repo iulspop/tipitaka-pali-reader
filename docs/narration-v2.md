@@ -10,19 +10,37 @@ The reader, audio service and admin dashboard are live. Cached playback and incr
 
 **Checks still requiring people or hardware.** Review the [private comparisons](#private-quality-study-16-december-2026-utc) by ear before replacing preferred recordings. Confirm selection, playback, lock-screen behavior and resume on a physical iPhone. Mobile WebKit results below are emulation.
 
+## Production verification
+
+On 16 December, Cloudflare routed 100% of traffic for each service to the following versions. Generation admission remains at one slot. Routing all traffic to the new code does not increase admission.
+
+| Service | Source commit | Cloudflare version |
+|---|---|---|
+| [Flutter reader](https://tipitaka-pali-reader.polyanova.workers.dev/) | `313048c` | `2289c9b3-609a-4097-bae3-5bbd44ddb7ac` |
+| Audio | `fc86526` | `23b858db-40c6-4913-9405-18c6b5973198` |
+| [Dashboard](https://tpr-narration-admin.polyanova.workers.dev/) | `e89cca3` | `85b5cef8-8afb-4f27-8db7-8c4fda429e77` |
+
+The [full delivery audit](#audit-all-live-takes-and-measure-continuous-coverage) checked 867 distinct objects, 436 takes including all 320 migrated takes, and 19,571 word spans. No legacy asset was missing. The selector SHA-256 stayed `128b4d7d1d45ee6d45afa27cfae457be5a5ea42a6aa3cf666d7a13663850e87e` across the audit. The dashboard and public manifests agreed on 20 complete and six partial editions, 401 of 2,600 passage groups and 9,583.36 seconds of preferred audio. These counts cover the published editions only.
+
+The JavaScript bundle and service worker matched the local build byte for byte. Mobile WebKit emulation scheduled cached SN 22.59 in 304 ms for Pāḷi, 394 ms for English and 367 ms for both. The sampled transitions had zero scheduling gaps. Read from here scheduled in 253 ms and the subsequent offline seek in 53 ms. Neither check issued writes. These single runs measure browser scheduling, not audible startup on hardware or population percentiles.
+
+Unauthenticated dashboard, status and coverage requests returned 401. Authorized checks passed. There were no open billing reviews or pending publications. The ledger remained at 23 attempts and 22,420 reported credits. The verification used existing audio.
+
+The release rerun passed 237 Flutter reader tests with FFmpeg enabled, 115 audio tests, 14 Vitest tests and 14 Playwright dashboard tests. Dashboard type checking and build passed.
+
 ## Release contract
 
 Flutter stays the sole reader. George Creative records the bilingual performance once. Display scripts, language selection, highlights and clips reuse its timing map. System speech works independently. No listener key, account or fixed listening quota. Never overwrite an approved performance during generation. Keep personal listening history on device. Solid and TanStack Start are for administration only.
 
-| Stage | Acceptance gate | Evidence so far |
+| Stage | Acceptance gate | Release evidence |
 |---|---|---|
-| Quality | Compare SN 1.1, SN 22.59 and Daily Chanting. Require listening review before replacing a preferred take. | Cached samples and batch plans below |
-| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 original masters migrated. The live index reached 26 editions in the DHP 179–196 pilot |
+| Quality | Compare SN 1.1, SN 22.59 and Daily Chanting. Require listening review before replacing a preferred take. | [Private comparisons](#private-quality-study-16-december-2026-utc) and [long streaming trial](#long-private-stream-and-dhammapada-pilot). Preferred takes retained |
+| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 original masters migrated. [All 320 migrated takes verified](#production-verification) |
 | Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
 | Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Local resume tested in all three modes |
 | Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Priority adapts to buffer pressure, age and measured speed |
 | Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Recording review live. Optional analytics live. Retakes and pronunciation revisions tested with mocks |
-| Scale | Simulate 1k and 10k daily users independently of peak sessions, 0–20% initial reuse, popular and distinct demand. Report stalls, waits and costs. | Capacity scenarios below |
+| Scale | Simulate 1k and 10k daily users independently of peak sessions, 0–20% initial reuse, popular and distinct demand. Report stalls, waits and costs. | [Daily demand](#confirming-active-demand-under-pressure) and [continuous listening](#continuous-listening-under-limited-capacity) simulations. Five slots cannot sustain 10,000 distinct cold chapter starts per day |
 | Rollout | Pilot before expansion. Verify live versions, playback and rollback. Retest iOS selection, follow, locate, repeat, continuous playback, preferences and video export. | Cached pilot widened. Physical iOS pending |
 
 Keep catalog addresses and edition identifiers separate from the performance recipe. Hash the exact synthesis input plus recipe for reuse. Record a separate digest of actual output. Use R2 for masters and immutable delivery objects, D1 for indexes and attempt accounting. The Worker must resolve only publisher-supplied inputs. Use a Durable Object to coordinate provider capacity across requests and queue deliveries. A new start should request a bounded window. Defer speculation when listeners leave or foreground demand grows. Credits and an optional generation budget gate misses only.
