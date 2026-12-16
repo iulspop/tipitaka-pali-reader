@@ -2,6 +2,7 @@
 from pathlib import Path
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -73,7 +74,34 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     before, core = js.split('const CORE = [', 1)
     core = core.replace('"main.dart.js"', f'"{main}"', 1)
     core = core.replace('"flutter_bootstrap.js"', f'"{bootstrap}"', 1)
-    worker.write_text(before + 'const CORE = ["./", "assets/assets/chanting.json.gz", ' + core)
+    # Deep links share one cached shell. Preserve query parameters for Flutter
+    # and avoid writing a separate cache entry for each reading location.
+    anchor = '''  var origin = self.location.origin;
+  var key = event.request.url.substring(origin.length + 1);'''
+    if core.count(anchor) != 1:
+        raise SystemExit('Review Flutter navigation after SDK change')
+    core = core.replace(anchor, anchor + """
+  if (event.request.mode === 'navigate') {
+    const url = new URL(event.request.url);
+    if (url.origin === origin && url.pathname === '/' && url.search) {
+      event.respondWith(fetch(event.request).catch(async (error) => {
+        const cache = await caches.open(CACHE_NAME);
+        const shell = await cache.match('/');
+        if (!shell) throw error;
+        return shell;
+      }));
+      return;
+    }
+  }""")
+    # These controls may first appear after the listener goes offline.
+    controls = ['Previous', 'Next', 'Play', 'Pause', 'Stop', 'Locate', 'Retry']
+    preload = ['./', 'assets/assets/chanting.json.gz']
+    for control in controls:
+        icon = f'assets/docs/design-system/icons/{control}.svg'
+        if not (site / icon).is_file():
+            raise SystemExit(f'Missing offline playback control {control}')
+        preload.append(icon)
+    worker.write_text(before + 'const CORE = ' + json.dumps(preload)[:-1] + ', ' + core)
     dest = site / 'content'
     dest.mkdir()
     manifest = (content / 'manifest.json').read_text()
