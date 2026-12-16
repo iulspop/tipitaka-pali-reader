@@ -1,3 +1,7 @@
+import { catalog } from "./catalog.mjs";
+import { loadMap } from "./publication.mjs";
+import { matches } from "./reuse.mjs";
+
 // Public immutable assets are separated from raw plans and provider metadata.
 // A single R2 pointer selects all manifests. Never cache a miss.
 export async function deliver(request, env, ctx) {
@@ -8,6 +12,47 @@ export async function deliver(request, env, ctx) {
     "Cache-Control": "no-store",
   };
   const missing = () => new Response(null, { status: 404, headers });
+  // Explicit downloads can fill gaps even when this edition has never
+  // requested synthesis. Return public asset IDs only, one timing block
+  // per request. This path has no scheduler or publication side effects.
+  const page = /^\/v2\/reuse\/([0-9a-f]{64})\/(0|[1-9]\d{0,4})$/.exec(
+    url.pathname,
+  );
+  if (page && request.method === "GET") {
+    const [, edition, block] = page;
+    const start = Number(block) * 64;
+    if (
+      !(await env.DB.prepare("SELECT 1 FROM catalog WHERE id=?")
+        .bind(edition)
+        .first())
+    )
+      return missing();
+    const doc = await catalog(env, edition);
+    if (!doc || start >= doc.groups.length) return missing();
+    const end = Math.min(start + 64, doc.groups.length);
+    const [release, current] = await Promise.all(
+      ["private/timings/current", "v2/current"].map(async (key) =>
+        (await env.AUDIO.get(key))?.json(),
+      ),
+    );
+    if (!release || !current) return missing();
+    const map = await loadMap(env.AUDIO, release.id, edition, start, end, {
+      includeVariants: false,
+    });
+    const found = await matches(env, current, doc.groups, start, map);
+    return Response.json(
+      {
+        edition,
+        start,
+        total: doc.groups.length,
+        assets: Array.from(
+          { length: end - start },
+          (_, i) => found.get(i + start)?.asset ?? null,
+        ),
+      },
+      { headers },
+    );
+  }
   if (!match || request.method !== "GET") return missing();
   const [, kind, id] = match;
   if (kind === "documents") {

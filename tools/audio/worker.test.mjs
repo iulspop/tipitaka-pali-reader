@@ -288,6 +288,31 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     JSON.stringify({ id: revisedRelease }),
   );
   const url = "https://audio.test/v1/" + editId + "/";
+  const compressed = gzipSync(editRaw);
+  await bucket.put("plans/edited", compressed);
+  await db
+    .prepare("INSERT INTO catalog VALUES(?, 'edited',0,?)")
+    .bind(editId, compressed.length)
+    .run();
+  const lookup = "https://audio.test/v2/reuse/" + editId + "/";
+  const page = await mf.dispatchFetch(lookup + "0");
+  assert.equal(page.status, 200);
+  assert.deepEqual(await page.json(), {
+    edition: editId,
+    start: 0,
+    total: 3,
+    assets: [manifest.entries[0][0].asset, null, entry.asset],
+  });
+  assert.equal((await mf.dispatchFetch(lookup + "1")).status, 404);
+  assert.equal(
+    (await mf.dispatchFetch(lookup + "0", { method: "POST" })).status,
+    404,
+  );
+  assert.equal(
+    (await (await bucket.get("v2/current")).json()).documents[editId],
+    undefined,
+  );
+  assert.equal(calls.length, 2);
   const reused = await mf.dispatchFetch(url + "2?check=1", { method: "POST" });
   assert.equal(reused.status, 200);
   assert.deepEqual(Buffer.from(await reused.arrayBuffer()), data);
