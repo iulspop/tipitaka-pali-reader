@@ -160,6 +160,33 @@ void main() {
     await tester.pump(const Duration(minutes: 6));
     expect(paths, ['/v1/${plan.id}/0', '/v1/${plan.id}/0', '/v2/wait']);
   });
+  for (final status in [429, 503]) {
+    test(
+        'a $status hold permits later cache hits and suppresses new admissions until restart',
+        () async {
+      final plan = twoGroups();
+      final calls = <String>[];
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        final id = int.parse(r.url.pathSegments.last);
+        calls.add('$id?${r.url.query}');
+        if (id == 1) return recording(plan.groups[id].text);
+        if (r.url.query == 'check=1') return Response('', 204);
+        return Response('', status);
+      }));
+      Future<void> miss() => expectLater(
+          audio.playFrom(plan, 0, () => true, prefetch: false),
+          throwsA(isA<AudioGap>()));
+      audio.beginPlayback();
+      await miss();
+      await miss();
+      final saved = await audio.playFrom(plan, 2, () => true, prefetch: false);
+      expect(saved.batch, same(plan.groups.last));
+      expect(calls, ['0?check=1', '0?', '0?check=1', '1?check=1']);
+      audio.beginPlayback();
+      await miss();
+      expect(calls.skip(4), ['0?check=1', '0?']);
+    });
+  }
   for (final complete in [204, 404]) {
     testWidgets(
         'wait receipt stays separate from catalog and resumes on $complete',

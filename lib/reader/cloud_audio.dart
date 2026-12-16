@@ -52,7 +52,11 @@ class AudioPlan {
   }
 }
 
-class OfflineAudioGap extends ElevenError {
+class AudioGap extends ElevenError {
+  const AudioGap(super.message);
+}
+
+class OfflineAudioGap extends AudioGap {
   const OfflineAudioGap() : super('Some audio isn’t downloaded.');
 }
 
@@ -79,7 +83,11 @@ class CloudAudio {
   _CloudClip? _active;
   final waiting = ValueNotifier<String?>(null);
   double _networkSeconds = 2;
+  bool _generationPaused = false;
+  bool get cacheOnly => _generationPaused || (store?.offline() ?? false);
+
   void beginPlayback() {
+    _generationPaused = false;
     final library = store;
     if (library == null) return;
     library.refreshOnStart();
@@ -103,19 +111,23 @@ class CloudAudio {
 
   Future<GeorgeRecording> _load(
       AudioPlan plan, int group, _CloudClip clip, Uint8List? verified) async {
-    try {
-      GeorgeRecording decode(Uint8List data) {
-        final end = 4 + ByteData.sublistView(data).getUint32(0);
-        final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
-        return GeorgeRecording.cloud(
-            plan.groups[group], data.sublist(end), times);
-      }
+    GeorgeRecording decode(Uint8List data) {
+      final end = 4 + ByteData.sublistView(data).getUint32(0);
+      final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
+      return GeorgeRecording.cloud(
+          plan.groups[group], data.sublist(end), times);
+    }
 
+    try {
       if (verified != null) return decode(verified);
       if (store != null) {
         try {
           final bytes = await store!.group(plan.id, group);
           if (bytes != null) return decode(bytes);
+        } on http.ClientException {
+          rethrow;
+        } on TimeoutException {
+          rethrow;
         } catch (_) {
           // A failed immutable fetch can still use the legacy cache.
         }
@@ -128,6 +140,9 @@ class CloudAudio {
       for (var i = 0; elapsed.elapsed.inMinutes < 10; i++) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
+        }
+        if (i > 0 && _generationPaused) {
+          throw const AudioGap('Generation is unavailable.');
         }
         final foreground = identical(clip, _active);
         final canPromote = !foreground && !clip.promoted.isCompleted;
@@ -152,7 +167,15 @@ class CloudAudio {
           receipt = null;
           continue;
         }
+        if (response.statusCode == 503 || response.statusCode == 429) {
+          // Keep V2 and legacy cache hits playable through provider holds.
+          if (clip.current()) _generationPaused = true;
+          throw const AudioGap('Generation is unavailable.');
+        }
         if (i == 0 && response.statusCode == 204) {
+          if (_generationPaused) {
+            throw const AudioGap('Generation is unavailable.');
+          }
           clip.missed = true;
           clip.generating = true;
           _update(clip);
@@ -192,7 +215,19 @@ class CloudAudio {
       }
     } on ElevenError {
       rethrow;
-    } catch (_) {
+    } catch (error) {
+      final library = store;
+      if (library != null && library.disconnected(error)) {
+        // Losing the network can strand an older download behind a newer
+        // manifest. Reopen the local selection before using device speech.
+        try {
+          final bytes = await library.group(plan.id, group);
+          if (bytes != null) return decode(bytes);
+        } catch (_) {
+          // Missing, corrupt or evicted local recording.
+        }
+        throw const OfflineAudioGap();
+      }
       // Avoid exposing networking and decoder details to the listener.
     }
     throw const ElevenError('George is temporarily unavailable.');

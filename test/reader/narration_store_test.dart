@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -309,5 +310,117 @@ void main() {
     await expectLater(play(2), throwsA(isA<OfflineAudioGap>()));
     expect(await play(5), 3);
     expect(requests, [plan.id, '0']);
+
+    // Later online playback cached a new selection without refreshing the
+    // explicit download. Keep its original choices and fill only the gap.
+    offline = false;
+    selected = manifest([a, b, c]);
+    expect(await open().group(plan.id, 1), files[b]);
+    offline = true;
+    requests.clear();
+    final mixed = open();
+    expect(await mixed.group(plan.id, 0), files[edit]);
+    expect(await mixed.group(plan.id, 1), files[b]);
+    expect(requests, isEmpty);
   });
+  for (final failure in ['pointer', 'asset', 'cache probe', 'wait']) {
+    test(
+        'lost connection at $failure recovers saved takes and rechecks on demand',
+        () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      final cache = PackCache(dir);
+      final plan = AudioPlan([
+        for (var i = 1; i <= 3; i++) Passage(Place('DN', i), 'dhamma ' * 40)
+      ]);
+      final size = plan.groups.first.text.length;
+      final header =
+          utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+      final files = <String, List<int>>{};
+      String put(List<int> bytes) {
+        final id = sha256.convert(bytes).toString();
+        files[id] = bytes;
+        return id;
+      }
+
+      String take(int value) => put([
+            ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+            ...header,
+            ...List.filled(size * 480, value)
+          ]);
+      final original = take(1), replacement = take(2), end = take(3);
+      String manifest(String? first) => put(utf8.encode(jsonEncode({
+            'version': 2,
+            'edition': plan.id,
+            'entries': [
+              [
+                if (first != null) {'asset': first}
+              ],
+              [],
+              [
+                {'asset': end}
+              ]
+            ]
+          })));
+      var current = manifest(original);
+      var clock = DateTime.utc(2026);
+      var disconnected = false;
+      final paths = <String>[];
+      final client = MockClient((r) async {
+        paths.add(r.url.path);
+        final id = r.url.pathSegments.last;
+        if (disconnected) {
+          if (failure == 'pointer') throw ClientException('offline');
+          if (failure == 'asset' && id == replacement) {
+            throw TimeoutException('lost transfer');
+          }
+          if (r.url.path.startsWith('/v1/')) {
+            if (failure == 'cache probe') throw ClientException('lost probe');
+            if (r.url.query == 'check=1') return Response('', 204);
+            return Response(
+                '{"state":"waiting","receipt":"shared","seconds":1}', 202);
+          }
+          if (r.url.path == '/v2/wait') throw ClientException('lost poll');
+        }
+        if (id == plan.id) {
+          return Response(jsonEncode({'manifest': current}), 200);
+        }
+        return Response.bytes(files[id]!, 200);
+      });
+      final store = NarrationStore('https://test', client, () => false,
+          open: () async => cache, now: () => clock);
+      expect(await store.download(plan.id), (2, 3));
+      final audio = CloudAudio('https://test', client, store: store);
+      Future<int> play(int pos) async =>
+          (await audio.playFrom(plan, pos, () => true, prefetch: false))
+              .pcm
+              .bytes
+              .first;
+      current = manifest(failure == 'asset' ? replacement : null);
+      disconnected = true;
+      paths.clear();
+      expect(await play(0), 1);
+      expect(store.offline(), isTrue);
+      expect(
+          paths.last,
+          switch (failure) {
+            'pointer' => '/v2/documents/${plan.id}',
+            'asset' => '/v2/assets/$replacement',
+            'cache probe' => '/v1/${plan.id}/0',
+            _ => '/v2/wait'
+          });
+      paths.clear();
+      await expectLater(play(2), throwsA(isA<OfflineAudioGap>()));
+      expect(await play(4), 3);
+      expect(paths, isEmpty);
+      current = manifest(replacement);
+      disconnected = false;
+      clock = clock.add(const Duration(seconds: 31));
+      audio.beginPlayback();
+      expect(await play(0), 2);
+      expect(paths.first, '/v2/documents/${plan.id}');
+      expect(paths.last, '/v2/assets/$replacement');
+      expect(paths.where((path) => path.startsWith('/v1/')), isEmpty);
+    });
+  }
 }

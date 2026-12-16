@@ -567,8 +567,8 @@ extension _ReaderTools on _WorkspaceState {
 
       GeorgeRecording? recording;
       var deviceForSession = false;
-      GeorgeBatch? missingOffline;
-      var warnedOffline = false;
+      GeorgeBatch? missingBatch;
+      var warnedGap = false;
       bool heard = false;
       TtsPlan.paliVoiceKey = paliVoice;
       String? previous;
@@ -598,7 +598,7 @@ extension _ReaderTools on _WorkspaceState {
             }
             final batch = plan.groups[plan.index[position]!];
             // Retry George at the next group, not on every bilingual line.
-            if (identical(batch, missingOffline) && offlineSpeech) {
+            if (identical(batch, missingBatch) && cloudAudio.cacheOnly) {
               recording = null;
               useDevice = true;
             } else if (recording?.batch != batch) {
@@ -618,11 +618,12 @@ extension _ReaderTools on _WorkspaceState {
                 totals?.fallback();
                 useDevice = true;
                 recording = null;
-                if (error is OfflineAudioGap) {
-                  missingOffline = batch;
-                  if (!warnedOffline) {
-                    message('Using device speech for passages missing offline.');
-                    warnedOffline = true;
+                if (error is AudioGap) {
+                  missingBatch = batch;
+                  if (!warnedGap) {
+                    message(
+                        '${error.message} Using device speech for missing passages.');
+                    warnedGap = true;
                   }
                 } else {
                   deviceForSession = true;

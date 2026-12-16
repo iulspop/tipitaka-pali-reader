@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -10,14 +11,27 @@ import 'pack_cache_io.dart' if (dart.library.js_interop) 'pack_cache_web.dart';
 class NarrationStore {
   final String endpoint;
   final http.Client client;
-  final bool Function() offline;
+  final bool Function() _offline;
+  DateTime? _retryAt;
   final Future<PackCache> Function() open;
   final DateTime Function() now;
   final _plans =
       <String, ({DateTime checked, bool offline, Future<List?> rows})>{};
   final _pending = <String, Future<Uint8List>>{};
-  NarrationStore(this.endpoint, this.client, this.offline,
+  NarrationStore(this.endpoint, this.client, this._offline,
       {this.open = PackCache.open, this.now = DateTime.now});
+
+  bool offline() => _offline() || (_retryAt?.isAfter(now()) ?? false);
+
+  // The OS may lose connectivity without a change to the reader preference.
+  // Resolve the saved edition for a short interval, then probe on demand.
+  bool disconnected(Object error) {
+    if (error is! http.ClientException && error is! TimeoutException) {
+      return false;
+    }
+    _retryAt = now().add(const Duration(seconds: 30));
+    return true;
+  }
 
   Future<Uint8List?> _read(String key) async {
     try {
@@ -86,7 +100,9 @@ class NarrationStore {
           await _save(key, bytes);
           return map['entries'] as List;
         }
-      } catch (_) {/* Retain the last verified edition during outages. */}
+      } catch (error) {
+        disconnected(error);
+      }
     }
     return await _localEntries(plan, 'download-$plan') ??
         await _localEntries(plan, key);
@@ -156,6 +172,16 @@ class NarrationStore {
   Future<Uint8List?> group(String plan, int index) async {
     final rows = await _entries(plan, index: index);
     if (rows == null || index >= rows.length || rows[index].isEmpty) {
+      // A newer listening session may have cached a passage after a partial
+      // download. Only consult those local bytes while disconnected.
+      if (offline() && rows != null && index < rows.length) {
+        final recent = await _localEntries(plan, 'plan-$plan');
+        if (recent != null && recent.length == rows.length) {
+          if (recent[index] case [{'asset': String id}, ...]) {
+            return _verifiedCopy(id);
+          }
+        }
+      }
       return null;
     }
     return _asset(rows[index].first['asset'] as String);
@@ -195,8 +221,11 @@ class NarrationStore {
   }
 
   Future<(int, int)> download(String plan, {int? groupCount}) async {
+    // An explicit download is also a user-initiated retry.
+    _retryAt = null;
     _plans.remove(plan);
     final published = await _entries(plan);
+    if (!_offline() && offline()) throw StateError('Download interrupted');
     final total = groupCount ?? published?.length ?? 0;
     if (published != null && published.length != total) {
       throw const FormatException();
