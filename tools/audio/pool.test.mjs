@@ -1010,3 +1010,47 @@ test("a rejected alarm write never suppresses a subsequent maintenance attempt",
   await p.pump(12);
   assert.equal(calls, 2);
 });
+
+test("usage separates rolling costs, missing reports and today's actual reservations", (t) => {
+  const { pool: p, restart } = fixture(t);
+  const midnight = 86400000,
+    now = midnight + 100;
+  p.configure({ budget: 2000, capacity: 5, enabled: true }, now);
+  let n = 0;
+  function add(state, chars, actual = null, at = midnight) {
+    p.q(
+      "INSERT INTO ledger(token,job,started,state,chars,actual) VALUES(?,?,?,?,?,?)",
+      String(++n),
+      "job" + n,
+      at,
+      state,
+      chars,
+      actual,
+    );
+  }
+  add("done", 1000, 1000, 99); // outside the rolling window
+  add("done", 100, 40, midnight - 1);
+  add("done", 200, 80);
+  add("done", 200, 0);
+  add("done", 400);
+  add("confirmed_billed", 100);
+  add("confirmed_unbilled", 500);
+  add("cached", 500);
+  add("rejected", 500);
+  add("uncertain", 50);
+  add("running", 60);
+  assert.equal(p.status(now).usage.estimatedExtra, null);
+  add("done", 100, 60);
+  const q = restart();
+  const { usage } = q.status(now);
+  assert.equal(usage.samples, 3);
+  assert.equal(usage.reported, 180);
+  assert.equal(usage.measured, 4);
+  assert.equal(usage.estimatedExtra, 225);
+  assert.equal(usage.unpriced, 500);
+  assert.equal(usage.pendingChars, 110);
+  assert.equal(usage.reservedToday, 1110);
+  assert.equal(q.limits(now, true).remaining, 2000 - usage.reservedToday);
+  assert.equal(q.status(midnight * 2).usage.reservedToday, 0);
+  assert.equal(q.status(midnight * 2).usage.estimatedExtra, null);
+});

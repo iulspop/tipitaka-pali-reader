@@ -3,6 +3,7 @@ import { reviewDemand } from "./candidate.mjs";
 import { accountCeiling } from "./account.mjs";
 // One SQLite-backed object per provider account. No public route to this class.
 // A queue message is a revocable offer. Only claim() can start a paid attempt.
+const reserved = "state NOT IN ('rejected','cached','confirmed_unbilled')";
 const priorities = ["stall", "start", "prefetch"];
 const heartbeat = 30000,
   lease = 660000,
@@ -217,7 +218,7 @@ export class CapacityPool {
     const since = now - (now % day);
     if (c.budget != null && (recheck || this.reservations?.since !== since)) {
       const { n } = this.q(
-        "SELECT coalesce(sum(chars),0) n FROM ledger WHERE started>=? AND state NOT IN ('rejected','cached','confirmed_unbilled')",
+        `SELECT coalesce(sum(chars),0) n FROM ledger WHERE started>=? AND ${reserved}`,
         since,
       )[0];
       this.reservations = { since, spent: n };
@@ -805,6 +806,32 @@ export class CapacityPool {
     }
     return { ok: true };
   }
+  usage(now) {
+    // Use the full rolling ledger, including attempts outside the recent
+    // table. The admission budget has a distinct UTC-midnight boundary.
+    const [row] = this.q(
+      `SELECT sum(chars) submitted,sum(actual) reported,
+       count(*) attempts,count(actual) measured,sum(duration) seconds,
+       coalesce(sum(chars) FILTER (WHERE started>=? AND ${reserved}),0) reservedToday,
+       count(*) FILTER (WHERE state='done' AND actual>0) samples,
+       sum(actual) FILTER (WHERE state='done' AND actual>0) sampleCredits,
+       sum(chars) FILTER (WHERE state='done' AND actual>0) sampleChars,
+       coalesce(sum(chars) FILTER (WHERE actual IS NULL AND state IN ('done','confirmed_billed')),0) unpriced,
+       coalesce(sum(chars) FILTER (WHERE actual IS NULL AND state IN ('running','uncertain')),0) pendingChars
+       FROM ledger WHERE started>=? AND state!='cached'`,
+      now - (now % day),
+      now - day,
+    );
+    const { sampleCredits, sampleChars, ...usage } = row;
+    // Never feed a derived price back into the ledger or admission controls.
+    return {
+      ...usage,
+      estimatedExtra:
+        row.samples >= 3 && sampleChars > 0 && row.unpriced > 0
+          ? Math.round((sampleCredits * row.unpriced) / sampleChars)
+          : null,
+    };
+  }
   status(now = Date.now()) {
     return {
       overduePublications: this.q(
@@ -829,11 +856,7 @@ export class CapacityPool {
       backlog: this.backlog(now),
       playback: this.totals(now, 1440),
       pressure: this.pressure(now, this.limits(now).slots),
-      usage: this.q(
-        `SELECT sum(chars) submitted,sum(actual) reported,
-       count(*) attempts,count(actual) measured,sum(duration) seconds FROM ledger WHERE started>=? AND state!='cached'`,
-        now - day,
-      )[0],
+      usage: this.usage(now),
       config: {
         ...this.config,
         accountCeiling,
