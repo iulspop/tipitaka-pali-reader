@@ -873,8 +873,14 @@ export class CapacityPool {
       now + 2000,
     )[0].due;
     const due = Math.min(next ?? Infinity, releaseDue ?? Infinity);
-    if (Number.isFinite(due))
-      await this.ctx.storage.setAlarm(Math.max(now + 100, due));
+    if (Number.isFinite(due)) {
+      // Keep an earlier wakeup even across eviction. Replacing it on each
+      // arrival postpones maintenance for as long as the burst continues.
+      const at = Math.max(now + 100, due);
+      const scheduled = await this.ctx.storage.getAlarm();
+      if (scheduled == null || scheduled <= now || scheduled > at)
+        await this.ctx.storage.setAlarm(at);
+    }
     if (offers.length)
       await this.env.JOBS.sendBatch(offers.map((body) => ({ body })));
   }

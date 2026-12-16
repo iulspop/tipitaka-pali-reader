@@ -301,3 +301,58 @@ test(
     assert.equal(calls.length, 10);
   },
 );
+
+test(
+  "a reserved lane wakes for aged prefetch without another listener request",
+  { timeout: 15000 },
+  async (t) => {
+    // Only the test object can seed an aged request or inspect the alarm.
+    // Let the runtime fire the real alarm. Never claim the resulting offers.
+    const mf = new Miniflare({
+      modules: true,
+      scriptPath: "alarm-entry.mjs",
+      script: `
+      import { CapacityPool } from "./pool.mjs";
+      export class TestPool extends CapacityPool {
+        constructor(ctx) {
+          super(ctx, {JOBS:{sendBatch:async () => {}}});
+        }
+        async fetch(request) {
+          if (request.method==="POST"){
+            const now=Date.now();
+            this.configure({capacity:2,budget:null,enabled:true},now);
+            for(const job of ["first","second"]){
+              this.enter({job,owner:job,chars:50,doc:job,idx:0,priority:2},now-9000);
+            }
+            await this.pump(now);
+          }
+          return Response.json({
+            alarm:await this.ctx.storage.getAlarm(),
+            offers:this.q("SELECT job FROM jobs WHERE state='offered' ORDER BY job").map(r=>r.job),
+            claims:this.q("SELECT count(*) n FROM ledger")[0].n
+          });
+        }
+      }
+      export default { fetch(){return new Response(null,{status:404})} };
+    `,
+      compatibilityDate: "2026-07-30",
+      durableObjects: { POOL: { className: "TestPool", useSQLite: true } },
+    });
+    t.after(() => mf.dispose());
+    const ns = await mf.getDurableObjectNamespace("POOL");
+    const stub = ns.get(ns.idFromName("alarm"));
+    const inspect = async (method) =>
+      (await stub.fetch("https://internal/", { method })).json();
+    const initial = await inspect("POST");
+    assert.deepEqual(initial.offers, ["first"]);
+    assert(initial.alarm > 0);
+    let state = initial;
+    for (let i = 0; i < 80 && state.offers.length === 1; i++) {
+      await sleep(100);
+      state = await inspect("GET");
+    }
+    assert.deepEqual(state.offers, ["first", "second"]);
+    assert(state.alarm > initial.alarm);
+    assert.equal(state.claims, 0);
+  },
+);

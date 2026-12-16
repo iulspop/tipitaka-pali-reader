@@ -649,3 +649,9 @@ Cloudflare served dashboard commit `875c731` at 100% on version `23b67a70-873e-4
 From the repository root run `node tools/audio/verify-coverage.mjs --snapshot` with the operator password in `~/.config/tpr/admin-password`. This checks access controls, fetches the authenticated coverage pages and compares all ranges, counts and durations against digest-checked public manifests. It fails on a changed selector. The optional snapshot saves only the document mapping under a new local filename. Pass that filename to `node tools/audio/verify-delivery.mjs --selector FILE --all` for the larger audio and alignment audit. Both commands use GET requests only.
 
 Live verification matched 48 stretches across 26 editions, 20 complete, 401 of 2,600 groups and 9,583.36 preferred seconds. The same snapshot passed the full delivery audit with 436 renditions, 19,571 timed words, 867 distinct objects, all 320 migrated takes and zero missing legacy assets. No synthesis was requested.
+
+### Scheduler wakeups during a burst
+
+When listeners arrive during saturation, retain the earlier Durable Object alarm. Each maintenance pass reads the persisted alarm, including after eviction. A missing, elapsed or later alarm still gets set. A failed write cannot leave a false in-memory deadline. No change to admission order, paid claims, account limits or the UTC budget.
+
+In `tools/audio`, run `npm test`. With five mock claims and 1,000 distinct arrivals over one second, the SQLite harness counted 1,001 alarm writes before the change and two after it. One scheduled lease expiry and the other brought the next check forward to two seconds after the first arrival. This counts writes, not end-to-end latency or total storage operations. In Miniflare, a two-slot pool held back the second prefetch until an actual alarm fired. That alarm offered the aged job without a new listener request, scheduled the next deadline and created no paid claims. All 75 tests passed.

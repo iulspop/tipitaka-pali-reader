@@ -8,6 +8,7 @@ function fixture(t) {
   t.after(() => db.close());
   const ctx = {
     storage: {
+      getAlarm: async () => null,
       sql: {
         exec(sql, ...args) {
           return { toArray: () => db.prepare(sql).all(...args) };
@@ -965,4 +966,47 @@ test("reservation snapshots follow refunds, reconciliation, budget edits and UTC
   p.configure({ capacity: 1, budget: 100, enabled: true }, 304);
   assert.equal(p.limits(305).remaining, 50);
   assert.equal(p.limits(86400000).remaining, 100);
+});
+
+test("five busy lanes retain the earliest wakeup across a burst of distinct arrivals", async (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 5, budget: null, enabled: true });
+  for (let i = 0; i < 5; i++) p.enter(demand("active" + i), 0);
+  for (const ticket of p.offer(0)) assert(p.claim(ticket, 1));
+  const alarms = [];
+  p.ctx.storage.getAlarm = async () => alarms.at(-1) ?? null;
+  p.ctx.storage.setAlarm = async (at) => alarms.push(at);
+  await p.pump(2);
+  for (let i = 0; i < 1000; i++) {
+    const now = 100 + i;
+    p.expire(now);
+    p.enter(demand("listener" + i), now);
+    await p.pump(now);
+  }
+  assert.equal(p.status(1100).usage.attempts, 5);
+  t.diagnostic(alarms.length + " alarm writes including the initial lease");
+  assert.equal(alarms.length, 2);
+  assert.deepEqual(alarms, [660001, 2100]);
+  await p.pump(2100);
+  assert.equal(alarms.at(-1), 4100);
+  const q = restart();
+  await q.pump(2110);
+  assert.deepEqual(alarms, [660001, 2100, 4100]);
+});
+
+test("a rejected alarm write never suppresses a subsequent maintenance attempt", async (t) => {
+  const { pool: p } = fixture(t);
+  p.enter(demand("active"), 0);
+  assert(p.claim(p.offer(0)[0], 1));
+  let calls = 0,
+    alarm = null;
+  p.ctx.storage.getAlarm = async () => alarm;
+  p.ctx.storage.setAlarm = async (at) => {
+    if (++calls === 1) throw Error("storage failure");
+    alarm = at;
+  };
+  await assert.rejects(p.pump(10), /storage failure/);
+  await p.pump(11);
+  await p.pump(12);
+  assert.equal(calls, 2);
 });
