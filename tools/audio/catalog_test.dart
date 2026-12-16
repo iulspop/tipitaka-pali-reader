@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -54,6 +55,38 @@ class _CatalogCorpus extends CloudCorpus {
   }
 }
 
+Future<void> _writeMap(AudioPlan plan, List<Passage> rows) async {
+  if (!const bool.fromEnvironment('TIMINGS')) return;
+  final output =
+      await Directory('build/narration/maps').create(recursive: true);
+  var previous = -1;
+  final sections = <int>{};
+  final lines = <List<Object>>[];
+  for (final (i, batch) in plan.groups.indexed) {
+    for (final line in batch.alignment) {
+      final row = line.position ~/ 2;
+      for (var j = previous + 1; j <= row; j++) {
+        if (rows[j].heading) sections.add(i);
+      }
+      previous = row;
+      lines.add([
+        i,
+        rows[row].place.key,
+        line.position.isEven ? 'pi' : 'en',
+        line.start,
+        [
+          for (final (offset, start, end) in line.words) [offset, start, end]
+        ]
+      ]);
+    }
+  }
+  await File('${output.path}/${plan.id}.json').writeAsString(jsonEncode({
+    'plan': plan.id,
+    'sections': sections.toList(),
+    'lines': lines,
+  }));
+}
+
 Future<void> _exportAll(_CatalogCorpus corpus) async {
   const shards = int.fromEnvironment('SHARDS', defaultValue: 1);
   const shard = int.fromEnvironment('SHARD');
@@ -81,6 +114,7 @@ Future<void> _exportAll(_CatalogCorpus corpus) async {
         try {
           final plan = AudioPlan(rows);
           if (plan.groups.isEmpty) continue;
+          await _writeMap(plan, rows);
           await File('${output.path}/${plan.id}').writeAsString(plan.catalog);
           index.writeln('${start.key} ${plan.id}');
         } catch (e) {
@@ -117,6 +151,7 @@ void main() {
           await narrationRows(corpus, place, 'en', false, () => true);
       final plan = AudioPlan(rows);
       expect(plan.groups, isNotEmpty);
+      await _writeMap(plan, rows);
       await File('${output.path}/${plan.id}').writeAsString(plan.catalog);
       stdout
           .writeln('${doc.label} · ${plan.groups.length} groups · ${plan.id}');

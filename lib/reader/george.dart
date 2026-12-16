@@ -56,6 +56,14 @@ class GeorgeBatch {
     return GeorgeBatch._(buffer.toString()).._lines.addAll(lines);
   }
 
+  /// UTF-16 offsets in the exact provider input and original display text.
+  Iterable<({int position, int start, List<(int, int, int)> words})>
+      get alignment => _lines.entries.map((line) => (
+            position: line.key,
+            start: line.value.$1,
+            words: List<(int, int, int)>.unmodifiable(line.value.$2),
+          ));
+
   bool contains(int id) => _lines.containsKey(id);
   int get last => _lines.keys.last;
 }
