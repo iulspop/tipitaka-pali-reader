@@ -508,7 +508,14 @@ async function check(name, routeId, kbps, languages) {
 }
 try {
   if (revised) {
-    await check(process.env.CITATION, process.env.CITATION, 128, ["en"]);
+    const modes = process.argv.includes("--all-modes")
+      ? [["pali"], ["en"], ["pali", "en"]]
+      : [["en"]];
+    await Promise.all(
+      modes.map((languages) =>
+        check(process.env.CITATION, process.env.CITATION, 128, languages),
+      ),
+    );
   } else if (process.env.LIVE_PLAN) {
     assert(live && /^sn[0-9]+\.[0-9]+$/.test(process.env.CITATION));
     await check(process.env.CITATION, process.env.CITATION, 128, ["en"]);
