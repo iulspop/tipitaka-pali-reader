@@ -23,13 +23,46 @@ export async function review(req: Request, bucket: R2Bucket) {
   const manifest = JSON.parse(raw) as Manifest;
   if (manifest.edition !== edition) return conflict();
   if (action === "open") return Response.json(manifest);
-  const takes = Number.isSafeInteger(group) && manifest.entries[group];
-  const take = takes && takes.find((t: Take) => t.asset === asset);
+  if (!Number.isSafeInteger(group)) return conflict();
+  const takes = manifest.entries[group];
+  if (!takes?.length) return conflict();
+  const proposals = "private/proposals/" + edition + "/" + group + "/";
+  type Proposal = {
+    entry: Take;
+    edit: { edition: string; group: number; from?: string; to?: string };
+  };
+  if (action === "proposals") {
+    const list = await bucket.list({ prefix: proposals, limit: 50 });
+    const drafts = await Promise.all(
+      list.objects.map(async (o) =>
+        (await bucket.get(o.key))?.json<Proposal>(),
+      ),
+    );
+    return Response.json(
+      drafts.filter(
+        (d) => d && !takes.some((t: Take) => t.asset === d.entry.asset),
+      ),
+    );
+  }
+  if (!digest.test(asset)) return conflict();
+  const existing = takes.find((t: Take) => t.asset === asset);
+  const draft = existing
+    ? null
+    : await (await bucket.get(proposals + asset))?.json<Proposal>();
+  if (
+    draft &&
+    (draft.entry.asset !== asset ||
+      draft.edit.edition !== edition ||
+      draft.edit.group !== group)
+  )
+    return conflict();
+  const take = existing ?? draft?.entry;
+  const root = existing ? "v2/" : "private/candidates/";
   if (!take || !digest.test(asset) || !digest.test(take.timing))
     return conflict();
   const prefix = "private/review/" + edition + "/" + group + "/";
   if (action === "listen") {
-    const audio = await bucket.get("v2/" + asset);
+    const audio = await bucket.get(root + asset);
     if (!audio) return conflict();
     return new Response(audio.body, {
       headers: { "content-type": "application/octet-stream" },
@@ -61,12 +94,22 @@ export async function review(req: Request, bucket: R2Bucket) {
     return Response.json({ ok: true });
   }
   if (action !== "prefer" || take === takes[0]) return conflict();
-  // Promotion only reorders prevalidated alternatives. Preserve the previous
+  // Check both artifacts before promoting a private take. Keep the previous
   // preferred rendition in second place for a reversible group-level change.
   for (const key of [asset, take.timing]) {
-    const obj = await bucket.get("v2/" + key);
-    if (!obj || hash(new Uint8Array(await obj.arrayBuffer())) !== key)
-      return conflict();
+    const obj = await bucket.get(root + key);
+    if (!obj) return conflict();
+    const data = new Uint8Array(await obj.arrayBuffer());
+    if (hash(data) !== key) return conflict();
+    if (draft && key === asset) {
+      const times = await bucket.get(root + take.timing);
+      if (
+        !times ||
+        hash(new Uint8Array(await times.arrayBuffer())) !== take.timing
+      )
+        return conflict();
+    }
+    if (draft) await bucket.put("v2/" + key, data);
   }
   manifest.entries[group] = [take, ...takes.filter((t: Take) => t !== take)];
   const data = JSON.stringify(manifest),

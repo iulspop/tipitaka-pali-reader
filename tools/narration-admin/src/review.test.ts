@@ -92,3 +92,33 @@ it("restricts private reports to real playhead ranges and keeps notes out of del
       .map(([k]) => k.startsWith("private/")),
   ).toEqual([true]);
 });
+it("requires explicit approval for private audio and preserves the previous preferred take", async () => {
+  const { data, a, run } = fixture();
+  const edition = "1".repeat(64);
+  function privateAsset(s: string) {
+    const key = createHash("sha256").update(s).digest("hex");
+    data.set("private/candidates/" + key, s);
+    return key;
+  }
+  const asset = privateAsset("draft"),
+    timing = privateAsset("draft timing");
+  data.set(
+    "private/proposals/" + edition + "/0/" + asset,
+    JSON.stringify({
+      entry: { asset, timing, seconds: 2 },
+      edit: { edition, group: 0, from: "a", to: "b" },
+    }),
+  );
+  expect((await run({ asset, action: "listen" })).ok).toBe(true);
+  expect(data.has("v2/" + asset)).toBe(false);
+  const response = await run({ asset, action: "prefer" });
+  expect(response.ok).toBe(true);
+  const { revision } = await response.json<{ revision: string }>();
+  expect(
+    JSON.parse(data.get("v2/" + revision)!)
+      .entries[0].map((e: { asset: string }) => e.asset)
+      .slice(0, 2),
+  ).toEqual([asset, a]);
+  expect(data.has("v2/" + asset) && data.has("v2/" + timing)).toBe(true);
+  expect(data.get("v2/" + revision)).not.toContain("from");
+});

@@ -33,11 +33,71 @@ export function ReviewPanel(props: {
     [error, setError] = createSignal(""),
     [busy, setBusy] = createSignal(false),
     [reports, setReports] = createSignal<Report[]>([]);
+  const [drafts, setDrafts] = createSignal<
+    { entry: Take; edit: { from?: string; to?: string } }[]
+  >([]);
+  const [message, setMessage] = createSignal("");
+  let original!: HTMLInputElement, spoken!: HTMLInputElement;
+  async function loadDrafts() {
+    const d = await (await call("proposals")).json<ReturnType<typeof drafts>>();
+    setDrafts(d);
+    setMessage(d.length ? "" : "No pending takes for this group.");
+  }
+  async function requestTake() {
+    const data = {
+      edition: edition(),
+      revision,
+      group: group(),
+      from: original.value.trim(),
+      to: spoken.value.trim(),
+    };
+    async function send(confirm?: string) {
+      const res = await fetch("/api/candidate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...data, confirm }),
+      });
+      const result = await res.json<{
+        error?: string;
+        state: string;
+        confirm?: string;
+        estimate?: number;
+      }>();
+      if (!res.ok || result.error)
+        throw Error(result.error ?? "Could not request this take.");
+      return result;
+    }
+    const estimate = await send();
+    if (
+      !estimate.confirm ||
+      !estimate.estimate ||
+      !confirm(
+        "Spend ElevenLabs credits to record " +
+          estimate.estimate +
+          " characters for group " +
+          (group() + 1) +
+          "? This creates a private draft.",
+      )
+    )
+      return;
+    const result = await send(estimate.confirm);
+    setMessage(
+      ["waiting", "running", "offered"].includes(result.state)
+        ? "Request accepted. Check private takes after generation. Waiting requests expire after 30 seconds."
+        : "Request status · " + result.state,
+    );
+  }
   let revision = "",
     player!: HTMLAudioElement,
     note!: HTMLInputElement,
     url = "";
-  function reset() {
+  function reset(keepDrafts = false) {
+    if (!keepDrafts) {
+      setDrafts([]);
+      setMessage("");
+      if (original) original.value = "";
+      if (spoken) spoken.value = "";
+    }
     player.pause();
     player.removeAttribute("src");
     player.load();
@@ -87,7 +147,7 @@ export function ReviewPanel(props: {
   }
   const takes = () => manifest()?.entries[group()] ?? [];
   async function listen(t: Take) {
-    reset();
+    reset(true);
     url = wav(await (await call("listen", { asset: t.asset })).arrayBuffer());
     player.src = url;
     setAsset(t.asset);
@@ -166,6 +226,47 @@ export function ReviewPanel(props: {
               </For>
             </>
           )}
+        </Show>
+        <Show when={takes().length}>
+          <details>
+            <summary>Regenerate a group or adjust pronunciation</summary>
+            <p>
+              Leave both fields empty for a fresh take. A spelling change
+              applies to every exact occurrence of one word in this group.
+              Printed text stays unchanged.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void run(requestTake);
+              }}
+            >
+              <label>
+                Written word
+                <input ref={original} maxlength={64} />
+              </label>
+              <label>
+                Spoken spelling
+                <input ref={spoken} maxlength={64} />
+              </label>
+              <button>Estimate paid take</button>
+            </form>
+            <button onClick={() => run(loadDrafts)}>Check private takes</button>
+            <For each={drafts()}>
+              {(d) => (
+                <button
+                  aria-pressed={asset() === d.entry.asset}
+                  onClick={() => run(() => listen(d.entry))}
+                >
+                  {d.edit.from ? d.edit.from + " → " + d.edit.to : "New take"} ·{" "}
+                  {d.entry.seconds.toFixed(1)} s
+                </button>
+              )}
+            </For>
+            <Show when={message()}>
+              <p role="status">{message()}</p>
+            </Show>
+          </details>
         </Show>
         <audio controls hidden={!asset()} ref={player} />
         <button

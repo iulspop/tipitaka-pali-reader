@@ -50,6 +50,26 @@ test("review an alternative and record a private note without publishing", async
   await page.getByText("Save at playhead").click();
   await expect(page.getByText("Check the vowel")).toBeVisible();
   expect(notes).toHaveLength(1);
+  let requested = 0;
+  await page.route("**/api/candidate", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.confirm) {
+      requested++;
+      return route.fulfill({ json: { state: "waiting" } });
+    }
+    return route.fulfill({ json: { estimate: 234, confirm: "hash" } });
+  });
+  await page.getByText("Regenerate a group or adjust pronunciation").click();
+  await page.getByLabel("Written word").fill("Bhikkhu");
+  await page.getByLabel("Spoken spelling").fill("Bhik-khu");
+  page.once("dialog", (d) => d.dismiss());
+  await page.getByText("Estimate paid take").click();
+  await expect(page.getByText("Estimate paid take")).toBeEnabled();
+  expect(requested).toBe(0);
+  page.once("dialog", (d) => d.accept());
+  await page.getByText("Estimate paid take").click();
+  await expect(page.getByText(/Request accepted/)).toBeVisible();
+  expect(requested).toBe(1);
 });
 test("sample denominators and unknown billing stay distinct", async ({
   page,

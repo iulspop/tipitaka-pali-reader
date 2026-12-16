@@ -47,7 +47,7 @@ async function api(request: Request, env: Bindings, path: string) {
   }
   if (
     request.method === "POST" &&
-    ["/api/configure", "/api/reconcile"].includes(path)
+    ["/api/configure", "/api/reconcile", "/api/candidate"].includes(path)
   ) {
     const result = await pool(path.slice(5), await request.json());
     return Response.json(result, { status: result.error ? 400 : 200 });
