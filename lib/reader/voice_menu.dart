@@ -462,7 +462,8 @@ extension _VoiceMenu on _WorkspaceState {
             refresh();
           });
       return column([
-        if ((lang.isEmpty || lang == 'en') && !offlineSpeech)
+        if ((lang.isEmpty || lang == 'en') &&
+            (!offlineSpeech || narrationStore != null))
           option('George', cloudGeorge, () => choose(true)),
         option('Device voice', !cloudGeorge, () => choose(false)),
         followOption(),
@@ -485,6 +486,13 @@ extension _VoiceMenu on _WorkspaceState {
             }),
         if (!cloudGeorge && languages.contains(TtsPlan.pali))
           link(_VoicePage.fallback, fallback),
+        if (cloudGeorge &&
+            lines.isNotEmpty &&
+            narrationStore != null &&
+            !offlineSpeech)
+          TextButton(
+              onPressed: downloadNarration,
+              child: const Text('Download available audio')),
         if (cloudGeorge && lines.isNotEmpty) ...[
           rule(),
           TextButton(

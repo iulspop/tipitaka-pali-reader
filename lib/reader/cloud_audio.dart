@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 
 import 'corpus.dart';
+import 'narration_store.dart';
 import 'eleven.dart';
 import 'speech_pcm.dart';
 
@@ -59,7 +60,8 @@ class _CloudClip {
 class CloudAudio {
   final String endpoint;
   final http.Client client;
-  CloudAudio(this.endpoint, this.client);
+  final NarrationStore? store;
+  CloudAudio(this.endpoint, this.client, {this.store});
   final _clips = <(AudioPlan, int), _CloudClip>{};
   final generating = ValueNotifier(false);
   _CloudClip? _active;
@@ -67,6 +69,22 @@ class CloudAudio {
   Future<GeorgeRecording> _load(
       AudioPlan plan, int group, _CloudClip clip) async {
     try {
+      GeorgeRecording decode(Uint8List data) {
+        final end = 4 + ByteData.sublistView(data).getUint32(0);
+        final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
+        return GeorgeRecording.cloud(
+            plan.groups[group], data.sublist(end), times);
+      }
+
+      if (store != null) {
+        try {
+          final bytes = await store!.group(plan.id, group);
+          if (bytes != null) return decode(bytes);
+        } catch (_) {
+          // A failed immutable fetch can still use the legacy cache.
+        }
+        if (store!.offline()) throw const ElevenError('Audio not downloaded.');
+      }
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
       final check = uri.replace(queryParameters: {'check': '1'});
       for (var i = 0; i < 60; i++) {
@@ -88,10 +106,7 @@ class CloudAudio {
         }
         if (response.statusCode != 200) break;
         final data = response.bodyBytes;
-        final end = 4 + ByteData.sublistView(data).getUint32(0);
-        final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
-        return GeorgeRecording.cloud(
-            plan.groups[group], data.sublist(end), times);
+        return decode(data);
       }
     } on ElevenError {
       rethrow;

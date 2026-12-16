@@ -11,6 +11,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'dart:io' show Platform;
 import 'cloud_corpus.dart';
 import 'cloud_audio.dart';
+import 'narration_store.dart';
 import 'reflections.dart';
 import 'offline_packs.dart';
 import 'dart:math' as math;
@@ -269,11 +270,40 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final speech = FlutterTts();
   late final systemSpeech = createSystemSpeech(speech);
   late final eleven = widget.elevenFactory();
-  late final cloudAudio = CloudAudio(widget.audioUrl, eleven.client);
+  late final narrationStore = widget.audioUrl == readerAudioUrl && managedAudio
+      ? NarrationStore(widget.audioUrl, eleven.client, () => offlineSpeech)
+      : null;
+  late final cloudAudio =
+      CloudAudio(widget.audioUrl, eleven.client, store: narrationStore);
+  bool downloadingAudio = false;
+  Future<void> downloadNarration() async {
+    if (downloadingAudio || lines.isEmpty || narrationStore == null) return;
+    downloadingAudio = true;
+    message('Checking available George recordings…');
+    try {
+      final location = loc.place;
+      final (rows, _, _) = await narrationRows(
+          corpus, location, 'en', s.variants, () => mounted);
+      if (!mounted) return;
+      final (saved, total) = await narrationStore!.download(AudioPlan(rows).id);
+      if (mounted) {
+        message(saved == 0
+            ? 'No published recording available yet.'
+            : 'Saved $saved of $total audio groups for offline listening.');
+      }
+    } catch (_) {
+      if (mounted) {
+        message('Could not finish the download. Check storage and connection.');
+      }
+    } finally {
+      downloadingAudio = false;
+    }
+  }
+
   bool get managedAudio => widget.audioUrl.isNotEmpty;
   bool get cloudGeorge =>
       managedAudio &&
-      !offlineSpeech &&
+      (!offlineSpeech || narrationStore != null) &&
       (_speechLanguage.isEmpty || _speechLanguage == 'en') &&
       (Prefs.instance.getBool('reader.george') ?? true);
   bool get offlineSpeech =>
