@@ -1130,3 +1130,15 @@ All 30 browser comparisons passed, including a synthetic check for the two mirro
 | Lowest normalized correlation in those windows | 0.99626 |
 
 The byte comparison excludes shared timing maps, transport headers and HTML base64 overhead. Window correlation measures timing at selected high-energy points. It cannot prove pronunciation, subjective quality or the absence of other artifacts. This is a local delivery experiment only. Retain PCM as the master and production format pending listening and physical device checks.
+
+## Retaining playback across catalog gaps
+
+A published group used to rely on the latest local manifest as its only index. A newer manifest with an empty row could orphan the existing audio. A regression test reproduced a second admission attempt after the compatibility cache also missed.
+
+Reader `313048c` keeps a local edition and group pointer when the verified asset is already stored or its cache write succeeds. The pointer contains the asset digest and uses the same on-device fallback as playback before publication. An unsuccessful write leaves the previous pointer intact. A local pointer cannot initiate a network fetch. Reuse requires another digest check. An available new public selection takes precedence during the normal lookup. Existing explicit downloads retain their own index.
+
+This is prospective. Playing a cached asset again can establish the pointer, but the reader does not scan storage to reconstruct links already lost. Clearing site data, eviction and unavailable device storage can still prevent recovery.
+
+Dart analysis passed for both changed files. The reader suite passed 236 tests and the opt-in FFmpeg export test passed separately. Run `node tools/audio/check-disconnect.mjs --catalog-gap` with the migration snapshot and mobile WebKit. The test plays an approved group, reloads, serves a partial replacement manifest, returns an empty compatibility cache response and checks that recorded speech starts without a fresh asset transfer or paid admission. All audio requests are intercepted.
+
+Cloudflare served reader `2289c9b3-609a-4097-bae3-5bbd44ddb7ac` at 100%. The JavaScript and service worker matched the local build. Both local and deployed bundles passed the simulated catalog gap. With actual cached SN 22.59 audio, mobile WebKit scheduled Pāḷi in 424 ms, English in 335 ms and interleaved speech in 316 ms without writes or measured scheduling gaps. Offline selection rescheduled in 46 ms. Usage remained 23 attempts and 22,420 reported credits. Roll back to reader `2d803461-c56d-4b5a-a18a-3fe4931ae067` if needed. No storage migration is required.
