@@ -187,6 +187,118 @@ void main() {
       expect(calls.skip(4), ['0?check=1', '0?']);
     });
   }
+  for (final outcome in ['ready', 'expired', 'skip', 'seek']) {
+    testWidgets('long foreground wait keeps one receipt and handles $outcome',
+        (tester) async {
+      var attempts = 0, checks = 0, polls = 0;
+      final receipts = <String>{};
+      var current = true;
+      final audio = CloudAudio('https://test', MockClient((request) async {
+        if (request.url.path == '/v2/wait') {
+          receipts.add(request.body);
+          polls++;
+          if (polls == 77) return Response('', 204);
+          if (polls == 76) {
+            return Response('{"state":"running","receipt":"shared"}', 202);
+          }
+        } else if (request.url.query == 'check=1') {
+          checks++;
+          if (checks > 1 && outcome == 'ready') {
+            return recording(plan.groups.single.text);
+          }
+          return Response('', 204);
+        } else {
+          attempts++;
+        }
+        return Response(
+            '{"state":"waiting","seconds":720,"receipt":"shared"}', 202);
+      }), stopwatch: tester.binding.clock.stopwatch);
+      final playback = audio.playFrom(plan, 0, () => current);
+      final done = outcome == 'ready'
+          ? expectLater(playback, completes)
+          : expectLater(
+              playback,
+              throwsA(
+                  outcome == 'expired' ? isA<AudioGap>() : isA<ElevenError>()));
+      await tester.pump();
+      expect(audio.waiting.value, contains('12 min until generation'));
+      for (int i = 0; i < 75; i++) {
+        await tester.pump(const Duration(seconds: 8));
+      }
+      expect(polls, 75);
+      expect(audio.waiting.value, isNotNull);
+      if (outcome == 'skip') {
+        audio.useDevice();
+        await tester.pump();
+      } else if (outcome == 'seek') {
+        current = false;
+      }
+      await tester.pump(const Duration(seconds: 8));
+      if (outcome == 'ready' || outcome == 'expired') {
+        expect(audio.generating.value, isTrue);
+        expect(audio.waiting.value, isNull);
+        await tester.pump(const Duration(seconds: 1));
+        expect(checks, 2);
+        expect(polls, 77);
+      } else {
+        expect(checks, 1);
+        expect(polls, 75);
+      }
+      await done;
+      expect(receipts, {'shared'});
+      expect(attempts, 1);
+      expect(audio.cacheOnly, outcome == 'expired');
+      expect(audio.waiting.value, isNull);
+      expect(audio.generating.value, isFalse);
+    });
+  }
+
+  testWidgets('a legacy response without a receipt cannot extend the wait',
+      (tester) async {
+    final queries = <String>[];
+    final audio = CloudAudio('https://test', MockClient((request) async {
+      queries.add(request.url.query);
+      if (request.url.query == 'check=1') return Response('', 204);
+      return Response('{"state":"waiting","seconds":720}', 202);
+    }), stopwatch: tester.binding.clock.stopwatch);
+    final done = expectLater(
+        audio.playFrom(plan, 0, () => true), throwsA(isA<AudioGap>()));
+    await tester.pump();
+    for (int i = 0; i < 75; i++) {
+      await tester.pump(const Duration(seconds: 8));
+    }
+    await done;
+    expect(queries.last, 'check=1');
+    expect(queries, hasLength(77));
+    await tester.pump(const Duration(minutes: 1));
+    expect(queries, hasLength(77));
+  });
+
+  testWidgets('an unpromoted prefetch does not renew after ten minutes',
+      (tester) async {
+    final plan = twoGroups();
+    int polls = 0;
+    final intents = <String>{};
+    final audio = CloudAudio('https://test', MockClient((request) async {
+      if (request.url.path.endsWith('/0')) {
+        return recording(plan.groups.first.text);
+      }
+      if (request.url.query == 'check=1') return Response('', 204);
+      if (request.url.path == '/v2/wait') polls++;
+      intents.add(request.url.query);
+      return Response(
+          '{"state":"waiting","seconds":720,"receipt":"shared"}', 202);
+    }), stopwatch: tester.binding.clock.stopwatch);
+    await audio.playFrom(plan, 0, () => true);
+    final next = audio.bufferedSentence(plan, 2);
+    for (int i = 0; i < 77; i++) {
+      await tester.pump(const Duration(seconds: 8));
+    }
+    expect(await next, isNull);
+    expect(polls, 74);
+    expect(intents, {'intent=prefetch'});
+    expect(audio.cacheOnly, isFalse);
+  });
   for (final complete in [204, 404]) {
     testWidgets(
         'wait receipt stays separate from catalog and resumes on $complete',

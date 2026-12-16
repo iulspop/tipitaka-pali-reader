@@ -70,14 +70,36 @@ class _CloudClip {
   String? waiting;
   late bool Function() current;
   final fallback = Completer<void>();
-  final promoted = Completer<void>();
+  bool promoted = false;
+  Completer<void>? _sleeping;
+
+  // Keep a single cancellable timer. Attaching a listener to the lifetime
+  // fallback future on each poll would retain the entire polling history.
+  Future<void> delay(int seconds, {required bool wakeOnPromotion}) async {
+    if (fallback.isCompleted || (wakeOnPromotion && promoted)) return;
+    final wake = _sleeping = Completer<void>();
+    final timer = Timer(Duration(seconds: seconds), wake.complete);
+    try {
+      await wake.future;
+    } finally {
+      timer.cancel();
+      _sleeping = null;
+    }
+  }
+
+  void wake() {
+    final pending = _sleeping;
+    if (pending != null && !pending.isCompleted) pending.complete();
+  }
 }
 
 class CloudAudio {
   final String endpoint;
   final http.Client client;
   final NarrationStore? store;
-  CloudAudio(this.endpoint, this.client, {this.store});
+  final Stopwatch Function() stopwatch;
+  CloudAudio(this.endpoint, this.client,
+      {this.store, this.stopwatch = Stopwatch.new});
   final _clips = <(AudioPlan, int), _CloudClip>{};
   final generating = ValueNotifier(false);
   _CloudClip? _active;
@@ -99,7 +121,10 @@ class CloudAudio {
 
   void useDevice() {
     final clip = _active;
-    if (clip != null && !clip.fallback.isCompleted) clip.fallback.complete();
+    if (clip != null && !clip.fallback.isCompleted) {
+      clip.fallback.complete();
+      clip.wake();
+    }
   }
 
   void _update(_CloudClip clip) {
@@ -107,6 +132,11 @@ class CloudAudio {
       generating.value = clip.generating;
       waiting.value = clip.waiting;
     }
+  }
+
+  String _queueEstimate(int seconds) {
+    final time = seconds < 60 ? '${seconds}s' : '${(seconds / 60).round()} min';
+    return 'Queue · about $time until generation';
   }
 
   Future<GeorgeRecording> _load(
@@ -135,9 +165,9 @@ class CloudAudio {
       }
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
       final check = uri.replace(queryParameters: {'check': '1'});
-      final elapsed = Stopwatch()..start();
+      final elapsed = stopwatch()..start();
       String? receipt;
-      for (var i = 0; elapsed.elapsed.inMinutes < 10; i++) {
+      for (var i = 0;; i++) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
         }
@@ -145,7 +175,13 @@ class CloudAudio {
           throw const AudioGap('Generation is unavailable.');
         }
         final foreground = identical(clip, _active);
-        final canPromote = !foreground && !clip.promoted.isCompleted;
+        final canPromote = !foreground && !clip.promoted;
+        // After ten minutes only a foreground listener can keep a live
+        // receipt. On release, check the cache without creating another job.
+        final overdue = elapsed.elapsed.inMinutes >= 10;
+        if (overdue && !foreground) {
+          throw const ElevenError('Prefetch timed out.');
+        }
         final intent =
             foreground ? (clip.prefetched ? 'stall' : 'start') : 'prefetch';
         final target = intent == 'start'
@@ -154,7 +190,7 @@ class CloudAudio {
         final ticket = receipt;
         final response = ticket == null
             ? await client
-                .post(i == 0 ? check : target)
+                .post(i == 0 || overdue ? check : target)
                 .timeout(const Duration(minutes: 2))
             : await client
                 .post(Uri.parse('$endpoint/v2/wait?intent=$intent'),
@@ -172,12 +208,17 @@ class CloudAudio {
           if (clip.current()) _generationPaused = true;
           throw const AudioGap('Generation is unavailable.');
         }
+        if (overdue && ticket == null && response.statusCode != 200) {
+          if (clip.current()) _generationPaused = true;
+          throw const AudioGap('The wait for George ended.');
+        }
         if (i == 0 && response.statusCode == 204) {
           if (_generationPaused) {
             throw const AudioGap('Generation is unavailable.');
           }
           clip.missed = true;
           clip.generating = true;
+          clip.waiting = 'Requesting George…';
           _update(clip);
           continue;
         }
@@ -190,19 +231,14 @@ class CloudAudio {
           final seconds = status['seconds'];
           clip.waiting = queued
               ? (seconds is int && seconds > 0
-                  ? 'Queue · about ${seconds}s until generation'
+                  ? _queueEstimate(seconds)
                   : 'Waiting for George…')
               : null;
           _update(clip);
           final delay =
               queued ? (seconds is int ? (seconds ~/ 4).clamp(1, 8) : 3) : 1;
-          await Future.any([
-            Future<void>.delayed(Duration(seconds: delay)),
-            clip.fallback.future,
-            // Wake an outstanding background wait even when promotion
-            // happened during the request. Subsequent stall polls back off.
-            if (canPromote && queued && receipt != null) clip.promoted.future,
-          ]);
+          await clip.delay(delay,
+              wakeOnPromotion: canPromote && queued && receipt != null);
           continue;
         }
         if (response.statusCode == 404) {
@@ -295,8 +331,9 @@ class CloudAudio {
     final i = plan.index[position]!;
     // A prefetch may already be generating when playback catches up.
     final clip = _active = _get(plan, i, current);
-    if (clip.prefetched && !clip.promoted.isCompleted) {
-      clip.promoted.complete();
+    if (clip.prefetched && !clip.promoted) {
+      clip.promoted = true;
+      clip.wake();
     }
     final memoryHit = clip.ready;
     _update(clip);

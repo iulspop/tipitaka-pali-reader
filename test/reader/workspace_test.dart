@@ -733,14 +733,16 @@ void main() {
     });
   }
 
-  testWidgets('Only a cache miss starts the generation timer', (t) async {
+  testWidgets('Only running synthesis starts the generation timer', (t) async {
     mockPlayback(t);
     Prefs.ttsLanguages = ['pali'];
     final check = Completer<http.Response>();
     final synthesis = Completer<http.Response>();
+    final running = Completer<http.Response>();
     final requests = <Uri>[];
     final engine = ElevenReader(TestOnlineAudio(), MockClient((r) {
       requests.add(r.url);
+      if (r.url.path == '/v2/wait') return running.future;
       return r.url.hasQuery ? check.future : synthesis.future;
     }));
     await t.pumpWidget(MaterialApp(
@@ -759,11 +761,23 @@ void main() {
     await t.pumpAndSettle();
     expect(requests, hasLength(2));
     expect(requests.last.hasQuery, isFalse);
-    expect(find.textContaining('Generating George'), findsOneWidget);
+    expect(find.text('Requesting George…'), findsOneWidget);
+    expect(find.textContaining('Generating George'), findsNothing);
     expect(find.text('Loading George’s narration…'), findsNothing);
+    synthesis.complete(http.Response(
+        '{"state":"waiting","seconds":720,"receipt":"shared"}', 202));
+    await t.pumpAndSettle();
+    expect(find.textContaining('12 min until generation'), findsOneWidget);
+    expect(find.textContaining('Generating George'), findsNothing);
+    expect(find.text('Use device voice'), findsOneWidget);
+    await t.pump(const Duration(seconds: 8));
+    expect(requests.last.path, '/v2/wait');
+    running.complete(http.Response(
+        '{"state":"running","receipt":"shared"}', 202));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Generating George'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
-    synthesis.complete(http.Response('', 503));
-    await t.pump();
+    await t.pump(const Duration(seconds: 1));
   });
 
   for (final managed in [true, false]) {

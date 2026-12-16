@@ -11,6 +11,7 @@ const read = (key) => readFileSync("build/narration/release/" + key);
 const { entries } = JSON.parse(
   read(JSON.parse(read("index.json")).documents[plan]),
 );
+const longWait = process.argv.includes("--long");
 const receipt = crypto.randomUUID();
 const browser = await webkit.launch({
   executablePath: process.env.WEBKIT_PATH,
@@ -43,6 +44,12 @@ try {
   await page.route("**/*", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
+    if (
+      process.argv.includes("--local") &&
+      url.pathname === "/main.dart.js" &&
+      req.method() === "GET"
+    )
+      return route.fulfill({ path: "build/reader-site/main.dart.js" });
     if (url.hostname !== "tpr-audio.polyanova.workers.dev")
       return req.method() === "GET" ? route.continue() : route.abort();
     const answer = (status, body = "") =>
@@ -72,6 +79,15 @@ try {
           return answer(204);
         }
         events.push("enter");
+        // Advance the Dart web stopwatch after admission. Real browser
+        // timeouts and Web Audio scheduling still run at normal speed.
+        if (longWait)
+          await page.evaluate(() => {
+            const now = performance.now.bind(performance);
+            Object.defineProperty(performance, "now", {
+              value: () => now() + 601000,
+            });
+          });
         return answer(
           202,
           JSON.stringify({ state: "waiting", seconds: 4, receipt }),
@@ -84,6 +100,8 @@ try {
         return backgroundWait(answer);
       }
       if (entries[i]?.length) {
+        if (i === 0 && longWait && url.searchParams.get("check") !== "1")
+          events.push("unexpected-readmission");
         if (i === 1)
           scheduledBeforeNext = await page.evaluate(
             () => window.started.length,
