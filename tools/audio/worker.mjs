@@ -1,3 +1,4 @@
+import { trialRoot, trialDemand } from "./trials.mjs";
 import { remember, matches } from "./reuse.mjs";
 import { hash, catalog } from "./catalog.mjs";
 import { candidateInput, stageCandidate } from "./candidate.mjs";
@@ -193,7 +194,17 @@ async function consume(env, ticket) {
       : length
         ? doc.groups[index].slice(start, start + length)
         : batchFor(doc, index, span).text;
-    if ((revision?.job ?? (await keyFor(text))) !== ticket.job)
+    const trial = ticket.job.startsWith(trialRoot);
+    if (trial) {
+      const expected = trialDemand(ticket.job.slice(trialRoot.length));
+      if (
+        !expected ||
+        expected.doc !== claim.doc ||
+        expected.idx !== claim.idx ||
+        expected.chars !== text.length
+      )
+        throw Error("Invalid trial");
+    } else if ((revision?.job ?? (await keyFor(text))) !== ticket.job)
       throw Error("Plan changed");
     if (await read(env, ticket.job)) {
       report.cached = true;
@@ -203,19 +214,31 @@ async function consume(env, ticket) {
       )
         .bind(ticket.job, text.length)
         .first();
+      if (
+        trial &&
+        !(await env.AUDIO.put(ticket.job + "/claimed", "1", {
+          onlyIf: { etagDoesNotMatch: "*" },
+        }))
+      )
+        throw Error("Already claimed");
       const take = await generate(
         env,
         ticket.job,
         text,
         report,
         revision?.seed,
+        trial && ticket.job.endsWith("-stream"),
       );
       report.duration = take.size / 48000;
     }
   } catch (error) {
     report.failure =
       error instanceof NarrationError ? error.message : "transport_or_storage";
-    if (report.failure.startsWith("provider_413_") && attempt) {
+    if (
+      report.failure.startsWith("provider_413_") &&
+      !ticket.job.startsWith(trialRoot) &&
+      attempt
+    ) {
       await env.AUDIO.put("splits/" + ticket.job, "true");
     }
     if (attempt)

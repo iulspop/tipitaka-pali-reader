@@ -1,3 +1,4 @@
+import { trialRoot, trialDemand } from "./trials.mjs";
 import { reviewDemand } from "./candidate.mjs";
 import { accountCeiling } from "./account.mjs";
 // One SQLite-backed object per provider account. No public route to this class.
@@ -341,6 +342,11 @@ export class CapacityPool {
     const { enabled, slots, remaining } = this.limits(now);
     if (!row) return null;
     if (
+      job.startsWith(trialRoot) &&
+      this.q("SELECT 1 FROM ledger WHERE job=?", job).length
+    )
+      return null;
+    if (
       !enabled ||
       row.chars > remaining ||
       this.q("SELECT count(*) n FROM jobs WHERE state='running'")[0].n >= slots
@@ -429,7 +435,11 @@ export class CapacityPool {
           ? "rejected"
           : "uncertain";
     const state =
-      rate && !hold && row.tries < 3 && !(this.config.retryAt > now)
+      rate &&
+      !job.startsWith(trialRoot) &&
+      !hold &&
+      row.tries < 3 &&
+      !(this.config.retryAt > now)
         ? "waiting"
         : rejected
           ? "failed"
@@ -460,7 +470,7 @@ export class CapacityPool {
       job,
     );
     // Same synchronous SQLite transaction as the successful completion.
-    if (state === "done")
+    if (state === "done" && !job.startsWith(trialRoot))
       this.q(
         "INSERT INTO releases(token,job,doc,idx,due) VALUES(?,?,?,?,?)",
         token,
@@ -602,6 +612,18 @@ export class CapacityPool {
     this.expire(now);
     let result;
     switch (op) {
+      case "/trial": {
+        const demand = trialDemand(body.name);
+        if (!demand || body.confirm !== demand.job)
+          return Response.json({ error: "Unknown comparison" });
+        const prior = this.q(
+          "SELECT state,chars,actual,duration,failure FROM ledger WHERE job=?",
+          demand.job,
+        )[0];
+        if (prior) return Response.json(prior);
+        result = this.enter(demand, now);
+        break;
+      }
       case "/candidate": {
         let demand;
         try {

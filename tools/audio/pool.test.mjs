@@ -406,3 +406,26 @@ test("a long Retry-After survives restart and a second rejection", (t) => {
   q.expire(600004);
   assert.deepEqual(q.offer(600004), []);
 });
+
+test("private comparisons cannot publish or retry after restart even on 429", async (t) => {
+  const { pool: p, restart } = fixture(t);
+  const { trialDemand } = await import("./trials.mjs");
+  for (const [i, name] of ["crossing-1", "crossing-stream"].entries()) {
+    const demand = trialDemand(name);
+    const start = i * 1000000;
+    p.enter(demand, start);
+    const [ticket] = p.offer(start);
+    assert(p.claim(ticket, start));
+    p.finish(
+      { ...ticket, failure: i ? "provider_429_unknown" : null },
+      start + 1,
+    );
+    const after = restart();
+    after.expire(start + 400000);
+    assert.equal(after.status(start + 400000).releases.pending, 0);
+    after.enter(demand, start + 400000);
+    const [again] = after.offer(start + 400000);
+    assert.equal(after.claim(again, start + 400000), null);
+    after.expire(start + 500000);
+  }
+});

@@ -14,10 +14,25 @@ export const recipe = {
 
 export class NarrationError extends Error {}
 
-export async function generate(env, key, text, report = {}, alternateSeed) {
+export async function generate(
+  env,
+  key,
+  text,
+  report = {},
+  alternateSeed,
+  streamTrial = false,
+) {
+  const began = Date.now();
+  if (
+    streamTrial &&
+    (text.length !== 257 || key !== "private/trials/george-1/crossing-stream")
+  )
+    throw Error("Unsupported stream trial");
   const { model_id, seed, settings, voice_id, format } = recipe;
   const result = await fetch(
-    "https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=" +
+    "https://api.elevenlabs.io/v1/text-to-dialogue/" +
+      (streamTrial ? "stream/" : "") +
+      "with-timestamps?output_format=" +
       format,
     {
       method: "POST",
@@ -69,6 +84,42 @@ export async function generate(env, key, text, report = {}, alternateSeed) {
         : undefined;
     throw new NarrationError(
       ["provider", result.status, status, permission].filter(Boolean).join("_"),
+    );
+  }
+  if (streamTrial) {
+    const decoder = new TextDecoder();
+    const arrivals = [];
+    let data = "";
+    for await (const chunk of result.body) {
+      data += decoder.decode(chunk, { stream: true });
+      if (data.length > 8000000 || arrivals.length > 20000)
+        throw Error("Oversize trial");
+      arrivals.push([Date.now() - began, data.length]);
+    }
+    data += decoder.decode();
+    await env.AUDIO.put(key + "/stream", JSON.stringify({ arrivals, data }));
+    const frames = data
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const pcm = frames.map((frame) =>
+      Uint8Array.fromBase64(frame.audio_base64 ?? ""),
+    );
+    const alignment = {
+      characters: frames.flatMap((f) => f.alignment?.characters ?? []),
+      character_start_times_seconds: frames.flatMap(
+        (f) => f.alignment?.character_start_times_seconds ?? [],
+      ),
+    };
+    const audio_base64 = new Uint8Array(
+      await new Blob(pcm).arrayBuffer(),
+    ).toBase64();
+    return storeTake(
+      env.AUDIO,
+      key,
+      text,
+      Response.json({ audio_base64, alignment }).body,
     );
   }
   return storeTake(env.AUDIO, key, text, result.body);
