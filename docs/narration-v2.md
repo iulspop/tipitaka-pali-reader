@@ -136,7 +136,7 @@ The compiled production JavaScript matched the local build byte for byte. WebKit
 
 The private timing release `91635cc57270a462d25166c137cb100cf4432cccda05d20997f4172e98e2069f` contains 513 objects and 414,175,228 bytes. All objects passed remote readback and the private selector matched the local pointer. The eight shard indexes exactly matched the installed catalog. There are 26,038 addresses for 25,757 distinct plans and 2,083,106 groups. These are alignment instructions. They do not represent 2 million playable recordings. The 151 plans with multiple addresses retain separate offsets for all 432 aliases. The live review check still showed 15 published editions, and GET verification matched one available group in each. Recomputing all 320 local timing assets gave identical results.
 
-A successful unsplit job queues a separate publication task for its bounded batch. It reads verified private map ranges and existing PCM, checks sample lengths, alignment and audio presence, writes digest assets and conditionally updates the catalog pointer. Competing publications retry independently of synthesis. Existing preferred entries stay first. A split job still plays through V1 assembly. A queue failure after successful billing can leave the master playable through V1 while V2 publication is missing. Never regenerate to repair publication. Check the master, delivery index and job state separately. Review elevated publication errors before increasing admission. The shared pointer can become a write bottleneck.
+Successful claims record a publication task alongside the completed ledger entry. It reads verified private map ranges and existing PCM, checks sample lengths, alignment and audio presence, writes digest assets and conditionally updates the catalog pointer. Competing publications retry independently of synthesis. Existing preferred entries stay first. For split work, each task resolves the same cuts as V1. It waits for every part before streaming the joined wire bytes into immutable storage with verified digests. The manifest keeps the contributing inputs and their offsets. The pool reissues unacknowledged publication messages at 15-minute intervals for up to three sends. They have no paid claim path. The dashboard alerts after the third acknowledgement deadline. A crash before completion or exhausted retries can still leave V1 ahead of V2. Never regenerate to repair publication. Check the master, delivery index and job state separately. Review elevated publication errors before increasing admission. The shared pointer can become a write bottleneck.
 
 To rebuild from matching private release packs and the existing eight build/audio-catalog shards, run serially from the root. Parallel Flutter invocations can conflict during native asset compilation.
 
@@ -156,3 +156,30 @@ The last check uses the local legacy migration snapshot. Save the prior private/
 In the authenticated review panel select a published group and expand the regeneration controls. Leave both fields blank for a new take or replace one exact word with a spoken spelling. The revision applies to all occurrences in that group. The displayed text stays unchanged. Estimate the characters before confirming a paid job. The same revision and edit reuse the same key. Waiting drafts expire after 30 seconds without demand. Check private takes to audition and annotate. Listen across joins before approving. A prior approved take can be restored with the same approval control. The candidate uses one group of at most 4,500 characters. In-word positions for a changed spelling are interpolated.
 
 The simulated provider verified one call for duplicate confirmations, a private draft with original coordinate length and an unchanged public index. Browser tests exercised cancellation and confirmation. Approval and reversal used fixture storage. No production retake was requested. No new paid attempts were visible in the scheduler ledger at the check. That ledger does not settle historical 524 billing.
+
+## Publication recovery and capacity verification
+
+The 22 audio tests include an in-process SQLite burst through the production scheduler. At time zero 500 listeners shared one job and another 500 requested different passages. With five slots and 10-second synthetic calls, 15 jobs completed in three waves with one claim for the popular passage. The other 486 reservations expired without heartbeats. The test reopens the scheduler between waves and repeats claim delivery. It exercises the scheduling logic, excluding production network latency and storage throughput. A separate regression covers a new listener behind a prefetch when only one slot remains. A mocked 413 produced two pieces and an identical immutable replay. A lost queue send recovered after a scheduler restart with one attempt in the ledger. Silence is rejected before a provider master becomes reusable.
+
+The reader now rechecks missing groups on demand after 30 seconds or on returning online from an offline lookup. Available groups continue using the in-memory manifest. A download requests a refresh. Flutter reader tests passed 151 with one skip. Admin checks passed six Vitest tests and three Playwright flows. The deployed reader bundle matched SHA-256 `1a0628c744bc91c8b68c1c7cdfc736e72b2f4f8d11fd55727a7022379c3f9d5d`. Mobile WebKit emulation scheduled cached SN 22.59 audio after a trusted Read from here click with V1 traffic blocked.
+
+Run `node tools/audio/check-codecs.mjs` after baseline generation with Playwright installed in the admin project. Set WEBKIT_PATH for a custom WebKit executable. All three cached openings decoded in Chrome and WebKit mobile profiles. Numbers below are single-run decode times in milliseconds and duration differences from source PCM, rounded to milliseconds. Browser profiles run on macOS.
+
+| Format | Chrome decode | WebKit decode | Chrome duration difference | WebKit duration difference |
+|---|---:|---:|---:|---:|
+| WAV | 5–6 | 6–18 | 0 | 0 |
+| AAC in M4A | 16–18 | 26–37 | 0 | +11 to +27 |
+| MP3 | 17–19 | 21–30 | 0 | +48 to +64 |
+| Ogg Opus | 52–61 | 65–88 | 0 | 0 |
+
+Keep PCM for now. Opus is a candidate for physical device and listening tests. Matching duration alone cannot verify word alignment or perceived quality. The [timestamped dialogue stream documentation](https://elevenlabs.io/docs/api-reference/text-to-dialogue/stream-with-timestamps) recommends staying within 2,000 characters and lists v3 as the default. George Creative v4 streaming support and latency remain unverified. The deployed provider parses a chunked response from the existing non-streaming dialogue endpoint. A live streaming comparison needs separate paid approval.
+
+Cloudflare reported 100% traffic to each version below on December 16 UTC. A read-only check matched one group per migrated edition across all 15 editions. Production status returned five as the hard ceiling, one configured and effective slot, no daily budget, zero pending publications and zero scheduler attempts over the prior day.
+
+| Worker | Verified version | Earlier rollback target |
+|---|---|---|
+| tpr-audio | 861a064a-00a3-4b5a-abf5-354c350d3a41 | 7c664720-fa93-4a4d-8c0b-88b8c98f5d64 |
+| tpr-narration-admin | 86e855d3-3c49-40c9-8f54-0bb0df879396 | 618631a9-baec-44a5-908e-e8760103df10 |
+| tipitaka-pali-reader | f9903a25-55d2-464c-890d-696008e8b884 | 8622bf24-d5d4-49b2-ac3f-6ade2fc41ee6 |
+
+Before reverting audio, pause new paid work and check that running jobs and pending publications have drained. Earlier builds do not acknowledge release tickets. Keep the SQLite tables, current R2 selectors and immutable assets intact. Use the deployment history for the affected Worker and verify its version, authenticated status and cached GETs afterwards. Confirm a live version still matches the table before using these rollback targets.
