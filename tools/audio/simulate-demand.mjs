@@ -22,6 +22,7 @@ export async function replay({
   titles = listeners,
   patience = 60000,
   dispatch = 250,
+  mixed = false,
 }) {
   for (const x of [listeners, slots, titles, patience])
     assert(Number.isSafeInteger(x) && x > 0);
@@ -200,7 +201,14 @@ export async function replay({
     }
     job.live.add(client);
     client.unknown = 0;
-    schedule(now + patience, () => {
+    // Independent sequence keeps the same arrivals, sample and poll jitter model.
+    // Spread waiting tolerance between a quarter and 1.75 times the mean.
+    const tolerance = mixed
+      ? Math.round(
+          patience * (0.25 + 1.5 * ((Number(owner) * 0.61803398875 + 0.5) % 1)),
+        )
+      : patience;
+    schedule(now + tolerance, () => {
       if (client.closed) return;
       client.closed = true;
       job.live.delete(client);
@@ -240,6 +248,7 @@ export async function replay({
       burst,
       titles,
       patience,
+      mixed,
       peakPending,
       peak,
       hits,
@@ -264,12 +273,18 @@ if (
 ) {
   for (const listeners of [1000, 10000])
     for (const slots of [1, accountCeiling]) {
-      for (const params of [
-        {},
-        { reuse: 0.2 },
-        { burst: listeners / 10, titles: 10 },
-        { burst: listeners / 10, reuse: 0.2 },
-      ]) {
+      for (const params of process.argv.includes("--patience")
+        ? [
+            { mixed: true, patience: 30000 },
+            { mixed: true },
+            { mixed: true, patience: 120000 },
+          ]
+        : [
+            {},
+            { reuse: 0.2 },
+            { burst: listeners / 10, titles: 10 },
+            { burst: listeners / 10, reuse: 0.2 },
+          ]) {
         console.log(
           JSON.stringify(await replay({ listeners, slots, ...params })),
         );

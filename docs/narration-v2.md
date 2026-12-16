@@ -1,5 +1,15 @@
 # TPR Narration V2
 
+## Operator summary, 16 December 2026
+
+[Open the dashboard](https://tpr-narration-admin.polyanova.workers.dev/) to check generation, capacity and publication. [Check recovery steps](#incident-and-rollback-gate) before intervening in a failed job. [Review the daily demand replay](#daily-demand-and-abandoned-starts) before increasing traffic.
+
+The reader, audio service and admin dashboard are live. Cached playback and incremental generation are enabled. The last verified configuration had one effective synthesis slot, a hard account ceiling of five and no daily character budget. Preserve that ceiling until the owner confirms a change. Stop new generation with the dashboard switch if failed jobs, costs or unexpected traffic accumulate. Keep delivery online. Reconcile uncertain charges before considering another submission.
+
+**Capacity decision.** Keep the pilot conservative. The three measured chapters averaged 65.12 seconds of provider time. At 10,000 uniformly distributed starts per day with one distinct chapter per cold listener, even 20% warm starts require 6.03 continuously busy slots on average. At zero reuse the requirement is 7.54. These figures exclude subsequent chapters, bursts, publication delays and retry overhead. Seek confirmed Enterprise capacity and funding before promising immediate cold starts at that scale. Verify redistribution permissions before wider distribution.
+
+**Checks still requiring people or hardware.** Review the [private comparisons](#private-quality-study-16-december-2026-utc) by ear before replacing preferred recordings. Confirm selection, playback, lock-screen behavior and resume on a physical iPhone. Mobile WebKit results below are emulation.
+
 ## Release contract
 
 Flutter stays the sole reader. George Creative records the bilingual performance once. Display scripts, language selection, highlights and clips reuse its timing map. System speech works independently. No listener key, account or fixed listening quota. Never overwrite an approved performance during generation. Keep personal listening history on device. Solid and TanStack Start are for administration only.
@@ -726,3 +736,24 @@ A public receipt retains its queue age for 30 seconds. After 12 seconds without 
 This improves who gets served when slots are scarce. At saturation the next listener takes the available slot, so total spend can stay high. Even at five slots, only 2,412 of 10,000 distinct cold listeners heard a start within the assumed minute. In the ten-chapter burst scenario 9,500 did. Keep admission conservative and track actual queue ages, joins and listening-minute reuse before widening. These are capacity scenarios, not a prediction of production abandonment or a mobile stall measurement.
 
 Cloudflare routed 100% of audio traffic to `cf017aa5-6c4b-46a1-87d3-bebddcc3250d` from commit `8fb0bfb`. All 82 Worker tests, build and dry run passed. Authenticated status reported 12,000 ms freshness, one effective slot, a five-slot ceiling, unlimited daily budget and no active work or pending publications. Unauthenticated dashboard and status requests returned 401. Live GET checks passed across 26 editions. Mobile WebKit emulation on cached SN 22.59 scheduled first playback in 368 ms for Pāḷi, 381 ms for English and 283 ms for both, with zero gaps across sampled transitions and zero writes. To revert, drain work and restore audio `6427a934-0df9-46f0-a561-b1b381bc2426`. No schema, recording or client changes are needed.
+
+### How much does the abandonment assumption matter?
+
+Run `node tools/audio/simulate-demand.mjs --patience`. Each scenario spreads waiting tolerance uniformly from 25% to 175% of the indicated mean using a deterministic sequence independent of arrival order. Requests are distinct and cold with no initial burst. Started counts listeners who reach first scheduled audio before leaving. Late excludes listeners who left between claim and first audio.
+
+| Daily | Slots | Mean patience | Peak pending | Started | Late claims / all claims | First audio p95 among starts |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 1 | 30 s | 4 | 556 | 86 / 712 | 33.0 s |
+| 1,000 | 1 | 60 s | 5 | 691 | 62 / 798 | 70.3 s |
+| 1,000 | 1 | 120 s | 5 | 818 | 29 / 874 | 120.2 s |
+| 1,000 | 5 | 30 s | 3 | 966 | 0 / 1,000 | 9.5 s |
+| 1,000 | 5 | 60 s | 3 | 1,000 | 0 / 1,000 | 9.5 s |
+| 1,000 | 5 | 120 s | 3 | 1,000 | 0 / 1,000 | 9.5 s |
+| 10,000 | 1 | 30 s | 12 | 337 | 601 / 1,321 | 48.0 s |
+| 10,000 | 1 | 60 s | 19 | 535 | 492 / 1,322 | 98.6 s |
+| 10,000 | 1 | 120 s | 28 | 701 | 372 / 1,326 | 198.5 s |
+| 10,000 | 5 | 30 s | 11 | 3,278 | 1,749 / 6,491 | 44.7 s |
+| 10,000 | 5 | 60 s | 17 | 4,616 | 1,028 / 6,579 | 83.7 s |
+| 10,000 | 5 | 120 s | 26 | 5,560 | 574 / 6,619 | 146.0 s |
+
+With 10,000 starts and five slots, changing from a fixed minute to a 15–105 second range raised successful starts from 2,412 to 4,616. The latter run still spent a projected 1,657,211 of 10,479,259 credits on claims without a waiting listener. Both runs kept completed audio for future reuse. Report successful starts alongside latency because early exits remove the slowest listeners from the percentile. The 83 Worker tests include a deterministic mixed-patience replay with a shared recording.

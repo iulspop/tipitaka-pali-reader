@@ -35,3 +35,19 @@ test("delayed delivery after abandonment spends no credits", async () => {
   assert.equal(result.abandoned, 10);
   assert.equal(result.credits, 0);
 });
+
+test("mixed patience separates early exits from listeners who hear shared audio", async () => {
+  const options = {
+    listeners: 100,
+    burst: 100,
+    titles: 1,
+    mixed: true,
+    patience: 10000,
+  };
+  const first = await replay(options);
+  assert.deepEqual(await replay(options), first);
+  assert.equal(first.calls, 1);
+  assert.equal(first.late, 0);
+  assert(first.abandoned > 0 && first.fast > 0);
+  assert.equal(first.abandoned + first.fast, 100);
+});
