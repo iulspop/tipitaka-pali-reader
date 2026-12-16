@@ -422,9 +422,15 @@ class CloudAudio {
             _ when unknownWaits == 2 => 5,
             _ => 3,
           };
-          final spread = receipt != null && (delay == 8 || unknownWaits > 0)
-              ? _jitter(1000)
-              : 0;
+          // Listeners joining the same job can receive identical estimates.
+          // Stagger the first status check, then keep the one-second stream
+          // cadence. Long waits keep their existing per-poll jitter.
+          final spread = switch (receipt) {
+            null => 0,
+            _ when delay == 8 || unknownWaits > 0 => _jitter(1000),
+            _ when ticket == null => _jitter(delay == 1 ? 500 : 1000),
+            _ => 0,
+          };
           await clip.delay(Duration(milliseconds: delay * 1000 - spread),
               wakeOnPromotion: canPromote && queued && receipt != null);
           continue;

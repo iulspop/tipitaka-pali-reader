@@ -659,3 +659,17 @@ In `tools/audio`, run `npm test`. With five mock claims and 1,000 distinct arriv
 Commit `d472b61` reached 100% on audio Worker `32c86957-ddc8-4e81-9632-be566c343149`. The queue and publication backlog were empty before and after deployment. The live service retained protocol 3 and the 4,500-character stream maximum. GET verification checked a published group per edition across 26 editions. To roll back, drain work as above and restore `f430368f-cf82-4395-95bb-0777101f0602`. No migration is involved.
 
 Run `node tools/audio/check-buffer.mjs --live` with the migration snapshot and WebKit installed. Live mode blocks writes and requires successful GETs for the real SN 22.59 selector, pinned manifest and first two audio groups. If the preferred performance changes, review the baseline before retesting. Three fresh WebKit contexts emulating an iPhone scheduled the first buffer 334 ms after tapping Play in Pāḷi, 341 ms in English and 305 ms interleaved. The first group and transition to the next had no scheduling gaps at millisecond resolution. Each mode retrieved the second group once and attempted zero audio writes. These are single measurements after page startup, with muted output. Physical iPhone testing and listening review remain separate.
+
+### Synchronized listeners with the same wait estimate
+
+Flutter now staggers the first receipt check after admission. For a one-second interval, it schedules the first poll 501–1,000 ms after the response. For longer intervals it advances that check by 0–999 ms. Running jobs then keep their one-second cadence. Long and unknown waits retain per-poll jitter. No changes to cache probes, admission, payment or the existing promotion signal.
+
+In `test/reader/waiting_room_test.dart`, 1,000 simulated listeners simultaneously receive the same receipt and state. The first poll returns running. Further polls return running until device fallback at six seconds. The seeded simulation uses immediate responses and counts polls in 100 ms bins.
+
+| Initial response | Previous peak | Updated peak | Six-second polls, both versions |
+|---|---:|---:|---:|
+| Waiting, eight-second estimate | 1,000 | 118 | 5,000 |
+| Offered | 1,000 | 118 | 4,000 |
+| Running | 1,000 | 216 | 6,000 |
+
+Each listener made one admission. This reduces simultaneous status requests after a synchronized start. It does not reduce sustained polling traffic or measure real network capacity. The separate unknown-wait test retained its peak of 124. Targeted Dart analysis, 207 Flutter reader tests with FFmpeg enabled, the local mobile WebKit lost-poll scenario and the Cloudflare dry run passed.

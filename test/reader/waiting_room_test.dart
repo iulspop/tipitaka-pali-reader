@@ -512,7 +512,7 @@ void main() {
         }
         if (failure == 'twice') throw ClientException('offline');
         return recording(plan.groups.single.text);
-      }));
+      }), jitter: (_) => 0);
       final playback = audio.playFrom(plan, 0, () => current);
       final fails = ['twice', 'skip', 'seek'].contains(failure);
       final done = expectLater(
@@ -589,6 +589,57 @@ void main() {
     await tester.pump(const Duration(seconds: 30));
     expect(polls, atStop);
   });
+
+  for (final state in ['running', 'waiting', 'offered']) {
+    testWidgets('1000 simultaneous $state listeners stagger the first poll',
+        (tester) async {
+      final clock = tester.binding.clock.stopwatch()..start();
+      final random = Random(43);
+      final bins = <int, int>{};
+      final admissions = <int, int>{};
+      final receipts = <String>{};
+      final clients = <CloudAudio>[];
+      final results = <Future<void>>[];
+      for (var i = 0; i < 1000; i++) {
+        final id = i;
+        final audio = CloudAudio('https://test', MockClient((r) async {
+          if (r.url.query == 'check=1') return Response('', 204);
+          if (r.url.path == '/v2/wait') {
+            receipts.add(r.body);
+            bins.update(clock.elapsedMilliseconds ~/ 100, (n) => n + 1,
+                ifAbsent: () => 1);
+            return Response('{"state":"running","receipt":"shared"}', 202);
+          }
+          admissions.update(id, (n) => n + 1, ifAbsent: () => 1);
+          return Response(
+              jsonEncode({
+                'state': state,
+                'receipt': 'shared',
+                if (state == 'waiting') 'seconds': 8
+              }),
+              202);
+        }), stopwatch: tester.binding.clock.stopwatch, jitter: random.nextInt);
+        clients.add(audio);
+        results.add(expectLater(
+            audio.playFrom(plan, 0, () => true), throwsA(isA<ElevenError>())));
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      for (final client in clients) {
+        client.useDevice();
+      }
+      await tester.pump();
+      await Future.wait(results);
+      expect(receipts, {'shared'});
+      final peak = bins.values.reduce(max);
+      final total = bins.values.reduce((a, b) => a + b);
+      debugPrint('$state peak $peak per 100ms, $total polls in 6s');
+      expect(admissions.length, 1000);
+      expect(admissions.values, everyElement(1));
+      expect(total, {'waiting': 5000, 'offered': 4000, 'running': 6000}[state]);
+      expect(peak, lessThan(260));
+    });
+  }
 
   testWidgets('unknown estimates back off until a job starts', (tester) async {
     var polls = 0;
