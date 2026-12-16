@@ -1,3 +1,4 @@
+import { ReviewPanel } from "../ReviewPanel";
 import { createFileRoute } from "@tanstack/solid-router";
 import { createSignal, For, onMount, onCleanup, Show } from "solid-js";
 export const Route = createFileRoute("/")({ component: Studio });
@@ -198,6 +199,7 @@ function Studio() {
               </p>
             </section>
             <section>
+              <ReviewPanel documents={s().documents} refresh={refresh} />
               <h2>Recent attempts</h2>
               <Show
                 when={s().attempts.length}

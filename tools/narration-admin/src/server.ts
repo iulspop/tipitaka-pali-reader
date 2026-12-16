@@ -1,3 +1,4 @@
+import { review } from "./review";
 import start from "@tanstack/solid-start/server-entry";
 import { guard } from "./auth";
 interface Bindings {
@@ -14,6 +15,8 @@ const safeHeaders = {
   "x-content-type-options": "nosniff",
 };
 async function api(request: Request, env: Bindings, path: string) {
+  if (path === "/api/review" && request.method === "POST")
+    return review(request, env.AUDIO);
   const stub = env.POOL.get(env.POOL.idFromName("elevenlabs:primary"));
   async function pool(op: string, payload: unknown = {}) {
     const r = await stub.fetch("https://internal/" + op, {

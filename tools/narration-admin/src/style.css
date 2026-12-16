@@ -128,3 +128,25 @@ th {
 [role="status"] {
   color: var(--gold);
 }
+fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+fieldset button,
+select {
+  margin: 4px;
+  padding: 9px;
+}
+fieldset audio {
+  max-width: 100%;
+  margin: 12px 0;
+}
+fieldset [hidden] {
+  display: none;
+}
+fieldset [aria-pressed="true"] {
+  border-color: var(--gold);
+  color: var(--gold);
+}

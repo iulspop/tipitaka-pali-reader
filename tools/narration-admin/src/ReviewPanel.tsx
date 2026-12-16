@@ -1,0 +1,213 @@
+import { createSignal, For, Show, onCleanup } from "solid-js";
+type Take = { asset: string; seconds: number };
+type Entry = { document: string; entries: Take[][] };
+type Report = { asset: string; seconds: number; note: string; at: number };
+function wav(data: ArrayBuffer) {
+  const header = new DataView(data).getUint32(0) + 4;
+  const pcm = new Uint8Array(data, header);
+  if (!pcm.length || pcm.length % 2) throw Error("Invalid recording");
+  const h = new DataView(new ArrayBuffer(44));
+  h.setUint32(0, 0x52494646);
+  h.setUint32(4, 36 + pcm.length, true);
+  h.setUint32(8, 0x57415645);
+  h.setUint32(12, 0x666d7420);
+  h.setUint32(16, 16, true);
+  h.setUint16(20, 1, true);
+  h.setUint16(22, 1, true);
+  h.setUint32(24, 24000, true);
+  h.setUint32(28, 48000, true);
+  h.setUint16(32, 2, true);
+  h.setUint16(34, 16, true);
+  h.setUint32(36, 0x64617461);
+  h.setUint32(40, pcm.length, true);
+  return URL.createObjectURL(new Blob([h.buffer, pcm], { type: "audio/wav" }));
+}
+export function ReviewPanel(props: {
+  documents: Record<string, string>;
+  refresh: () => Promise<void>;
+}) {
+  const [edition, setEdition] = createSignal(""),
+    [manifest, setManifest] = createSignal<Entry>(),
+    [group, setGroup] = createSignal(0),
+    [asset, setAsset] = createSignal(""),
+    [error, setError] = createSignal(""),
+    [busy, setBusy] = createSignal(false),
+    [reports, setReports] = createSignal<Report[]>([]);
+  let revision = "",
+    player!: HTMLAudioElement,
+    note!: HTMLInputElement,
+    url = "";
+  function reset() {
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+    URL.revokeObjectURL(url);
+    url = "";
+    setAsset("");
+    note.value = "";
+    setReports([]);
+  }
+  onCleanup(() => URL.revokeObjectURL(url));
+  async function call(action: string, extra = {}) {
+    const r = await fetch("/api/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        revision,
+        edition: edition(),
+        group: group(),
+        asset: asset(),
+        ...extra,
+      }),
+    });
+    if (!r.ok) throw Error("Review failed. Reopen the edition and try again.");
+    return r;
+  }
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function open(id: string) {
+    reset();
+    setEdition(id);
+    setManifest(undefined);
+    if (!id) return;
+    revision = props.documents[id];
+    const m: Entry = await (await call("open")).json();
+    setManifest(m);
+    setGroup(m.entries.findIndex((x) => x.length > 0));
+  }
+  const takes = () => manifest()?.entries[group()] ?? [];
+  async function listen(t: Take) {
+    reset();
+    url = wav(await (await call("listen", { asset: t.asset })).arrayBuffer());
+    player.src = url;
+    setAsset(t.asset);
+    setReports(await (await call("notes")).json());
+    await player.play();
+  }
+  async function prefer() {
+    if (
+      !confirm(
+        "Publish this take for everyone? You can restore the previous take from this group.",
+      )
+    )
+      return;
+    const n = group();
+    await call("prefer");
+    await props.refresh();
+    await open(edition());
+    setGroup(n);
+  }
+  return (
+    <section>
+      <h2>Recording review</h2>
+      <fieldset disabled={busy()}>
+        <label>
+          Edition{" "}
+          <select
+            value={edition()}
+            onChange={(e) => {
+              const id = e.currentTarget.value;
+              void run(() => open(id));
+            }}
+          >
+            <option value="">Choose a recording</option>
+            <For each={Object.keys(props.documents)}>
+              {(id) => <option value={id}>{id.slice(0, 12)}</option>}
+            </For>
+          </select>
+        </label>
+        <Show when={manifest()}>
+          {(m) => (
+            <>
+              <p>
+                {m().document} · {m().entries.filter((x) => x.length).length} of{" "}
+                {m().entries.length} groups available
+              </p>
+              <label>
+                Group{" "}
+                <select
+                  onChange={(e) => {
+                    reset();
+                    setGroup(Number(e.currentTarget.value));
+                  }}
+                >
+                  <For each={m().entries}>
+                    {(row, i) => (
+                      <Show when={row.length}>
+                        <option selected={group() === i()} value={i()}>
+                          {i() + 1} · {row.length}{" "}
+                          {row.length === 1 ? "take" : "takes"}
+                        </option>
+                      </Show>
+                    )}
+                  </For>
+                </select>
+              </label>
+              <For each={takes()}>
+                {(t, i) => (
+                  <button
+                    aria-pressed={asset() === t.asset}
+                    onClick={() => run(() => listen(t))}
+                  >
+                    {i() ? "Alternative " + i() : "Preferred"} ·{" "}
+                    {t.seconds.toFixed(1)} s
+                  </button>
+                )}
+              </For>
+            </>
+          )}
+        </Show>
+        <audio controls hidden={!asset()} ref={player} />
+        <button
+          hidden={!asset() || takes()[0]?.asset === asset()}
+          onClick={() => run(prefer)}
+        >
+          Approve and publish
+        </button>
+        <form
+          hidden={!asset()}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(async () => {
+              await call("report", {
+                seconds: player.currentTime,
+                note: note.value,
+              });
+              note.value = "";
+              setReports(await (await call("notes")).json());
+            });
+          }}
+        >
+          <label>
+            Quality note
+            <input required maxlength={500} ref={note} />
+          </label>
+          <button>Save at playhead</button>
+        </form>
+        <For each={reports().filter((x) => x.asset === asset())}>
+          {(r) => (
+            <p>
+              <button onClick={() => (player.currentTime = r.seconds)}>
+                {r.seconds.toFixed(1)} s
+              </button>{" "}
+              {r.note}
+            </p>
+          )}
+        </For>
+      </fieldset>
+      <Show when={error()}>
+        <p role="alert">{error()}</p>
+      </Show>
+    </section>
+  );
+}
