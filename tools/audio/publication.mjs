@@ -268,7 +268,15 @@ function alignedGroup(map, index, times, seconds) {
 // Large passages can exceed a Worker's heap when flattened. Hash the exact
 // legacy wire stream and PCM incrementally, then stream from immutable blocks
 // again with checksum verification on the destination.
-export async function publishSplit(bucket, release, id, groups, index, parts) {
+export async function publishSplit(
+  bucket,
+  release,
+  id,
+  groups,
+  index,
+  parts,
+  onPublished,
+) {
   const length = groups[index].length;
   const { times, bytes } = joinedTiming(parts, length);
   const seconds = bytes / 48000;
@@ -309,9 +317,18 @@ export async function publishSplit(bucket, release, id, groups, index, parts) {
     bucket.put("v2/" + asset, output.readable, { sha256: asset }),
   ]);
   const pointer = await put(bucket, aligned);
-  return merge(bucket, id, map.document, groups.length, [
+  const additions = [
     [index, { input, inputs, audio, asset, timing: pointer, seconds }],
-  ]);
+  ];
+  const revision = await merge(
+    bucket,
+    id,
+    map.document,
+    groups.length,
+    additions,
+  );
+  await onPublished?.(map, additions);
+  return revision;
 }
 
 // Only reuse immutable audio. Recompute all address and word locations for

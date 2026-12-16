@@ -432,6 +432,14 @@ test("V2 immutable delivery needs no provider, queue, catalog or admission", asy
 });
 
 test("413 re-plans only the rejected input and assembles a replay without additional calls", async (t) => {
+  await checkSplit(t, 500, [1002, 500, 500]);
+});
+
+test("oversized groups reuse published audio across editions without the source masters", async (t) => {
+  await checkSplit(t, 2500, [2500, 2500]);
+});
+
+async function checkSplit(t, half, expectedCalls) {
   const calls = [];
   const mf = new Miniflare({
     modules: true,
@@ -448,12 +456,14 @@ test("413 re-plans only the rejected input and assembles a replay without additi
         inputs: [{ text }],
       } = await req.json();
       calls.push(text.length);
-      if (text.length > 600) return Response.json({}, { status: 413 });
+      if (text.length > half) return Response.json({}, { status: 413 });
       return Response.json({
         audio_base64: Buffer.alloc(48000, 1).toString("base64"),
         alignment: {
           characters: [...text],
-          character_start_times_seconds: [...text].map((_, i) => i / 1000),
+          character_start_times_seconds: [...text].map(
+            (_, i) => i / (2 * half),
+          ),
         },
       });
     },
@@ -470,7 +480,7 @@ test("413 re-plans only the rejected input and assembles a replay without additi
       ";",
     ))
       if (sql.trim()) await db.prepare(sql).run();
-  const text = "a".repeat(500) + "\n\n" + "b".repeat(500);
+  const text = "a".repeat(half) + "\n\n" + "b".repeat(half);
   const raw = JSON.stringify([text]);
   const id = createHash("sha256").update(raw).digest("hex");
   await (await mf.getR2Bucket("AUDIO")).put("catalog/" + id, raw);
@@ -487,8 +497,8 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   const block = gzipSync(
     JSON.stringify([
       [
-        [0, "SN:1", "pi", 0, [[0, 0, 500]]],
-        [0, "SN:1", "en", 502, [[0, 0, 500]]],
+        [0, "SN:1", "pi", 0, [[0, 0, half]]],
+        [0, "SN:1", "en", half + 2, [[0, 0, half]]],
       ],
     ]),
   );
@@ -514,7 +524,7 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   const end = bytes.readUInt32BE() + 4;
   const times = JSON.parse(bytes.subarray(4, end));
   assert.equal(times.length, text.length);
-  assert.equal(times[502], 1);
+  assert.equal(times[half + 2], 1);
   assert.equal(bytes.length - end, 96000);
   const get = (path) => mf.dispatchFetch("https://test/v2/" + path);
   let current;
@@ -530,7 +540,7 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   const [entry] = manifest.entries[0];
   assert.deepEqual(
     entry.inputs.map(([offset]) => offset),
-    [0, 502],
+    [0, half + 2],
   );
   assert.equal(entry.audio, digest(bytes.subarray(end)));
   assert.equal(entry.asset, digest(bytes));
@@ -540,8 +550,66 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   );
   const timing = await (await get("assets/" + entry.timing)).json();
   assert.equal(timing.passages[1].start, 1);
-  assert.deepEqual(calls, [1002, 500, 500]);
-});
+  for (let i = 0; i < 80; i++) {
+    const record = await db
+      .prepare(
+        "SELECT asset FROM reusable_groups WHERE edition=? AND position=0",
+      )
+      .bind(id)
+      .first();
+    if (record) {
+      assert.equal(record.asset, entry.asset);
+      break;
+    }
+    if (i === 79) assert.fail("assembled audio missing from the reuse index");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  // Simulate a different edition and unavailable private source pieces.
+  // Only the previously verified public asset should be needed.
+  for (const [, key] of entry.inputs) await bucket.delete("takes/" + key);
+  const target = JSON.stringify([text, "Extra"]);
+  const targetId = digest(target);
+  const packed = gzipSync(target);
+  await bucket.put("plans/target", packed);
+  await db
+    .prepare("INSERT INTO catalog VALUES(?, 'target',0,?)")
+    .bind(targetId, packed.length)
+    .run();
+  const targetBlock = gzipSync(
+    JSON.stringify([
+      [
+        [0, "Other:1", "pi", 0, [[0, 0, half]]],
+        [0, "Other:1", "en", half + 2, [[0, 0, half]]],
+      ],
+      [[1, "Other:2", "en", 0, [[0, 0, 5]]]],
+    ]),
+  );
+  const data = await save(targetBlock);
+  const targetShard = await save({
+    archive: data,
+    plans: {
+      [targetId]: {
+        document: "Other:1",
+        blocks: [[0, targetBlock.length, data]],
+      },
+    },
+  });
+  const next = await save({ [targetId.slice(0, 2)]: targetShard });
+  await bucket.put("private/timings/current", JSON.stringify({ id: next }));
+  const download = await get("reuse/" + targetId + "/0");
+  assert.deepEqual((await download.json()).assets, [entry.asset, null]);
+  const replay = () =>
+    mf.dispatchFetch("https://test/v1/" + targetId + "/0?check=1", {
+      method: "POST",
+    });
+  const hit = await replay();
+  assert.equal(hit.status, 200);
+  assert.deepEqual(Buffer.from(await hit.arrayBuffer()), bytes);
+  await bucket.put("v2/current", JSON.stringify({ version: 2, documents: {} }));
+  assert.equal((await replay()).status, 204);
+  assert.deepEqual(calls, expectedCalls);
+}
 
 test("compatibility playback shares immutable GET cache but rechecks the selection", async (t) => {
   const mf = new Miniflare({

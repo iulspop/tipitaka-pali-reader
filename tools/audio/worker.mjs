@@ -122,6 +122,8 @@ async function consume(env, ticket) {
         doc.groups,
         ticket.index,
         recordings,
+        (map, added) =>
+          remember(env.DB, ticket.doc, doc.groups, ticket.index, map, added),
       );
     return;
   }
@@ -317,33 +319,31 @@ async function serve(request, env, ctx) {
   }
   let chars = batch.text.length,
     locator = [index];
-  // Check compatible neighboring groups before paying for a missing run.
+  // Reuse the assembled public group before looking for individual pieces.
+  // Even an oversized group has exactly one language and timing fingerprint.
+  if (manifest && manifest.performance !== (await hash(JSON.stringify(recipe))))
+    throw Error("Incompatible edition");
+  let sections = [];
+  const release = await read(env, "private/timings/current");
+  if (release && current) {
+    const map = await loadMap(
+      env.AUDIO,
+      release.id,
+      id,
+      batch.start,
+      batch.end,
+      { includeVariants: false },
+    );
+    sections = map.sections;
+    const found = await matches(env, current, doc.groups, batch.start, map);
+    for (const [i, take] of found) {
+      if (!entries[i]?.length) entries[i] = [take];
+    }
+    if (found.has(index)) return playback(found.get(index));
+  }
   if (!batch.oversize) {
-    if (
-      manifest &&
-      manifest.performance !== (await hash(JSON.stringify(recipe)))
-    )
-      throw Error("Incompatible edition");
     const shortWork =
       doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500;
-    let sections = [];
-    const release = await read(env, "private/timings/current");
-    if (release && current) {
-      const map = await loadMap(
-        env.AUDIO,
-        release.id,
-        id,
-        batch.start,
-        batch.end,
-        { includeVariants: false },
-      );
-      sections = map.sections;
-      const found = await matches(env, current, doc.groups, batch.start, map);
-      for (const [i, take] of found) {
-        if (!entries[i]?.length) entries[i] = [take];
-      }
-      if (found.has(index)) return playback(found.get(index));
-    }
     const span = missingRun(batch, index, entries, sections, shortWork);
     if (span[0] !== batch.start || span[1] !== batch.end) {
       batch = batchFor(doc, index, span);
