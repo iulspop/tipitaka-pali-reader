@@ -129,3 +129,42 @@ test("keyless requests share previews and one background bilingual performance",
   );
   assert.equal(calls.at(-1), "New translation");
 });
+
+test("V2 immutable delivery needs no provider, queue, catalog or admission", async (t) => {
+  let calls = 0;
+  const mf = new Miniflare({
+    modules: true,
+    scriptPath: "worker.mjs",
+    compatibilityDate: "2026-07-30",
+    r2Buckets: ["AUDIO"],
+    outboundService() {
+      calls++;
+      throw Error("Unexpected provider call");
+    },
+  });
+  t.after(() => mf.dispose());
+  const bucket = await mf.getR2Bucket("AUDIO");
+  const id = "a".repeat(64);
+  const bytes = Buffer.from("recording");
+  const asset = createHash("sha256").update(bytes).digest("hex");
+  const fetchPath = (path) => mf.dispatchFetch("https://audio.test/v2/" + path);
+  const current = () => fetchPath("documents/" + id);
+  assert.equal((await current()).status, 404);
+  await bucket.put("v2/" + asset, bytes);
+  await bucket.put(
+    "v2/current",
+    JSON.stringify({ documents: { [id]: asset } }),
+  );
+  assert.deepEqual(await (await current()).json(), { manifest: asset });
+  const hit = await fetchPath("assets/" + asset);
+  assert.match(hit.headers.get("cache-control"), /immutable/);
+  assert.deepEqual(Buffer.from(await hit.arrayBuffer()), bytes);
+  await bucket.delete("v2/current");
+  assert.equal((await current()).status, 404);
+  assert.equal((await fetchPath("assets/current")).status, 404);
+  assert.equal(
+    (await fetchPath("assets/" + id)).headers.get("cache-control"),
+    "no-store",
+  );
+  assert.equal(calls, 0);
+});

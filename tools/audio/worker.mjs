@@ -1,3 +1,4 @@
+import { deliver } from "./delivery.mjs";
 import { generate, recipe, segment, NarrationError } from "./provider.mjs";
 
 async function hash(value) {
@@ -141,9 +142,14 @@ async function serve(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     let response;
     try {
+      if (
+        request.method === "GET" &&
+        new URL(request.url).pathname.startsWith("/v2/")
+      )
+        return await deliver(request, env, ctx);
       response =
         request.method === "OPTIONS"
           ? new Response(null, { status: 204 })
@@ -156,7 +162,7 @@ export default {
     }
     response.headers.set("Access-Control-Allow-Origin", "*");
     response.headers.set("Access-Control-Allow-Headers", "Content-Type");
-    response.headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   },

@@ -42,3 +42,11 @@ cd tools/audio && npm test
 ```
 
 The baseline uses only the V1 check query. Local samples and hashes are under build/narration. Review the same join in each format before deciding. Do not publish private source packs. Verify redistribution rights, funding and provider capacity before wider distribution. Podcasts, sponsorship, shared rooms and chant synthesis are separate future work.
+
+## Legacy migration and reversal
+
+Run `python3 tools/audio/snapshot.py` to read current R2 takes into ignored local storage. Export TIMINGS for all matching catalog addresses using the fixture command above with an expanded DOCUMENTS list. Use `node tools/audio/migrate.mjs` and `python3 tools/audio/publish.py` to build and check locally. The migration refuses unaccounted masters and verifies PCM reconstruction. It retains alternative previews after the preferred chapter in each entry. Passage and word starts come from provider alignment. Ends are derived from the following character or group cut, bounded to available PCM. These are estimates, not phoneme annotations.
+
+Only use `--upload` for private immutable copies. Every upload gets a byte comparison. Before activation save the previous v2/current object if present. Adding `--activate RELEASE_SHA256` to the upload switches the document index after verification. To roll back, PUT the saved index to v2/current or an empty JSON object with an empty documents map for the initial release. V1 masters, catalogs, permissions and reader remain unchanged. No cache purge is needed for digest URLs. If the Worker regresses, restore the preceding version recorded above.
+
+On Dec 15 the snapshot matched 146 masters across 15 plans. All 320 group renditions reconstructed their respective masters. Three of 14,314 word ends exceeded the cut by up to 80 ms before clamping. Final release 42fa4c6ba1e79e4bca894d54dad8b984af4c9bf2f2f823443a6e595f331016b0 has 625 objects. Four Node tests passed including an isolated Miniflare GET test without provider or D1. Flutter reader tests passed 147 with one skip.
