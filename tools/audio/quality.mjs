@@ -216,7 +216,42 @@ if (clips[longTrial]) {
     earlier += part.length / 48;
     return ms;
   });
+  // Timing equality alone cannot establish identical output. Compare the
+  // volume envelope over 20 ms windows independently of waveform phase.
+  function envelope(pcm) {
+    const levels = [];
+    let peak = 0,
+      power = 0;
+    for (let i = 0; i < pcm.length; i += 960) {
+      let sum = 0;
+      const end = Math.min(pcm.length, i + 960);
+      for (let j = i; j < end; j += 2) {
+        const value = pcm.readInt16LE(j);
+        peak = Math.max(peak, Math.abs(value));
+        sum += value * value;
+      }
+      levels.push(Math.sqrt((sum * 2) / (end - i)));
+      power += sum;
+    }
+    const mean = levels.reduce((a, b) => a + b, 0) / levels.length;
+    return {
+      peak,
+      rmsDb: 10 * Math.log10((2 * power) / pcm.length / 32768 ** 2),
+      centered: levels.map((x) => x - mean),
+    };
+  }
+  const standard = envelope(Buffer.concat(clips["discourse-stable"]));
+  const stream = envelope(Buffer.concat(parts));
+  const dot = (x, y) => x.reduce((sum, v, i) => sum + v * y[i], 0);
+  const x = standard.centered,
+    y = stream.centered;
   result.longStream = {
+    peaks: [standard.peak, stream.peak],
+    rmsDb: [standard.rmsDb, stream.rmsDb],
+    envelopeCorrelation:
+      x.length === y.length
+        ? dot(x, y) / Math.sqrt(dot(x, x) * dot(y, y))
+        : null,
     frames: frames.length,
     firstFrameMs: frames[0][0],
     availability,
