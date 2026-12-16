@@ -28,6 +28,8 @@ void main() {
       ]
     }));
     final key = sha256.convert(manifest).toString();
+    var now = DateTime.utc(2026);
+    var published = false;
     var calls = 0;
     var offline = false;
     final client = MockClient((request) async {
@@ -35,6 +37,7 @@ void main() {
       expect(request.method, 'GET');
       expect(offline, false);
       return switch (request.url.pathSegments.last) {
+        'book' when !published => Response('', 404),
         'book' => Response(jsonEncode({'manifest': key}), 200),
         _ when request.url.pathSegments.last == key =>
           Response.bytes(manifest, 200),
@@ -43,8 +46,14 @@ void main() {
     });
     NarrationStore open() =>
         NarrationStore('https://audio.test', client, () => offline,
-            open: () async => cache);
+            open: () async => cache, now: () => now);
     final store = open();
+    expect(await store.group('book', 0), isNull);
+    published = true;
+    expect(await store.group('book', 0), isNull);
+    expect(calls, 1);
+    calls = 0;
+    now = now.add(const Duration(seconds: 31));
     expect(await Future.wait([store.group('book', 0), store.group('book', 0)]),
         [bytes, bytes]);
     expect(calls, 3);

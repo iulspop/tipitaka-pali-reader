@@ -12,10 +12,12 @@ class NarrationStore {
   final http.Client client;
   final bool Function() offline;
   final Future<PackCache> Function() open;
-  final _plans = <String, Future<List?>>{};
+  final DateTime Function() now;
+  final _plans =
+      <String, ({DateTime checked, bool offline, Future<List?> rows})>{};
   final _pending = <String, Future<Uint8List>>{};
   NarrationStore(this.endpoint, this.client, this.offline,
-      {this.open = PackCache.open});
+      {this.open = PackCache.open, this.now = DateTime.now});
 
   Future<Uint8List?> _read(String key) async {
     try {
@@ -85,15 +87,35 @@ class NarrationStore {
         : null;
   }
 
-  Future<List?> _entries(String plan) {
+  Future<List?> _entries(String plan, {int? index}) async {
+    final prior = _plans[plan];
+    if (prior != null) {
+      final rows = await prior.rows;
+      final available = index != null &&
+          rows != null &&
+          index < rows.length &&
+          rows[index].isNotEmpty;
+      // A publication can complete while this document is still open.
+      // Recheck gaps on demand, sharing the refresh across concurrent reads.
+      if (offline() ||
+          available ||
+          (!prior.offline &&
+              now().difference(prior.checked) < const Duration(seconds: 30))) {
+        return rows;
+      }
+      if (_plans[plan] == prior) _plans.remove(plan);
+    }
     if (_plans.length >= 8 && !_plans.containsKey(plan)) {
       _plans.remove(_plans.keys.first);
     }
-    return _plans.putIfAbsent(plan, () => _resolve(plan));
+    return _plans
+        .putIfAbsent(plan,
+            () => (checked: now(), offline: offline(), rows: _resolve(plan)))
+        .rows;
   }
 
   Future<Uint8List?> group(String plan, int index) async {
-    final rows = await _entries(plan);
+    final rows = await _entries(plan, index: index);
     if (rows == null || index >= rows.length || rows[index].isEmpty) {
       return null;
     }
