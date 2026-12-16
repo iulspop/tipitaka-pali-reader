@@ -44,7 +44,7 @@ export class CapacityPool {
       c.budget == null
         ? 0
         : this.q(
-            "SELECT coalesce(sum(chars),0) n FROM ledger WHERE started>=? AND state NOT IN ('rejected','cached')",
+            "SELECT coalesce(sum(chars),0) n FROM ledger WHERE started>=? AND state NOT IN ('rejected','cached','confirmed_unbilled')",
             now - (now % day),
           )[0].n;
     return {
@@ -254,6 +254,38 @@ export class CapacityPool {
     );
     return true;
   }
+  configure({ capacity, budget, enabled }) {
+    if (
+      !Number.isInteger(capacity) ||
+      capacity < 1 ||
+      capacity > 10 ||
+      !(budget === null || (Number.isSafeInteger(budget) && budget >= 0)) ||
+      typeof enabled !== "boolean"
+    )
+      return { error: "Invalid controls" };
+    this.q(
+      "UPDATE settings SET capacity=?,budget=?,enabled=?",
+      capacity,
+      budget,
+      Number(enabled),
+    );
+    if (!enabled)
+      this.q("DELETE FROM jobs WHERE state IN ('offered','waiting')");
+    return this.config;
+  }
+  reconcile({ token, decision }) {
+    if (!["confirmed_unbilled", "confirmed_billed"].includes(decision))
+      return { error: "Missing billing evidence" };
+    const row = this.q(
+      "SELECT job FROM ledger WHERE token=? AND state='uncertain'",
+      token,
+    )[0];
+    if (!row) return { error: "No open attempt" };
+    this.q("UPDATE ledger SET state=? WHERE token=?", decision, token);
+    if (decision === "confirmed_unbilled")
+      this.q("DELETE FROM jobs WHERE token=? AND state='uncertain'", token);
+    return { ok: true };
+  }
   status() {
     return {
       config: this.config,
@@ -294,6 +326,12 @@ export class CapacityPool {
         break;
       case "/finish":
         result = this.finish(body, now);
+        break;
+      case "/configure":
+        result = this.configure(body);
+        break;
+      case "/reconcile":
+        result = this.reconcile(body);
         break;
       case "/status":
         return Response.json(this.status());

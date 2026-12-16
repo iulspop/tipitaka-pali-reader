@@ -99,3 +99,23 @@ test("rate rejection backs off across the pool, retries are bounded and credenti
   assert.equal(p.enter(demand("test"), 21000).state, "failed");
   assert.equal(p.status().attempts.length, 3);
 });
+
+test("admin pause revokes unclaimed tickets and uncertain jobs require billing evidence", (t) => {
+  const { pool: p } = fixture(t);
+  assert(p.configure({ capacity: 11, enabled: true, budget: null }).error);
+  p.enter(demand("a"), 1);
+  const [revoked] = p.offer(2);
+  p.configure({ capacity: 1, enabled: false, budget: null });
+  assert.equal(p.claim(revoked, 3), null);
+  assert.equal(p.enter(demand("a"), 4).state, "paused");
+  p.configure({ capacity: 1, enabled: true, budget: 50 });
+  p.enter(demand("a"), 5);
+  const [ticket] = p.offer(6);
+  p.claim(ticket, 7);
+  p.finish({ ...ticket, failure: "provider_524_unknown" }, 8);
+  assert(p.reconcile({ ...ticket, decision: "retry" }).error);
+  assert.equal(p.enter(demand("a"), 10).state, "uncertain");
+  assert(p.reconcile({ ...ticket, decision: "confirmed_unbilled" }).ok);
+  assert.equal(p.enter(demand("a"), 11).state, "waiting");
+  assert.equal(p.limits(11).remaining, 50);
+});
