@@ -8,6 +8,8 @@ const reserved = "state NOT IN ('rejected','cached','confirmed_unbilled')";
 // 8 s maximum client interval + 2 s write coalescing + 2 s network slack.
 // Private operator jobs have no listener heartbeat.
 const freshDemand = 12000;
+// A waiting alarm fires every two seconds. Allow an extra second for jitter.
+const busyDemand = 3000;
 const canStart =
   "(expires >= ? OR owner='admin' OR NOT EXISTS (SELECT 1 FROM polls WHERE polls.job=jobs.job))";
 const priorities = ["stall", "start", "prefetch"];
@@ -185,14 +187,14 @@ export class CapacityPool {
       Math.floor(now / 60000) - minutes,
     )[0];
   }
-  pressure(now, slots) {
+  pressure(now, slots, includeOffers = false) {
     const stats = this.totals(now, 5);
     const rate = this
       .q(`SELECT sum(duration)*1000.0/nullif(sum(ended-started),0) speed,
       avg(ended-started) ms,count(*) samples FROM (SELECT duration,ended,started FROM ledger
       WHERE state='done' AND duration>0 ORDER BY started DESC LIMIT 30)`)[0];
     const backlog = this.q(
-      "SELECT count(*) n,min(created) oldest FROM jobs WHERE state='waiting' AND expires>?",
+      `SELECT count(*) n,min(created) oldest FROM jobs WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND expires>?`,
       now,
     )[0];
     const speed = rate.samples >= 3 ? rate.speed : null;
@@ -398,20 +400,28 @@ export class CapacityPool {
     }
     return { state: "waiting" };
   }
-  // Use the same snapshot ordering for admission and displayed queue estimates.
-  ranked(now, slots, remaining, limit, includeOffers = false) {
-    const { stressed } = this.pressure(now, slots);
+  // Forecast all active receipts. When congested, offer starts and prefetches
+  // near a poll so abandoned work rarely wins the next free slot. Preserve
+  // stalled playback and restore ordinary eligibility after two typical calls
+  // (bounded to 60–120 s) so slower polling cannot starve a waiting listener.
+  ranked(now, slots, remaining, limit, mode = "forecast") {
+    const includeOffers = mode === "claim";
+    const { stressed, ms } = this.pressure(now, slots, includeOffers);
+    const confirm = mode !== "forecast" && stressed;
+    const protectAfter = Math.min(120000, Math.max(60000, 2 * (ms ?? 60000)));
     const boost = stressed ? 30000 : 5000;
     const deferAfter = slots > 1 ? now - (stressed ? 30000 : 10000) : now;
     return this.q(
       `SELECT job,chars,priority,state,(priority=2 AND created>?) deferred FROM jobs
        WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND ready<=? AND expires>? AND chars<=? AND ${canStart}
+       ${confirm ? `AND (state='offered' OR priority=0 OR created <= ? OR ${canStart})` : ""}
        ORDER BY deferred, created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
       deferAfter,
       now,
       now,
       Number.isFinite(remaining) ? remaining : 10000,
       now + heartbeat - freshDemand,
+      ...(confirm ? [now - protectAfter, now + heartbeat - busyDemand] : []),
       boost,
       boost + 5000,
       limit,
@@ -549,8 +559,16 @@ export class CapacityPool {
       )[0].n;
     if (free <= 0) return [];
     const offers = [];
-    for (const row of this.ranked(now, slots, remaining, free)) {
-      if (row.deferred && free === 1) continue;
+    for (const row of this.ranked(now, slots, remaining, free, "offer")) {
+      if (row.priority === 2 && free === 1) {
+        // Keep the final seat for a foreground job that would normally win
+        // but is between polls. Ageing still lets an older prefetch proceed.
+        if (
+          row.deferred ||
+          this.ranked(now, slots, remaining, 1)[0]?.priority < 2
+        )
+          continue;
+      }
       const token = crypto.randomUUID();
       this.q(
         "UPDATE jobs SET token=?,state='offered',deadline=? WHERE job=?",
@@ -565,7 +583,7 @@ export class CapacityPool {
     return offers;
   }
   displaced(row, now, slots, remaining, seats) {
-    const top = this.ranked(now, slots, remaining, seats, true);
+    const top = this.ranked(now, slots, remaining, seats, "claim");
     return (
       !top.some((candidate) => candidate.job === row.job) &&
       top.some(
@@ -870,6 +888,7 @@ export class CapacityPool {
         ...this.config,
         accountCeiling,
         freshDemandMs: freshDemand,
+        busyDemandMs: busyDemand,
         effective: this.limits(now).slots,
       },
       counts: this.q(

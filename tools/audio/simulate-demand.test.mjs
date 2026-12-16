@@ -51,3 +51,17 @@ test("mixed patience separates early exits from listeners who hear shared audio"
   assert(first.abandoned > 0 && first.fast > 0);
   assert.equal(first.abandoned + first.fast, 100);
 });
+
+test("a burst of persistent listeners drains despite long polling intervals", async () => {
+  const result = await replay({
+    listeners: 100,
+    burst: 100,
+    slots: 5,
+    patience: 7200000,
+  });
+  assert.equal(result.calls, 100);
+  assert.equal(result.peak, 5);
+  assert.equal(result.abandoned, 0);
+  assert.equal(result.late, 0);
+  assert.equal(result.fast, 5);
+});

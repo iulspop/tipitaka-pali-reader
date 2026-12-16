@@ -1104,3 +1104,75 @@ test("private requests have no heartbeat and public polling tolerates coalescing
   assert.equal(p.status(23000).config.freshDemandMs, 12000);
   assert(p.claim(p.offer(32999)[0], 33000));
 });
+
+test("busy offers wait for a poll without resetting a shared listener's queue age", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("earlier"), 0);
+  const { receipt } = p.progress("earlier", 0);
+  p.renew({ receipt, priority: 1 }, 12000);
+  p.enter(demand("recent"), 15000);
+  p.progress("recent", 15000);
+  const q = restart();
+  assert.equal(q.status(16000).config.busyDemandMs, 3000);
+  const [ticket] = q.offer(16000);
+  assert.equal(ticket.job, "recent");
+  assert(q.claim(ticket, 16001));
+  q.enter(demand("latest"), 16100);
+  assert.equal(q.renew({ receipt, priority: 1 }, 16200).state, "waiting");
+  q.finish(ticket, 16300);
+  const [next] = q.offer(16400);
+  assert.equal(next.job, "earlier");
+  assert(q.claim(next, 16401));
+  assert.equal(q.admissions(16401)[1].p95, 17);
+});
+
+test("a slow polling listener regains normal eligibility even under sustained pressure", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("slow"), 0);
+  const { receipt } = p.progress("slow", 0);
+  for (let at = 8000; at <= 112000; at += 8000)
+    p.renew({ receipt, priority: 1 }, at);
+  assert.deepEqual(p.offer(119999), []);
+  const q = restart();
+  q.enter(demand("new"), 120000);
+  const [ticket] = q.offer(120000);
+  assert.equal(ticket.job, "slow");
+  assert(q.claim(ticket, 120001));
+});
+
+test("a busy slot still protects a stalled listener between polls", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter(demand("buffer", 2), 0);
+  const { receipt } = p.progress("buffer", 0);
+  p.renew({ receipt, priority: 0 }, 10000);
+  p.enter(demand("new"), 16000);
+  const [ticket] = p.offer(16000);
+  assert.equal(ticket.job, "buffer");
+  assert(p.claim(ticket, 16001));
+});
+
+test("a queued delivery keeps the ordinary heartbeat window under pressure", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter(demand("book"), 0);
+  const { receipt } = p.progress("book", 0);
+  p.renew({ receipt, priority: 1 }, 14000);
+  const [ticket] = p.offer(17000);
+  const q = restart();
+  q.enter(demand("later"), 20000);
+  assert(q.claim(ticket, 22000));
+  assert.equal(q.claim(ticket, 22001), null);
+});
+
+test("a fresh prefetch cannot take the last seat from a start between polls", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter(demand("start"), 0);
+  const { receipt } = p.progress("start", 0);
+  p.renew({ receipt, priority: 1 }, 12000);
+  p.enter(demand("prefetch", 2), 16000);
+  p.progress("prefetch", 16000);
+  assert.deepEqual(p.offer(16000), []);
+  p.renew({ receipt, priority: 1 }, 18000);
+  const [ticket] = p.offer(18001);
+  assert.equal(ticket.job, "start");
+  assert(p.claim(ticket, 18002));
+});
