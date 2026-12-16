@@ -14,7 +14,8 @@ const { entries } = JSON.parse(
 );
 const longWait = process.argv.includes("--long");
 const published = process.argv.includes("--published");
-const early = process.argv.includes("--early");
+const prefix = process.argv.includes("--prefix");
+const early = prefix || process.argv.includes("--early");
 assert(!(early && published));
 const edition = Buffer.from(
   JSON.stringify({
@@ -40,7 +41,8 @@ try {
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-store",
   };
-  let polls = 0;
+  let polls = 0,
+    sent = 0;
   const nextReceipt = crypto.randomUUID();
   let promoted = false;
   let scheduledBeforeNext;
@@ -79,7 +81,39 @@ try {
     if (url.pathname === "/v2/wait" && req.postData() === receipt) {
       events.push("poll");
       polls++;
-      if (early && polls === 2 && url.searchParams.get("part") === "0-280") {
+      if (prefix && polls === 2) {
+        assert.equal(url.searchParams.get("after"), "0");
+        const full = read(entries[0][0].asset);
+        const start = 4 + full.readUInt32BE();
+        const times = JSON.parse(full.subarray(4, start)).filter(
+          (t) => t < 13.5,
+        );
+        const header = Buffer.from(JSON.stringify(times));
+        const count = Buffer.alloc(4);
+        count.writeUInt32BE(header.length);
+        const body = Buffer.concat([
+          count,
+          header,
+          full.subarray(start, start + 13.5 * 48000),
+        ]);
+        sent = body.length;
+        events.push("prefix");
+        return route.fulfill({
+          status: 200,
+          headers: { ...headers, "Content-Type": "application/x-tpr-prefix" },
+          body,
+        });
+      }
+      if (prefix && polls === 3) {
+        assert.equal(url.searchParams.get("after"), String(sent));
+        // The complete group is unavailable until the partial recording plays.
+        await page.waitForFunction(() => window.started.length >= 2, null, {
+          timeout: 5000,
+        });
+        events.push("full");
+        return answer(200, read(entries[0][0].asset));
+      }
+      if (early && polls === 2 && url.searchParams.get("part") === "0-343") {
         events.push("early0");
         return answer(200, read(entries[0][0].asset));
       }
@@ -119,7 +153,7 @@ try {
             state: "waiting",
             seconds: 4,
             receipt,
-            part: early ? "0-280" : undefined,
+            part: early ? "0-343" : undefined,
           }),
         );
       }
@@ -174,7 +208,7 @@ try {
     "enter",
     "poll",
     "poll",
-    early ? "early0" : published ? "published0" : "audio0",
+    prefix ? "prefix" : early ? "early0" : published ? "published0" : "audio0",
   ]);
   // Normal background polls are eight seconds apart.
   const until = performance.now() + 40000;
@@ -185,6 +219,16 @@ try {
   assert.equal(events.filter((e) => e === "enqueue-next").length, 1);
   assert.equal(events.filter((e) => e === "stall").length, 1);
   assert.ok(events.includes("audio1"));
+  if (early) {
+    if (prefix) assert.ok(events.includes("full"));
+    const durations = await page.evaluate(() => window.started);
+    // The clean mobile profile defaults to Pali only. Compare each
+    // scheduled line with the same fixture played as a complete group.
+    assert.deepEqual(
+      durations.slice(0, scheduledBeforeNext),
+      [1.8, 6.04, 4.84],
+    );
+  }
   // Confirm the second group reaches Web Audio, including the handover
   // from queued background work back to foreground playback.
   await page.waitForFunction(

@@ -601,7 +601,9 @@ extension _ReaderTools on _WorkspaceState {
             if (identical(batch, missingBatch) && cloudAudio.cacheOnly) {
               recording = null;
               useDevice = true;
-            } else if (recording?.batch != batch) {
+            } else if (recording == null ||
+                recording.batch != batch ||
+                !recording.bounds.containsKey(position)) {
               preparingSpeech = id;
               refresh();
               try {

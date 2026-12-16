@@ -247,17 +247,23 @@ async function consume(env, ticket) {
         const batch = batchFor(doc, index, span);
         const groups = doc.groups.slice(batch.start, batch.end);
         if (groups.length > 1 && groups.join("\n\n") === text) {
-          const emit = earlyGroups(groups, async (part, body) => {
+          const deliverPart = async (part, body, prefix = false) => {
             await scheduler(env).fetch(
               "https://internal/preview?part=" + part,
               {
                 method: "POST",
-                headers: { "X-Attempt": ticket.token },
+                headers: {
+                  "X-Attempt": ticket.token,
+                  "X-Prefix": prefix ? "1" : "0",
+                },
                 body,
                 signal: AbortSignal.timeout(1500),
               },
             );
-          });
+          };
+          const emit = earlyGroups(groups, deliverPart, (part, body) =>
+            deliverPart(part, body, true),
+          );
           // Never turn an optional delivery failure into another paid attempt.
           let failed = false;
           preview = async (frame) => {
@@ -330,6 +336,9 @@ async function serve(request, env, ctx) {
       body: JSON.stringify({
         receipt,
         priority,
+        after: /^\d{1,7}$/.test(searchParams.get("after"))
+          ? Number(searchParams.get("after"))
+          : null,
         part:
           env.STREAM_EDITION && /^\d{1,4}-\d{1,4}$/.test(part)
             ? part
@@ -337,9 +346,13 @@ async function serve(request, env, ctx) {
       }),
     });
     if (!response.ok) throw Error("Scheduler unavailable");
-    if (response.headers.get("Content-Type") === "application/octet-stream")
+    const type = response.headers.get("Content-Type");
+    if (
+      type === "application/octet-stream" ||
+      type === "application/x-tpr-prefix"
+    )
       return new Response(response.body, {
-        headers: { "Content-Type": "application/octet-stream" },
+        headers: { "Content-Type": type },
       });
     const status = await response.json();
     if (status.state === "refresh") return new Response(null, { status: 204 });

@@ -768,7 +768,7 @@ export class CapacityPool {
       )[0],
       // Verify the active object revision separately from edge deployment.
       streaming: {
-        protocol: 1,
+        protocol: 2,
         edition: this.env?.STREAM_EDITION ?? null,
         comparisonChars: trialDemand("discourse-stream")?.chars ?? null,
       },
@@ -847,12 +847,14 @@ export class CapacityPool {
       if (row) {
         let total = bytes.byteLength;
         for (const [key, entry] of this.previews) {
-          if (entry.deadline <= now) this.previews.delete(key);
+          if (entry.deadline <= now || key === token + "/" + part)
+            this.previews.delete(key);
           else total += entry.bytes.byteLength;
         }
         if (total <= 20 * 1024 * 1024)
           this.previews.set(token + "/" + part, {
             bytes,
+            prefix: request.headers.get("X-Prefix") === "1",
             deadline: row.deadline,
           });
       }
@@ -869,9 +871,19 @@ export class CapacityPool {
           body.receipt,
         )[0];
         const entry = this.previews.get(row?.token + "/" + body.part);
-        if (entry && entry.deadline > now)
+        if (
+          entry &&
+          entry.deadline > now &&
+          (!entry.prefix ||
+            (Number.isInteger(body.after) &&
+              body.after < entry.bytes.byteLength))
+        )
           return new Response(entry.bytes, {
-            headers: { "Content-Type": "application/octet-stream" },
+            headers: {
+              "Content-Type": entry.prefix
+                ? "application/x-tpr-prefix"
+                : "application/octet-stream",
+            },
           });
       }
       return Response.json(status);

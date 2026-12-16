@@ -301,7 +301,13 @@ function boundaries(size, starts, start, length) {
 
 // The next group's first timestamp fixes the preceding cut. Keep a bounded
 // rolling window, leaving the final group to the normal master path.
-export function earlyGroups(groups, send) {
+export function earlyGroups(groups, send, sendPrefix) {
+  // A prefix includes the quiet-point search window past the last
+  // playable line. The reader computes its own exact cut as usual.
+  const lines = [...groups[0].matchAll(/\n\n/g)].map((m) => m.index + 2);
+  let nextLine = 0,
+    threshold = 2;
+
   const starts = [];
   let index = 0,
     start = 0,
@@ -318,6 +324,34 @@ export function earlyGroups(groups, send) {
       return;
     }
     chunks.push(pcm);
+    if (
+      sendPrefix &&
+      !index &&
+      starts.length < groups[0].length &&
+      size <= 1200000 &&
+      size >= threshold * 48000
+    ) {
+      let ready = false;
+      while (nextLine < lines.length) {
+        const at = lines[nextLine];
+        if (at >= starts.length || starts[at] + 0.32 > size / 48000) break;
+        ready ||= starts[at] >= threshold;
+        nextLine++;
+      }
+      if (ready && chunks.some((chunk) => chunk.some((b) => b !== 0))) {
+        const header = new TextEncoder().encode(JSON.stringify(starts));
+        const data = new Uint8Array(4 + header.length + size);
+        new DataView(data.buffer).setUint32(0, header.length);
+        data.set(header, 4);
+        let pos = 4 + header.length;
+        for (const chunk of chunks) {
+          data.set(chunk, pos);
+          pos += chunk.length;
+        }
+        await sendPrefix("0-" + groups[0].length, data);
+        threshold = Math.max(threshold * 2, size / 48000);
+      }
+    }
     while (index + 1 < groups.length) {
       const length = groups[index].length;
       if (starts.length <= start + length + 2) return;

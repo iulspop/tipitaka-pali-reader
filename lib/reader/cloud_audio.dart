@@ -79,6 +79,39 @@ class OfflineAudioGap extends AudioGap {
 
 class _CloudClip {
   late final Future<GeorgeRecording> audio;
+  GeorgeRecording? partial;
+  Completer<void> _changed = Completer<void>();
+  bool finished = false;
+  bool bufferingAfterPrefix = false;
+  void notify(GeorgeRecording? value, {bool done = false}) {
+    if (value != null && partial != null) value.retainQueued(partial!);
+    partial = done ? null : value;
+    finished = done;
+    _changed.complete();
+    _changed = Completer<void>();
+  }
+
+  bool started = false;
+  Future<GeorgeRecording> at(int position,
+      {bool Function(int)? audible, double rate = 1}) async {
+    while (!finished) {
+      final current = partial;
+      if (current != null && current.bounds.containsKey(position)) {
+        // A short Pali title can be followed by several seconds of muted
+        // translation. Count only speech the listener will actually hear.
+        var samples = 0;
+        for (final line in current.bounds.entries) {
+          if (line.key >= position && (audible?.call(line.key) ?? true)) {
+            samples += line.value.$2 - line.value.$1;
+          }
+        }
+        if (started || samples >= SpeechPcm.hz * 2.5 * rate) return current;
+      }
+      await _changed.future;
+    }
+    return audio;
+  }
+
   bool missed = false;
   bool generating = false;
   bool ready = false;
@@ -191,6 +224,7 @@ class CloudAudio {
       final check = uri.replace(queryParameters: {'check': '1'});
       final elapsed = stopwatch()..start();
       String? receipt, part;
+      var received = 0;
       for (var i = 0;; i++) {
         if (!clip.current() || clip.fallback.isCompleted) {
           throw const ElevenError('Playback stopped.');
@@ -221,6 +255,10 @@ class CloudAudio {
                     Uri.parse('$endpoint/v2/wait').replace(queryParameters: {
                       'intent': intent,
                       if (part != null) 'part': part,
+                      if (part != null &&
+                          part.startsWith('0-') &&
+                          !clip.prefetched)
+                        'after': received.toString(),
                     }),
                     body: ticket)
                 .timeout(const Duration(seconds: 12));
@@ -230,6 +268,7 @@ class CloudAudio {
           // Resolve the passage again, including any remaining split pieces.
           receipt = null;
           part = null;
+          received = 0;
           if (response.statusCode == 204 && store != null) {
             if (!clip.current() || clip.fallback.isCompleted) {
               throw const ElevenError('Playback stopped.');
@@ -290,6 +329,19 @@ class CloudAudio {
         }
         if (response.statusCode != 200) break;
         final data = response.bodyBytes;
+        if (ticket != null &&
+            response.headers['content-type'] == 'application/x-tpr-prefix') {
+          if (data.length <= received) {
+            throw const FormatException('Repeated audio prefix');
+          }
+          received = data.length;
+          final end = 4 + ByteData.sublistView(data).getUint32(0);
+          final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
+          final partial = GeorgeRecording.prefix(
+              plan.groups[group], Uint8List.sublistView(data, end), times);
+          if (partial.bounds.isNotEmpty) clip.notify(partial);
+          continue;
+        }
         final recording = decode(data);
         // Receipt audio is provisional until the full take validates.
         if (ticket == null) {
@@ -333,7 +385,8 @@ class CloudAudio {
       ..prefetched = prefetch;
     final timer = Stopwatch()..start();
     clip.audio = _load(plan, group, clip, verified);
-    unawaited(clip.audio.then<void>((_) {
+    unawaited(clip.audio.then<void>((result) {
+      clip.notify(result, done: true);
       if (!clip.generating && verified == null) {
         _networkSeconds =
             .7 * _networkSeconds + .3 * timer.elapsedMilliseconds / 1000;
@@ -343,6 +396,7 @@ class CloudAudio {
       clip.ready = true;
       clip.generating = false;
     }, onError: (Object error) {
+      clip.notify(null, done: true);
       if (identical(_clips[key], clip)) _clips.remove(key);
     }));
     return clip;
@@ -357,7 +411,7 @@ class CloudAudio {
     try {
       // Web Audio asks once, at the start of the preceding sentence.
       // Let an in-flight prefetch join the schedule while it still can.
-      final recording = await clip.audio;
+      final recording = await clip.at(position);
       if (!identical(_clips[key], clip) ||
           clip.fallback.isCompleted ||
           !clip.current()) {
@@ -387,18 +441,33 @@ class CloudAudio {
     _update(clip);
     try {
       final recording = await Future.any<GeorgeRecording>([
-        clip.audio,
+        clip.at(position,
+            audible: (pos) =>
+                (audible?.call(pos) ?? true) &&
+                (withinPlayback?.call(pos) ?? true),
+            rate: rate),
         clip.fallback.future.then<GeorgeRecording>(
             (_) => throw const ElevenError('Skipped the wait.'))
       ]);
+      clip.started = true;
       if (current() && prefetch) {
         // Finishing a cold prefetch early avoids a stall, but its first
         // play still needed generation. Only later plays reuse those bytes.
         totals?.ready(
             cached: !clip.missed, waitMs: loading.elapsedMilliseconds);
-        clip.missed = false;
-        unawaited(_buffer(plan, i, position, recording, current, audible,
-            withinPlayback, rate));
+        if (clip.finished) {
+          clip.missed = false;
+          unawaited(_buffer(plan, i, position, recording, current, audible,
+              withinPlayback, rate));
+        } else if (!clip.bufferingAfterPrefix) {
+          clip.bufferingAfterPrefix = true;
+          unawaited(clip.audio.then<void>((full) {
+            if (current() && !clip.fallback.isCompleted) {
+              unawaited(_buffer(plan, i, position, full, current, audible,
+                  withinPlayback, rate));
+            }
+          }, onError: (Object _) {}));
+        }
       }
       return recording;
     } finally {

@@ -43,13 +43,13 @@ void main() {
         Passage(const Place('DN', 2), 'bhikkhu ' * 40)
       ]);
 
-  Response recording(String text) {
-    final header =
-        utf8.encode(jsonEncode(List.generate(text.length, (i) => i * .01)));
+  Response recording(String text, {int scale = 1}) {
+    final header = utf8
+        .encode(jsonEncode(List.generate(text.length, (i) => i * .01 * scale)));
     return Response.bytes([
       ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
       ...header,
-      ...Uint8List(text.length * 480)
+      ...Uint8List(text.length * 480 * scale)
     ], 200);
   }
 
@@ -74,6 +74,85 @@ void main() {
     expect(audio.generating.value, isFalse);
     expect(admissions, 1);
     expect(polls, 2);
+  });
+
+  test(
+      'play a complete sentence while its bilingual group is still being generated',
+      () async {
+    final plan = AudioPlan([
+      Passage(const Place('DN', 1), 'dhamma ' * 10,
+          translation: 'teaching ' * 10),
+      Passage(const Place('DN', 2), 'sati ' * 10,
+          translation: 'mindfulness ' * 5),
+    ]);
+    final full = plan.groups.single.text;
+    final prefix = recording(full.substring(0, 130), scale: 4);
+    final complete = Completer<Response>();
+    final polled = Completer<void>();
+    var enters = 0;
+    final client = MockClient((r) async {
+      if (r.url.path == '/v2/wait') {
+        if (r.url.queryParameters['after'] == '0') {
+          return Response.bytes(prefix.bodyBytes, 200,
+              headers: {'content-type': 'application/x-tpr-prefix'});
+        }
+        expect(
+            r.url.queryParameters['after'], prefix.bodyBytes.length.toString());
+        polled.complete();
+        return complete.future;
+      }
+      if (r.url.query == 'check=1') return Response('', 204);
+      enters++;
+      return Response(
+          '{"state":"running","receipt":"shared","part":"0-${full.length}"}',
+          202);
+    });
+    final audio = CloudAudio('https://audio.test', client);
+    final first = await audio.playFrom(plan, 0, () => true);
+    await polled.future;
+    expect(first.bounds.keys, [0]);
+    final queued = await audio.bufferedSentence(plan, 0);
+    final english = audio.bufferedSentence(plan, 1);
+    expect(queued, isNotNull);
+    complete.complete(recording(full, scale: 4));
+    final second = await audio.playFrom(plan, 1, () => true);
+    expect(second.bounds.keys, [0, 1, 2, 3]);
+    expect(second.bounds[0], first.bounds[0]);
+    expect(identical(queued, second.sentence(0)), isTrue);
+    expect(identical(await english, second.sentence(1)), isTrue);
+    expect(enters, 1);
+  });
+
+  test('muted translation cannot satisfy opening buffer', () async {
+    final plan = AudioPlan([
+      Passage(const Place('DN', 1), 'title', translation: 'teaching ' * 10),
+      Passage(const Place('DN', 2), 'sati ' * 20)
+    ]);
+    final full = plan.groups.single.text;
+    final partial = recording(full.substring(0, 130), scale: 4);
+    final complete = Completer<Response>();
+    final polling = Completer<void>();
+    final client = MockClient((r) async {
+      if (r.url.path == '/v2/wait') {
+        if (r.url.queryParameters['after'] == '0') {
+          return Response.bytes(partial.bodyBytes, 200,
+              headers: {'content-type': 'application/x-tpr-prefix'});
+        }
+        polling.complete();
+        return complete.future;
+      }
+      if (r.url.query == 'check=1') return Response('', 204);
+      return Response(
+          '{"state":"running","receipt":"shared","part":"0-${full.length}"}',
+          202);
+    });
+    final audio = CloudAudio('https://audio.test', client);
+    final ready = audio.playFrom(plan, 0, () => true, audible: (i) => i.isEven);
+    await polling.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(audio.generating.value, isTrue);
+    complete.complete(recording(full, scale: 4));
+    expect((await ready).bounds.keys, [0, 1, 2]);
   });
 
   for (final warm in [true, false]) {

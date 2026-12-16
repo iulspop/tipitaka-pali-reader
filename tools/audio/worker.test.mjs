@@ -679,10 +679,14 @@ test(
   "two listeners receive an early group on one running receipt before final PCM",
   { timeout: 20000 },
   async (t) => {
-    const groups = ["Dhamma\n\nTeaching", "Sati\n\nMindfulness"];
+    const groups = [
+      "Dhamma Dhamma Dhamma Dhamma\n\nTeaching Teaching",
+      "Sati\n\nMindfulness",
+    ];
     const raw = JSON.stringify(groups);
     const id = createHash("sha256").update(raw).digest("hex");
     const release = Promise.withResolvers();
+    const passage = Promise.withResolvers();
     let calls = 0;
     const mf = new Miniflare({
       modules: true,
@@ -721,7 +725,9 @@ test(
         return new Response(
           new ReadableStream({
             async start(controller) {
-              controller.enqueue(frame(0, split));
+              controller.enqueue(frame(0, 36));
+              await passage.promise;
+              controller.enqueue(frame(36, split));
               await release.promise;
               controller.enqueue(frame(split, text.length));
               controller.close();
@@ -731,6 +737,7 @@ test(
       },
     });
     t.after(async () => {
+      passage.resolve();
       release.resolve();
       await mf.dispose();
     });
@@ -763,6 +770,17 @@ test(
       }
       assert.fail("no response for " + path);
     }
+    const prefix = await ready(poll + "&after=0", receipt);
+    const again = await post(poll + "&after=0", receipt);
+    assert.deepEqual(Buffer.from(await again.arrayBuffer()), prefix);
+    assert.equal(again.headers.get("Content-Type"), "application/x-tpr-prefix");
+    assert.equal(prefix.length - 4 - prefix.readUInt32BE(), 36 * 4800);
+    assert.equal(
+      (await post(poll + "&after=" + prefix.length, receipt)).status,
+      202,
+    );
+    assert.equal((await post(poll, receipt)).status, 202);
+    passage.resolve();
     const early = await ready(poll, receipt);
     assert.equal((await post(path + "?check=1")).status, 204);
     assert.equal((await post(poll, crypto.randomUUID())).status, 204);

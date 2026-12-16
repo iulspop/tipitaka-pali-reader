@@ -154,7 +154,30 @@ class GeorgeRecording {
         },
       });
 
-  GeorgeRecording._(this.batch, Map clip) : pcm = clip['pcm'] as SpeechPcm {
+  factory GeorgeRecording.prefix(
+          GeorgeBatch batch, Uint8List bytes, List times) =>
+      GeorgeRecording._(
+          batch,
+          {
+            'pcm': SpeechPcm.range(bytes),
+            'alignment': {
+              'characters': batch.text.substring(0, times.length).split(''),
+              'character_start_times_seconds': times,
+            },
+          },
+          partial: true);
+
+  // Web Audio may already have queued a slice from the earlier snapshot.
+  void retainQueued(GeorgeRecording previous) {
+    for (final entry in previous._sentences.entries) {
+      if (bounds[entry.key] == previous.bounds[entry.key]) {
+        _sentences[entry.key] = entry.value;
+      }
+    }
+  }
+
+  GeorgeRecording._(this.batch, Map clip, {bool partial = false})
+      : pcm = clip['pcm'] as SpeechPcm {
     const error = ElevenError(
         'George returned incomplete word timings. Try a shorter passage.');
     final alignment = clip['alignment'];
@@ -163,7 +186,9 @@ class GeorgeRecording {
     if (chars is! List ||
         times is! List ||
         chars.length != times.length ||
-        chars.join() != batch.text) {
+        (partial
+            ? !batch.text.startsWith(chars.join())
+            : chars.join() != batch.text)) {
       throw error;
     }
     for (var i = 0; i < chars.length; i++) {
@@ -176,6 +201,12 @@ class GeorgeRecording {
     final samples = ByteData.sublistView(pcm.bytes);
     var left = 0;
     for (var i = 0; i < entries.length; i++) {
+      if (partial) {
+        if (i + 1 == entries.length) break;
+        final next = entries[i + 1].value.$1;
+        // Leave room for the full ±300 ms quiet-point search plus 10 ms.
+        if (next >= _times.length || sample(next) + 7440 >= length) break;
+      }
       var right = length;
       if (i + 1 < entries.length) {
         final at = entries[i + 1].value.$1;
