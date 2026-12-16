@@ -1,0 +1,130 @@
+:root {
+  font: 16px/1.5 system-ui;
+  color: #f6eddd;
+  background: #171512;
+  color-scheme: dark;
+  --gold: #f2c586;
+  --edge: #514537;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  border-top: 5px solid #833f20;
+}
+main {
+  max-width: 1160px;
+  margin: auto;
+  padding: clamp(18px, 5vw, 64px) 5%;
+}
+h1,
+h2 {
+  font:
+    normal 2.7rem Georgia,
+    serif;
+  margin: 4px 0;
+  color: var(--gold);
+}
+h2 {
+  font-size: 1.65rem;
+  margin: 0 0 18px;
+}
+header,
+.band,
+form {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  flex-wrap: wrap;
+}
+header {
+  margin-bottom: 30px;
+}
+small,
+th {
+  font-size: 0.78rem;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #cbbcaa;
+}
+button,
+input {
+  font: inherit;
+  border: 1px solid #72604c;
+  padding: 9px 14px;
+  border-radius: 7px;
+  color: inherit;
+  background: #28231d;
+}
+button {
+  cursor: pointer;
+  color: var(--gold);
+}
+button:hover,
+.action {
+  background: #754023;
+  color: #fff4dd;
+}
+button:disabled {
+  opacity: 0.5;
+}
+.band {
+  padding: 16px 20px;
+  background: #29231e;
+  border-radius: 10px;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+  margin: 32px 0;
+}
+strong {
+  display: block;
+  font:
+    2rem Georgia,
+    serif;
+  margin-top: 8px;
+}
+section {
+  border-top: 1px solid var(--edge);
+  padding: 26px 0;
+}
+form {
+  justify-content: flex-start;
+  align-items: flex-end;
+}
+label,
+p {
+  font-size: 0.89rem;
+  color: #ccbeac;
+}
+input {
+  display: block;
+  margin-top: 6px;
+  max-width: 185px;
+}
+.scroll {
+  overflow: auto;
+}
+table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+td,
+th {
+  padding: 10px 16px 10px 0;
+  border-bottom: 1px solid #352e27;
+}
+[role="alert"] {
+  color: #ffb79b;
+}
+[role="status"] {
+  color: var(--gold);
+}

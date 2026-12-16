@@ -1,0 +1,23 @@
+{
+  "name": "tpr-narration-admin",
+  "main": "src/server.ts",
+  "compatibility_date": "2026-09-21",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "POOL",
+        "class_name": "CapacityPool",
+        "script_name": "tpr-audio",
+      },
+    ],
+  },
+  "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "tpr-audio" }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tpr-audio",
+      "database_id": "1d815fad-fc9f-49ab-8cab-5bddc9969c27",
+    },
+  ],
+}
