@@ -1,4 +1,5 @@
 // Mobile WebKit, real recording bytes, simulated slow GETs. Block all writes.
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -11,6 +12,14 @@ const id = "9e5095421a81d4e945079967686c8cb7ab6c06c79b39b9ed6223a24c52ccef14";
 const read = (key) => readFileSync("build/narration/release/" + key);
 const manifest = JSON.parse(read("index.json")).documents[id];
 const { entries } = JSON.parse(read(manifest));
+const metrics = process.argv.includes("--metrics");
+const partial = Buffer.from(
+  JSON.stringify({
+    ...JSON.parse(read(manifest)),
+    entries: entries.map((row, i) => (i === 1 ? [] : row)),
+  }),
+);
+const partialHash = createHash("sha256").update(partial).digest("hex");
 const browser = await webkit.launch({
   executablePath: process.env.WEBKIT_PATH,
 });
@@ -21,6 +30,8 @@ async function check(languages) {
     deviceScaleFactor: 1,
     serviceWorkers: "block",
   });
+  const measure = metrics && languages.length === 2;
+  const reports = [];
   const writes = [],
     groups = [];
   const headers = {
@@ -30,6 +41,25 @@ async function check(languages) {
   await page.route("**/*", async (route) => {
     const req = route.request(),
       url = new URL(req.url());
+    if (
+      measure &&
+      url.hostname === "tpr-audio.polyanova.workers.dev" &&
+      req.method() === "POST"
+    ) {
+      if (url.pathname === "/v2/metrics") {
+        reports.push(JSON.parse(req.postData()));
+        return route.fulfill({ headers, status: 204 });
+      }
+      if (url.pathname === "/v1/" + id + "/1") {
+        if (url.search === "?check=1")
+          return route.fulfill({ headers, status: 204 });
+        if (url.search === "?intent=prefetch") {
+          groups.push(1);
+          await sleep(3200);
+          return route.fulfill({ headers, body: read(entries[1][0].asset) });
+        }
+      }
+    }
     if (req.method() !== "GET") {
       if (url.hostname === "tpr-audio.polyanova.workers.dev")
         writes.push(url.pathname);
@@ -40,44 +70,53 @@ async function check(languages) {
     if (url.hostname !== "tpr-audio.polyanova.workers.dev")
       return route.continue();
     if (url.pathname === "/v2/documents/" + id)
-      return route.fulfill({ headers, body: JSON.stringify({ manifest }) });
+      return route.fulfill({
+        headers,
+        body: JSON.stringify({ manifest: measure ? partialHash : manifest }),
+      });
     const key = url.pathname.split("/").at(-1);
+    if (measure && key === partialHash)
+      return route.fulfill({ headers, body: partial });
     const group = entries.findIndex((row) => row[0]?.asset === key);
     if (key !== manifest && group < 0) return route.abort();
     if (group >= 0) groups.push(group);
     if (group === 1) await sleep(3200);
     return route.fulfill({ headers, body: read(key) });
   });
-  await page.addInitScript((languages) => {
-    localStorage.setItem("flutter.ttsLanguages", JSON.stringify(languages));
-    localStorage.setItem(
-      "flutter.reader.layout.v1",
-      JSON.stringify(
-        JSON.stringify({
-          mode: "interleaved",
-          language: "",
-          second: "en",
-          category: "",
-          fraction: 0.5,
-        }),
-      ),
-    );
-    window.starts = [];
-    const start = AudioBufferSourceNode.prototype.start;
-    AudioBufferSourceNode.prototype.start = function (t, ...args) {
-      this.disconnect();
-      const gain = this.context.createGain();
-      gain.gain.value = 0;
-      this.connect(gain);
-      gain.connect(this.context.destination);
-      window.starts.push({
-        t,
-        d: this.buffer.duration,
-        now: this.context.currentTime,
-      });
-      return start.call(this, t, ...args);
-    };
-  }, languages);
+  await page.addInitScript(
+    ({ languages, measure }) => {
+      if (measure) localStorage.setItem("flutter.reader.playbackStats", "true");
+      localStorage.setItem("flutter.ttsLanguages", JSON.stringify(languages));
+      localStorage.setItem(
+        "flutter.reader.layout.v1",
+        JSON.stringify(
+          JSON.stringify({
+            mode: "interleaved",
+            language: "",
+            second: "en",
+            category: "",
+            fraction: 0.5,
+          }),
+        ),
+      );
+      window.starts = [];
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (t, ...args) {
+        this.disconnect();
+        const gain = this.context.createGain();
+        gain.gain.value = 0;
+        this.connect(gain);
+        gain.connect(this.context.destination);
+        window.starts.push({
+          t,
+          d: this.buffer.duration,
+          now: this.context.currentTime,
+        });
+        return start.call(this, t, ...args);
+      };
+    },
+    { languages, measure },
+  );
   await page.goto(
     "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
   );
@@ -99,6 +138,19 @@ async function check(languages) {
       gaps,
       seconds: starts.slice(0, count).map((s) => s.d),
     });
+    if (measure) {
+      const deadline = performance.now() + 65000;
+      while (!reports.length && performance.now() < deadline) await sleep(200);
+      const [played, reused, starts, , changes, stalls, , fallbacks] =
+        reports[0] ?? [];
+      console.log({ played, reused, starts, changes, stalls, fallbacks });
+      assert.equal(reports[0]?.length, 8);
+      assert.equal(starts, 1);
+      assert.equal(fallbacks, 0);
+      assert.equal(stalls, 0);
+      assert(played >= 60000 && changes >= 2);
+      assert(Math.abs(played - reused - entries[1][0].seconds * 1000) < 10);
+    }
     assert.deepEqual(writes, []);
     assert.equal(groups.filter((i) => i === 1).length, 1);
     assert(gaps.every((g) => Math.abs(g) <= 1));

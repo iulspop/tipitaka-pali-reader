@@ -839,6 +839,7 @@ extension _ReaderTools on _WorkspaceState {
               if (start != null) {
                 if (!heard) break;
                 heard = false;
+                totals?.replay();
                 await _moveTo(current, start, id);
                 continue;
               }
@@ -855,6 +856,7 @@ extension _ReaderTools on _WorkspaceState {
                 if (target.rows.isEmpty) break;
               }
               heard = false;
+              if (ending == _Ending.repeat) totals?.replay();
               await _moveTo(target, 0, id);
               continue;
             }

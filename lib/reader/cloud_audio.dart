@@ -375,7 +375,6 @@ class CloudAudio {
       clip.promoted = true;
       clip.wake();
     }
-    final memoryHit = clip.ready;
     _update(clip);
     try {
       final recording = await Future.any<GeorgeRecording>([
@@ -384,9 +383,11 @@ class CloudAudio {
             (_) => throw const ElevenError('Skipped the wait.'))
       ]);
       if (current() && prefetch) {
+        // Finishing a cold prefetch early avoids a stall, but its first
+        // play still needed generation. Only later plays reuse those bytes.
         totals?.ready(
-            cached: memoryHit || !clip.missed,
-            waitMs: loading.elapsedMilliseconds);
+            cached: !clip.missed, waitMs: loading.elapsedMilliseconds);
+        clip.missed = false;
         unawaited(_buffer(plan, i, position, recording, current, audible,
             withinPlayback, rate));
       }
@@ -489,6 +490,10 @@ class PlaybackTotals {
     }
     if (_values[4] >= 256) flush();
   }
+
+  // A loop within the same group never calls ready() again. If the loop
+  // changes groups, ready() supplies the new group's actual cache status.
+  void replay() => _cached = true;
 
   void completed(int ms) {
     _values[0] += ms;

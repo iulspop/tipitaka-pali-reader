@@ -53,6 +53,46 @@ void main() {
     ], 200);
   }
 
+  for (final warm in [true, false]) {
+    test('first listen preserves prefetch cache status, warm=$warm', () async {
+      final plan = twoGroups();
+      final reports = <List>[];
+      var paid = 0;
+      final client = MockClient((r) async {
+        if (r.url.path == '/v2/metrics') {
+          reports.add(jsonDecode(r.body));
+          return Response('', 204);
+        }
+        if (r.method == 'GET') return Response('', 404);
+        final i = int.parse(r.url.pathSegments.last);
+        if (i == 1 && !warm) {
+          if (r.url.query == 'check=1') return Response('', 204);
+          paid++;
+        }
+        return recording(plan.groups[i].text);
+      });
+      const endpoint = 'https://audio.test';
+      final store = NarrationStore(endpoint, client, () => false,
+          open: () async => throw StateError('no disk'));
+      final audio = CloudAudio(endpoint, client, store: store);
+      final stats = PlaybackTotals(audio, () => true);
+      await audio.playFrom(plan, 0, () => true, totals: stats);
+      stats.completed(7000);
+      // Finish the prefetch before playback reaches the second passage.
+      expect(await audio.bufferedSentence(plan, 2), isNotNull);
+      await audio.playFrom(plan, 2, () => true, totals: stats);
+      stats.completed(11000);
+      stats.replay();
+      stats.completed(1000);
+      await audio.playFrom(plan, 2, () => true, totals: stats);
+      stats.completed(2000);
+      stats.flush();
+      await Future<void>.delayed(Duration.zero);
+      expect(paid, warm ? 0 : 1);
+      expect(reports.single.take(2), [21000, warm ? 21000 : 10000]);
+    });
+  }
+
   testWidgets(
       'shared completions refresh one edition and use only published GETs',
       (tester) async {
