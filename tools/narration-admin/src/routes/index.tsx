@@ -148,7 +148,7 @@ function Backlog(props: {
         awaiting a claim. Each shared job counts once.
         <Show when={props.overlapWaits !== undefined}>
           {" "}
-          <strong>{fmt(props.overlapWaits ?? 0)}</strong>{" "}
+          {fmt(props.overlapWaits ?? 0)}{" "}
           {props.overlapWaits === 1 ? "job is" : "jobs are"} waiting for a
           shared passage.
         </Show>

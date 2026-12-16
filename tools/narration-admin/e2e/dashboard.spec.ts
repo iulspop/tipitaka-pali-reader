@@ -110,7 +110,7 @@ test("current long waits stay distinct from admitted jobs", async ({page})=>{
     ],
   }}));
   await page.goto("/");
-  await expect(page.getByText(/waiting for a shared passage/)).toContainText("1 job is waiting for a shared passage");
+  expect(await page.getByText(/waiting for a shared passage/).innerText()).toContain("1 job is waiting for a shared passage");
   const live=page.getByRole("table",{name:"Waiting now"});
   await expect(live.getByRole("row").nth(1).getByRole("cell")).toHaveText(["Playback waiting","1","12 min 1 s","1"]);
   await expect(live.getByRole("row").nth(2).getByRole("cell")).toHaveText(["New starts","0","—","0"]);
