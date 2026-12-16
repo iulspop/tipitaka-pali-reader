@@ -104,6 +104,7 @@ Uint8List? _resumePreview(Uint8List packet, Uint8List? previous) {
 }
 
 class _CloudClip {
+  String? mode;
   late final Future<GeorgeRecording> audio;
   GeorgeRecording? partial;
   ({String receipt, int offset, int through})? nextPreview;
@@ -126,13 +127,19 @@ class _CloudClip {
       if (current != null && current.bounds.containsKey(position)) {
         // A short Pali title can be followed by several seconds of muted
         // translation. Count only speech the listener will actually hear.
-        var samples = 0;
+        var samples = 0, available = 0;
         for (final line in current.bounds.entries) {
           if (line.key >= position && (audible?.call(line.key) ?? true)) {
+            available++;
             samples += line.value.$2 - line.value.$1;
           }
         }
-        if (started || samples >= SpeechPcm.hz * 2.5 * rate) return current;
+        if (started ||
+            (mode != null
+                ? available >= 2 || samples >= SpeechPcm.hz * 8 * rate
+                : samples >= SpeechPcm.hz * 2.5 * rate)) {
+          return current;
+        }
       }
       await _changed.future;
     }
@@ -290,9 +297,10 @@ class CloudAudio {
     if (library == null) return;
     library.refreshOnStart();
     _clips.removeWhere((key, clip) =>
+        clip.mode != null ||
         clip.ready &&
-        (clip.selection == null ||
-            !identical(clip.selection, library.selection(key.$1.id))));
+            (clip.selection == null ||
+                !identical(clip.selection, library.selection(key.$1.id))));
   }
 
   void useDevice() {
@@ -318,6 +326,15 @@ class CloudAudio {
 
   Future<GeorgeRecording> _load(
       AudioPlan plan, int group, _CloudClip clip, Uint8List? verified) async {
+    final batch = plan.groups[group];
+    final positions = batch.positions
+        .where((p) => switch (clip.mode) {
+              'pi' => p.isEven,
+              'en' => p.isOdd,
+              _ => true,
+            })
+        .toList();
+    var compact = clip.mode != null;
     GeorgeRecording decode(Uint8List data) {
       final end = 4 + ByteData.sublistView(data).getUint32(0);
       final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
@@ -372,6 +389,21 @@ class CloudAudio {
         final library = store;
         if (library == null) return null;
         try {
+          if (compact) {
+            final lines = <GeorgeRecording>[];
+            for (final pos in positions) {
+              if (!clip.current() || clip.fallback.isCompleted) return null;
+              final line = await _compact(plan, pos, clip.current);
+              if (line == null) break;
+              lines.add(line);
+              if (lines.length == positions.length) {
+                return GeorgeRecording.join(batch, lines);
+              }
+              if (lines.length <= 2) {
+                clip.notify(GeorgeRecording.join(batch, lines));
+              }
+            }
+          }
           final bytes = await library.group(plan.id, group);
           if (bytes != null) return decode(bytes);
         } on http.ClientException {
@@ -407,6 +439,7 @@ class CloudAudio {
         clip.generating = true;
         _update(clip);
       }
+      var preview = OpusPreview(batch, positions);
       var received = 0;
       Uint8List? previous;
       var resume = true;
@@ -454,6 +487,10 @@ class CloudAudio {
           final poll = Uri.parse('$endpoint/v2/wait').replace(queryParameters: {
             'intent': intent,
             if (part != null) 'part': part,
+            if (compact && part != null && previous == null) ...{
+              'opus': clip.mode!,
+              'cursor': preview.cursor.toString(),
+            },
             // Only request partial audio on a live, imminent first group.
             // A speculative prefetch waits for a complete group.
             if (part != null &&
@@ -465,7 +502,7 @@ class CloudAudio {
           try {
             response = await client
                 .post(poll, body: ticket)
-                .timeout(const Duration(seconds: 12));
+                .timeout(Duration(seconds: compact && part != null ? 45 : 12));
             if (!retried &&
                 const {408, 500, 502, 504, 520, 522, 524}
                     .contains(response.statusCode)) {
@@ -511,6 +548,9 @@ class CloudAudio {
             clip.waiting = null;
             _update(clip);
           }
+          preview = OpusPreview(batch, positions);
+          _sentences.removeWhere((key, _) =>
+              identical(key.$1, plan) && plan.index[key.$2] == group);
           received = 0;
           previous = null;
           resume = true;
@@ -629,6 +669,29 @@ class CloudAudio {
         }
         var data = response.bodyBytes;
         final type = response.headers['content-type'];
+        GeorgeRecording? decoded;
+        if (type == 'application/x-tpr-opus') {
+          if (ticket == null || !compact || part == null) {
+            throw const FormatException();
+          }
+          try {
+            final (recording, after, done) =
+                await preview.read(data, decoder: decoder);
+            if (!done) {
+              received = after;
+              clip.notify(recording);
+              continue;
+            }
+            decoded = recording;
+          } catch (_) {
+            // Unsupported codec or invalid delta. Poll the same receipt for
+            // PCM without a cursor. Never submit a replacement generation.
+            compact = false;
+            received = 0;
+            previous = null;
+            continue;
+          }
+        }
         if (type == 'application/x-tpr-group-delta' ||
             type == 'application/x-tpr-prefix-delta') {
           if (ticket == null || !resume) {
@@ -658,7 +721,7 @@ class CloudAudio {
           if (partial.bounds.isNotEmpty) clip.notify(partial);
           continue;
         }
-        final recording = decode(data);
+        final recording = decoded ?? decode(data);
         if (ticket != null && part != null && group < through) {
           final offset = int.tryParse(part.split('-').first);
           if (offset != null &&
@@ -696,10 +759,25 @@ class CloudAudio {
   }
 
   _CloudClip _get(AudioPlan plan, int group, bool Function() current,
-      {Uint8List? verified, bool prefetch = false}) {
+      {Uint8List? verified,
+      bool prefetch = false,
+      bool Function(int)? audible}) {
     final key = (plan, group);
     final existing = _clips[key];
-    if (existing != null && !existing.fallback.isCompleted) {
+    String? mode;
+    if (store?.compact == true && verified == null) {
+      final selected = plan.groups[group].positions
+          .where((p) => audible?.call(p) ?? true)
+          .toList();
+      mode = selected.every((p) => p.isEven)
+          ? 'pi'
+          : selected.every((p) => p.isOdd)
+              ? 'en'
+              : 'both';
+    }
+    if (existing != null &&
+        (existing.mode == null || existing.mode == mode) &&
+        !existing.fallback.isCompleted) {
       existing.current = current;
       return existing;
     }
@@ -707,6 +785,7 @@ class CloudAudio {
       _clips.remove(_clips.keys.first);
     }
     final clip = _clips[key] = _CloudClip()
+      ..mode = mode
       ..current = current
       ..prefetched = prefetch;
     final timer = Stopwatch()..start();
@@ -753,7 +832,9 @@ class CloudAudio {
           !clip.current()) {
         return null;
       }
-      return recording.sentence(position);
+      return recording.bounds.containsKey(position)
+          ? recording.sentence(position)
+          : null;
     } on ElevenError {
       return null; // Foreground playback handles retries and device fallback.
     }
@@ -819,7 +900,7 @@ class CloudAudio {
       }
     }
     // A prefetch may already be generating when playback catches up.
-    final clip = _active = _get(plan, i, current);
+    final clip = _active = _get(plan, i, current, audible: audible);
     clip.promote();
     _update(clip);
     try {
@@ -908,6 +989,10 @@ class CloudAudio {
           }
         }
         try {
+          if (store!.compact && await store!.sentence(plan.id, j, 0) != null) {
+            await _compact(plan, next, wanted);
+            return;
+          }
           verified = await store!.group(plan.id, j);
           if (verified == null || !wanted()) return;
         } catch (_) {
@@ -915,9 +1000,9 @@ class CloudAudio {
         }
       }
       try {
-        final item =
-            await _get(plan, j, wanted, verified: verified, prefetch: true)
-                .audio;
+        final item = await _get(plan, j, wanted,
+                audible: audible, verified: verified, prefetch: true)
+            .audio;
         count(item);
         ahead++;
       } on ElevenError {

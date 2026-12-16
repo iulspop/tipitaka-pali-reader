@@ -159,6 +159,34 @@ class GeorgeRecording {
     }
   }
 
+  // A filtered preview has no silence for omitted languages. Rebase word
+  // times onto its audible timeline and preserve queued sentence identity.
+  GeorgeRecording.join(this.batch, List<GeorgeRecording> lines)
+      : pcm = SpeechPcm.range(_joinBytes(lines)) {
+    _times.addAll(List.filled(batch.text.length, 0.0));
+    var start = 0;
+    for (final line in lines) {
+      final id = line.bounds.keys.single;
+      final end = start + line.pcm.bytes.length ~/ 2;
+      bounds[id] = (start, end);
+      _sentences[id] = line.sentence(id);
+      final (base, words) = batch._lines[id]!;
+      for (final word in words) {
+        final index = base + word.$1;
+        _times[index] = (start + line.sample(index)) / SpeechPcm.hz;
+      }
+      start = end;
+    }
+  }
+
+  static Uint8List _joinBytes(List<GeorgeRecording> lines) {
+    final data = BytesBuilder(copy: false);
+    for (final line in lines) {
+      data.add(line.pcm.bytes);
+    }
+    return data.takeBytes();
+  }
+
   factory GeorgeRecording.cloud(
           GeorgeBatch batch, Uint8List bytes, List times) =>
       GeorgeRecording._(batch, {

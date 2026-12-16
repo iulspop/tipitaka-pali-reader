@@ -19,7 +19,11 @@ import { CapacityPool, previewResponse } from "./pool.mjs";
 const lostPoll = process.argv.includes("--lost-poll");
 const adjacent = lostPoll || process.argv.includes("--adjacent");
 const delta = adjacent || process.argv.includes("--delta");
-const prefix = delta || process.argv.includes("--prefix");
+import { createEncoder } from "./opus-encoder.mjs";
+import { sentencePackets } from "./opus-packets.mjs";
+import { opusResponse } from "./opus-preview-wire.mjs";
+const compact = process.argv.includes("--opus-preview");
+const prefix = compact || delta || process.argv.includes("--prefix");
 const imminent = process.argv.includes("--imminent");
 const overlap = process.argv.includes("--overlap");
 assert(!(overlap && prefix));
@@ -212,6 +216,53 @@ try {
         events.push("early0");
         return answer(200, audio);
       }
+      if (compact && (polls === 2 || polls === 3)) {
+        const cursor = Number(url.searchParams.get("cursor"));
+        assert.equal(url.searchParams.get("opus"), "pi");
+        assert.equal(cursor, polls === 2 ? 0 : 2);
+        if (cursor)
+          await page.waitForFunction(() => window.started.length >= 2, null, {
+            timeout: 5000,
+          });
+        const full = read(entries[0][0].asset),
+          at = 4 + full.readUInt32BE();
+        const encode = createEncoder(
+          new WebAssembly.Module(
+            readFileSync(
+              new URL(import.meta.resolve("@evan/opus/wasm/opus.wasm")),
+            ),
+          ),
+        );
+        const lines = JSON.parse(
+          readFileSync("build/narration/catalog-maps/" + plan + ".json"),
+        ).lines.filter((l) => l[0] === 0);
+        const packets = sentencePackets(
+          encode,
+          full.subarray(at),
+          JSON.parse(full.subarray(4, at)),
+          lines,
+        ).map(({ bytes, lang }) => ({
+          bytes,
+          lang,
+          hash: createHash("sha256").update(bytes).digest("hex"),
+        }));
+        const response = opusResponse(
+          { bytes: full, packets, prefix: false },
+          "pi",
+          cursor,
+        );
+        events.push(cursor ? "full" : "prefix");
+        const body = Buffer.from(await response.arrayBuffer());
+        console.log({ cursor, received: body.length, master: full.length });
+        return route.fulfill({
+          status: 200,
+          headers: {
+            ...headers,
+            "Content-Type": response.headers.get("Content-Type"),
+          },
+          body,
+        });
+      }
       if (prefix && polls === 2) {
         assert.equal(url.searchParams.get("after"), "0");
         const full = read(entries[0][0].asset);
@@ -375,7 +426,8 @@ try {
   });
   await page.goto(
     // This probe checks sample scheduling on the Web Audio engine.
-    "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audioEngine=web",
+    "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audioEngine=web" +
+      (compact ? "&audio=opus" : ""),
   );
   const response = await script;
   const build = createHash("sha256")
@@ -445,7 +497,7 @@ try {
     scheduledBeforeNext,
     { timeout: adjacent ? 10000 : 5000 },
   );
-  if (lostPoll || overlap || imminent) {
+  if (compact || lostPoll || overlap || imminent) {
     const lines = await page.evaluate(() => window.schedule.slice(0, 4));
     assert.equal(lines.length, 4);
     for (let i = 1; i < lines.length; i++)
