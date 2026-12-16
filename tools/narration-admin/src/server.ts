@@ -56,7 +56,6 @@ async function api(request: Request, env: Bindings, path: string) {
       "/api/reconcile",
       "/api/republish",
       "/api/candidate",
-      "/api/trial",
     ].includes(path)
   ) {
     const result = await pool(path.slice(5), await request.json());
