@@ -26,3 +26,21 @@ The controlled test serves original recording bytes from disk. Each browser gets
 ## Pronunciation sample
 
 Bhante flagged the initial c of Cetopadosahetu in the final spoken sentence at A-i:56:5. Keep the complete Pāḷi and English sentence pair and separately score the expected “ch” onset, particularly against the unaspirated c in Cittaṃ at A-i:56:4. Keep the blind key private and preserve the current public take.
+
+### Blind listening pack
+
+Open `build/narration/pronunciation/listen.html` in a browser. This self-contained local file is the only file a reviewer needs. The first set includes Cittaṃ and Cetopadosahetu. Use **Replay focus line** for the latter. The second set checks whether the preference carries over to the opening of SN 1.1. Score A–D independently in each set and press **Save scores** before closing the page. Compare the saved scores against the separate `answer-key.json` in the same folder only after listening. Each set uses a separate permutation, in A–D order. Keep that key with the corresponding copy of the HTML.
+
+George Creative used the same voice, model, settings, seed and unchanged English lines in every version. Roman Pāḷi was preserved. The existing TPR converter received lowercased Pāḷi words for Kannada, Sinhala and Devanagari, with punctuation retained outside conversion. The comparison covers the whole conversion process including any spelling artifacts. It cannot separate script effects from variation between performances on a single take. No winner has been declared.
+
+The Roman SN 1.1 case reuses crossing-1. Seven private jobs completed once each via the production capacity pool, with 3,299 submitted UTF-16 units, 1,450 reported credits and 264 seconds of new audio. Worker version `4280a93f-40f5-4fdb-a24e-b5d81def7297` checked the allowlisted digests and English pairing. Dashboard `554d6aaf-d83b-40e8-b3ab-0f162fdb0b43` closed the temporary route after completion. An authenticated POST to the removed route returned 404. No public replacement was made.
+
+To rebuild with private artifacts present, run from the repository root.
+
+```sh
+dart --packages=.dart_tool/package_config.json tools/audio/script_inputs.dart
+node tools/audio/script-study.mjs
+node tools/audio/check-script-study.mjs
+```
+
+The builder uses the frozen local catalogs and private take metadata and PCM blocks. It reuses the local answer key when present. Do not include these files in a reader deployment. Both mobile Chromium and WebKit profiles played all eight focus clips offline, fit the viewport and exported a test score sheet. The Worker suite passed 121 tests, dashboard 14 unit and 14 browser tests. Browser checks verify mechanics only. Pronunciation requires listening review.

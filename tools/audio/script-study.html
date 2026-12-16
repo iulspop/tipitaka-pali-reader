@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TPR • Pāḷi listening study</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #181512;
+      color: #fff4df;
+      font: 17px/1.55 system-ui;
+      margin: auto;
+      max-width: 760px;
+      padding: 24px 16px 80px;
+    }
+    h1,
+    h2,
+    h3,
+    blockquote {
+      font-family: Georgia, serif;
+    }
+    h1,
+    h2 {
+      font-weight: normal;
+      font-style: italic;
+      color: #ffd28e;
+      line-height: 1.15;
+    }
+    h2 {
+      margin-top: 44px;
+    }
+    small,
+    summary {
+      color: #debfa1;
+    }
+    button,
+    select,
+    textarea {
+      background: #322922;
+      color: inherit;
+      border: 1px solid #8e7153;
+      padding: 9px;
+      border-radius: 8px;
+      font: inherit;
+    }
+    button,
+    summary,
+    select {
+      cursor: pointer;
+    }
+    button:hover,
+    button:focus {
+      background: #734220;
+    }
+    button {
+      margin: 4px 6px 4px 0;
+    }
+    article {
+      border-top: 1px solid #68523c;
+      padding: 16px 0;
+      margin-top: 18px;
+    }
+    audio,
+    textarea {
+      width: 100%;
+      display: block;
+      margin: 10px 0;
+    }
+    label {
+      display: inline-flex;
+      flex-direction: column;
+      font-size: 14px;
+      margin: 8px 9px 0 0;
+    }
+    blockquote {
+      margin: 14px 0;
+      font-size: 20px;
+    }
+    h3 {
+      margin: 0;
+    }
+    mark {
+      background: #563822;
+      color: #ffd28e;
+    }
+  </style>
+  <small>TPR &nbsp; / &nbsp; Private listening study</small>
+  <h1>Which reading sounds most natural?</h1>
+  <p>
+    Listen to each version before scoring it. The four labels are shuffled
+    independently for each passage. Use 1 for poor and 5 for excellent. Leave
+    uncertain scores blank.
+  </p>
+  <p>
+    Check the opening <strong>ch</strong> sound in <em>Cetopadosahetu</em>.
+    Listen for other changes in vowel length, consonants, pauses and the English
+    transitions. The focus button replays the Pāḷi line with a short margin.
+  </p>
+  <main></main>
+  <p>Save your notes before closing. Nothing is sent online.</p>
+  <button id="save">Save scores</button>
+  <script>
+    const data = STUDY_CLIPS;
+    const main = document.querySelector("main");
+    let active = null;
+    function el(parent, tag, text) {
+      const node = document.createElement(tag);
+      if (text) node.textContent = text;
+      parent.append(node);
+      return node;
+    }
+    data.forEach(({ clips, lines }, i) => {
+      const section = el(main, "section");
+      el(section, "h2", i ? "2. Crossing the Flood" : "1. Cetopadosahetu");
+      el(section, "blockquote", lines[i ? 2 : 6]);
+      const more = el(section, "details");
+      el(more, "summary", "Full passage and translation");
+      lines.forEach((line) => el(more, "p", line));
+      clips.forEach(({ src, start, end }, j) => {
+        const card = el(section, "article");
+        el(card, "h3", "Version " + "ABCD"[j]);
+        const player = el(card, "audio");
+        player.controls = true;
+        player.preload = "metadata";
+        player.src = src;
+        player.onplay = () => {
+          if (active !== player) active?.pause();
+          active = player;
+        };
+        let stop = null;
+        player.ontimeupdate = () => {
+          if (stop !== null && player.currentTime >= stop) {
+            player.pause();
+            stop = null;
+          }
+        };
+        for (const text of ["Replay focus line", "Play full version"]) {
+          const b = el(card, "button", text);
+          b.onclick = () => {
+            const focus = text.startsWith("Replay");
+            stop = focus ? end : null;
+            player.currentTime = focus ? start : 0;
+            player.play();
+          };
+        }
+        const ratings = el(card, "div");
+        for (const name of [
+          i ? "Opening words" : "Initial ch",
+          "Vowels",
+          "Consonants",
+          "Rhythm",
+          "Naturalness",
+          "English",
+        ]) {
+          const s = el(el(ratings, "label", name), "select");
+          for (const value of ["—", "1", "2", "3", "4", "5"])
+            el(s, "option", value);
+        }
+        const notes = el(card, "textarea");
+        notes.placeholder = "Words that sounded wrong, or a preferred version";
+        notes.setAttribute("aria-label", "Notes for version " + "ABCD"[j]);
+      });
+    });
+    document.querySelector("#save").onclick = () => {
+      const lines = [];
+      for (const section of document.querySelectorAll("section")) {
+        lines.push(section.querySelector("h2").textContent);
+        for (const card of section.querySelectorAll("article")) {
+          lines.push(card.querySelector("h3").textContent);
+          for (const label of card.querySelectorAll("label"))
+            lines.push(
+              label.firstChild.textContent +
+                " " +
+                label.querySelector("select").value,
+            );
+          lines.push(card.querySelector("textarea").value, "");
+        }
+      }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(
+        new Blob([lines.join("\n")], { type: "text/plain" }),
+      );
+      a.download = "TPR-scores.txt";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    };
+  </script>
+</html>
