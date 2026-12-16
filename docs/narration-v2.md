@@ -76,9 +76,9 @@ On 2026-12-16 UTC the original V1 check query returned cached previews but still
 
 After the SN 22.59 pilot the cached index expanded to 15 plans. The verification script matched one group and its timings per plan. Retain build/narration/before-widen.json as the previous index. Before restoring, check v2/current still matches the release being reversed. Stop if it has since changed. Restore the previous index with a conditional PUT against the checked ETag. Rerun the pilot verification. Paid capacity remains one.
 
-| Live service | Verified version after the deep queue update |
+| Live service | Verified version after the waiting room reader update |
 |---|---|
-| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 97c39bf2-6c0d-4c2b-bbcd-1a2098dcbc56 |
+| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 277c4546-fc07-4176-b75f-e05d8e2ff427 |
 | Audio | ed5e0936-bf47-4067-8031-454dd381ec4e |
 | [Admin](https://tpr-narration-admin.polyanova.workers.dev) | f7183c02-e4ff-4327-8fea-421ad3136932 |
 
@@ -519,3 +519,9 @@ Commit `91a4708` indexes outstanding work by rotating network key and state. Whe
 Run `cd tools/audio && node --test pool.test.mjs`. With 10,000 synthetic waiting jobs and 10,000 ledger entries, the initial local SQLite benchmark took 578 ms for 500 polls and 1,560 ms for 500 distinct joins with a saturated slot. The same script after the update took 13 ms and 73 ms. The committed regression also exercises the offer path and asserts one aggregate read across the burst, then forces a stale snapshot and checks that the next claim fails closed. These elapsed times exclude the network, Cloudflare runtime and provider. They do not establish live listener throughput.
 
 All 62 Worker tests passed. Audio version `ed5e0936-bf47-4067-8031-454dd381ec4e` reached 100% with zero queued jobs or pending publications. Authenticated status showed one effective slot, an account ceiling of five and no daily budget. No playback samples justified widening. Public GET checks verified one preferred recording in each of 19 editions. Mobile WebKit emulation replayed SN 22.59 and changed playback via Read from here with generation blocked. To reverse, drain before restoring `051e0ba0-a639-42fe-89f8-147b033dd2eb`. The added SQLite index is compatible with the previous version.
+
+### Published playback after waiting
+
+Reader commit `7646295` refreshes a missed edition when a receipt ends with HTTP 204. Concurrent completions share the refresh. A published recording loads through verified immutable GETs, with the loading indicator replacing the generation timer. An unpublished group still uses the legacy resolver for pending publication or further split pieces. This adds a pointer lookup for an unpublished group. A receipt ending after ten minutes retains the cache-only fallback.
+
+All 183 reader tests passed with FFmpeg enabled. Analysis passed. Cloudflare reported reader `277c4546-fc07-4176-b75f-e05d8e2ff427` at 100% before the Toronto edge returned the new script. After propagation, the index, bootstrap and main script matched the local hashes. Run `node tools/audio/check-wait.mjs --published --long` to exercise the deployed reader with a mocked waiting room, published first group and unpublished second group. Mobile WebKit emulation passed that check and a separate live cached SN 22.59 Read from here test with generation blocked. Restore reader `97c39bf2-6c0d-4c2b-bbcd-1a2098dcbc56` to roll back.
