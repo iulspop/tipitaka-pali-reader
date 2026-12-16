@@ -18,6 +18,9 @@ The site needs localhost or HTTPS for the service worker and browser cache.
 Use the generated `build/reader-site` directory. A default Flutter web build
 includes native assets. The packaging script stages a separate build and
 checks the service worker format before enabling offline root navigation.
+The web build uses the Roboto fallback and its license from the Flutter SDK
+under `bin/cache/artifacts/material_fonts`. Put the SDK's `bin` directory
+on PATH so the build can locate these files alongside the Flutter executable.
 
 The exporter writes a manifest and immutable compressed packs to
 `build/content`. Supply `--translation en=path/to/lang_en.db` to the exporter
@@ -113,6 +116,12 @@ before switching to offline mode. A download never requests new recordings.
 The reader verifies each audio file and keeps the last successful download
 index until a replacement has finished. Browser storage eviction or clearing
 site data can remove saved recordings.
+
+When the browser reports a lost connection, the reader automatically uses
+local text and verified recordings, including audio cached by prior playback.
+Missing passages use device speech where available. The next lookup after
+reconnecting can use the network again. Turning on **Offline mode** manually
+keeps the reader local even after the browser reconnects.
 
 See [Narration V2](../../docs/narration-v2.md) for service configuration,
 cache identity, operator controls and deployment checks.
