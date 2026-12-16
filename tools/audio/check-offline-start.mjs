@@ -89,6 +89,16 @@ try {
     );
     await page.addInitScript(() => {
       window.played = [];
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function (...args) {
+        if (this.src.startsWith("data:audio/wav;base64,")) {
+          const duration = (atob(this.src.split(",")[1]).length - 44) / 48000;
+          this.volume = 0;
+          if (duration > 0.1)
+            this.addEventListener("playing", () => window.played.push(duration), { once: true });
+        }
+        return play.apply(this, args);
+      };
       const start = AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start = function (...args) {
         this.disconnect();

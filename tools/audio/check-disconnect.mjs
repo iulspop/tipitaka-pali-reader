@@ -156,7 +156,8 @@ try {
     (r) => new URL(r.url()).pathname === "/main.dart.js",
   );
   await page.goto(
-    "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
+    // This probe checks sample scheduling on the Web Audio engine.
+    "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audioEngine=web",
   );
   const build = createHash("sha256")
     .update(await (await script).body())

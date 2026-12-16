@@ -103,7 +103,8 @@ async function check(languages) {
   });
   await probe(page, languages, measure);
   await page.goto(
-    "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
+    // This probe checks sample scheduling on the Web Audio engine.
+    "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audioEngine=web",
   );
   await page.waitForTimeout(5000);
   const beforeTap = await page.evaluate(() => performance.now());
