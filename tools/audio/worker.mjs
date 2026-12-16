@@ -1,5 +1,5 @@
 import { longTrial, trialRoot, trialDemand } from "./trials.mjs";
-import { remember, matches } from "./reuse.mjs";
+import { remember, matches, groupKeys, lookupKeys } from "./reuse.mjs";
 import { hash, catalog } from "./catalog.mjs";
 import { candidateInput, stageCandidate } from "./candidate.mjs";
 import {
@@ -95,10 +95,19 @@ async function resolvePieces(env, group) {
 
 // A queued batch may have become partially playable through another
 // publication. Never change text under the original job hash or receipt.
-async function publishedWhileWaiting(env, id, doc, index, length, span, etag) {
+async function publishedWhileWaiting(
+  env,
+  id,
+  doc,
+  index,
+  length,
+  span,
+  etag,
+  passages,
+) {
   const selected = await env.AUDIO.get(
     "v2/current",
-    etag ? { onlyIf: { etagDoesNotMatch: etag } } : undefined,
+    etag && !passages ? { onlyIf: { etagDoesNotMatch: etag } } : undefined,
   );
   if (!selected?.body) return false;
   const current = await selected.json();
@@ -113,6 +122,9 @@ async function publishedWhileWaiting(env, id, doc, index, length, span, etag) {
     if (manifest.entries.slice(start, end).some((row) => row.length))
       return true;
   }
+  // D1 can finish indexing after the selector changed. Use the existing
+  // fingerprints even if the listener saw the new selector before indexing.
+  if (passages) return (await lookupKeys(env, current, 0, passages)).size > 0;
   const release = await read(env, "private/timings/current");
   if (!release) return false;
   const map = await loadMap(env.AUDIO, release.id, id, start, end, {
@@ -252,6 +264,7 @@ async function consume(env, ticket) {
         length,
         span,
         etag,
+        claim.passages,
       ))
     ) {
       report.replan = true;
@@ -462,7 +475,8 @@ async function serve(request, env, ctx) {
   // Even an oversized group has exactly one language and timing fingerprint.
   if (manifest && manifest.performance !== (await hash(JSON.stringify(recipe))))
     throw Error("Incompatible edition");
-  let sections = [];
+  let sections = [],
+    passages;
   const release = await read(env, "private/timings/current");
   if (release && current) {
     const map = await loadMap(
@@ -474,7 +488,8 @@ async function serve(request, env, ctx) {
       { includeVariants: false },
     );
     sections = map.sections;
-    const found = await matches(env, current, doc.groups, batch.start, map);
+    passages = await groupKeys(doc.groups, batch.start, map);
+    const found = await lookupKeys(env, current, batch.start, passages);
     for (const [i, take] of found) {
       if (!entries[i]?.length) entries[i] = [take];
     }
@@ -485,6 +500,7 @@ async function serve(request, env, ctx) {
       doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500;
     const span = missingRun(batch, index, entries, sections, shortWork);
     if (span[0] !== batch.start || span[1] !== batch.end) {
+      passages = passages?.slice(span[0] - batch.start, span[1] - batch.start);
       batch = batchFor(doc, index, span);
       job = await keyFor(batch.text);
       const ready = await read(env, job);
@@ -496,6 +512,7 @@ async function serve(request, env, ctx) {
   if (batch.oversize || (await read(env, "splits/" + job))) {
     const { missing, recordings } = await resolvePieces(env, group);
     if (!missing) return joinedSegment(env.AUDIO, recordings, group.length);
+    passages = passages?.slice(index - batch.start, index - batch.start + 1);
     job = missing.job;
     chars = missing.piece.text.length;
     locator = [index, missing.piece.start, chars];
@@ -517,6 +534,7 @@ async function serve(request, env, ctx) {
     job,
     doc: id,
     idx: JSON.stringify(locator),
+    passages,
     chars,
     priority,
     owner,

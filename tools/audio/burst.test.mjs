@@ -299,6 +299,60 @@ test(
       10,
     );
     assert.equal(calls.length, 10);
+    // Two new editions overlap while four lanes remain free. Hold both
+    // synthesis and publication messages to test the two race windows.
+    await admin("configure", { capacity: 5, budget: null, enabled: true });
+    tickets.splice(0); // All messages from the previous two waves were dispatched.
+    const overlapping = [];
+    for (const suffix of ["Original 2", "Edited 3"]) {
+      const raw = JSON.stringify(["Shared 1", suffix]);
+      const id = hash(raw);
+      overlapping.push(id);
+      await bucket.put("catalog/" + id, raw);
+      const block = gzipSync(
+        JSON.stringify([0, 1].map((i) => [[i, suffix, "en", 0, [[0, 0, 4]]]])),
+      );
+      const archive = await save(block);
+      const shard = await save({
+        archive,
+        plans: {
+          [id]: { document: suffix, blocks: [[0, block.length, archive]] },
+        },
+      });
+      assert.ok(!shards[id.slice(0, 2)]);
+      shards[id.slice(0, 2)] = shard;
+    }
+    await bucket.put(
+      "private/timings/current",
+      JSON.stringify({ id: await save(shards) }),
+    );
+    const [source, target] = overlapping.map((id) => "v1/" + id + "/");
+    assert.equal((await (await post(source + 0, 1)).json()).state, "offered");
+    const joining = await (await post(target + 1, 2)).json();
+    assert.equal(joining.state, "waiting");
+    assert.equal((await admin("status")).overlapWaits, 1);
+    await until(() => tickets.length === 1);
+    await dispatch(tickets.shift());
+    await until(() => tickets.length === 1);
+    assert.equal(tickets[0].kind, "release");
+    assert.equal(
+      (await (await post("v2/wait", 2, joining.receipt)).json()).state,
+      "waiting",
+    );
+    await dispatch(tickets.shift());
+    await until(() => tickets.length === 1);
+    await dispatch(tickets.shift());
+    assert.equal((await post("v2/wait", 2, joining.receipt)).status, 204);
+    assert.equal((await post(target + "0?check=1", 2)).status, 200);
+    assert.equal((await post(target + 1, 2)).status, 202);
+    await until(() => tickets.length === 1);
+    await dispatch(tickets.shift());
+    await until(() => tickets.length === 1);
+    await dispatch(tickets.shift());
+    assert.deepEqual(calls.slice(10), ["Shared 1\n\nOriginal 2", "Edited 3"]);
+    assert.equal((await admin("status")).releases.pending, 0);
+    assert.equal((await admin("status")).overlapWaits, 0);
+    assert.equal((await post(target + "1?check=1", 2)).status, 200);
   },
 );
 

@@ -1219,3 +1219,98 @@ test("failed preflight releases credits, cools down and leaves later transport f
   assert.equal(q.status(11).attempts[0].state, "uncertain");
   assert.equal(q.status(11).releases.pending, 0);
 });
+
+test("overlap excludes only intersecting jobs, across restart, claim and publication", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 5, budget: null, enabled: true }, 0);
+  for (const [job, passages] of [
+    ["a", ["x", "x", "y"]],
+    ["b", ["y", "z"]],
+    ["c", ["z"]],
+    ["d", ["w"]],
+  ]) {
+    p.enter({ ...demand(job), passages }, 0);
+    p.progress(job, 0);
+  }
+  const offers = p.offer(1);
+  assert.deepEqual(
+    offers.map((x) => x.job),
+    ["a", "c", "d"],
+  );
+  const q = restart();
+  const [a, c, d] = offers;
+  assert.deepEqual(q.claim(a, 2).passages.sort(), ["x", "y"]);
+  assert(q.claim(c, 2));
+  assert(q.claim(d, 2));
+  assert.deepEqual(q.offer(3), []);
+  assert(q.finish(a, 4));
+  assert(q.finish(c, 4));
+  assert.deepEqual(q.offer(5), []);
+  const r = restart();
+  r.q("DELETE FROM releases WHERE token=?", a.token);
+  assert.deepEqual(r.offer(6), []);
+  r.q("DELETE FROM releases WHERE token=?", c.token);
+  const [b] = r.offer(7);
+  assert.equal(b.job, "b");
+  assert(r.claim(b, 8));
+  assert.equal(r.claim(b, 9), null);
+  assert(r.finish({ ...b, replan: true }, 10));
+  assert.equal(
+    r.q("SELECT count(*) n FROM job_passages WHERE job='b'")[0].n,
+    0,
+  );
+});
+
+test("failed, expired and abandoned publication locks cannot strand another edition", (t) => {
+  for (const phase of ["rejected", "expired", "publication"]) {
+    const { pool: p, restart } = fixture(t);
+    p.configure({ capacity: 5, budget: null, enabled: true }, 0);
+    const shared = (job) => ({ ...demand(job), passages: ["common"] });
+    p.enter(shared("first"), 0);
+    const [held] = p.offer(0);
+    if (phase !== "expired") {
+      assert(p.claim(held, 1));
+      p.finish(
+        phase === "rejected"
+          ? { ...held, failure: "provider_400_unknown" }
+          : held,
+        2,
+      );
+    }
+    p.enter(shared("second"), 27000);
+    if (phase !== "rejected") assert.deepEqual(p.offer(27001), []);
+    const q = restart();
+    q.expire(30003);
+    const [next] = q.offer(30003);
+    assert.equal(next.job, "second");
+    assert(q.claim(next, 30004));
+    assert.equal(q.claim(held, 30005), null);
+    q.expire(400000);
+    assert.deepEqual(
+      q.q("SELECT job FROM job_passages").map((x) => x.job),
+      ["second"],
+    );
+  }
+});
+
+test("a large set of overlapping waiters still admits independent work", (t) => {
+  const { pool: p } = fixture(t);
+  p.configure({ capacity: 5, budget: null, enabled: true }, 0);
+  p.q(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<10000)
+    INSERT INTO jobs(job,state,created,expires,ready,priority,owner,chars)
+    SELECT 'j'||i,'waiting',i,40000,i,1,'own'||i,50 FROM seq`);
+  p.q("INSERT INTO job_passages SELECT job,'common' FROM jobs");
+  for (let i = 0; i < 4; i++)
+    p.enter({ ...demand("other" + i), passages: ["other" + i] }, 10001);
+  const before = performance.now();
+  const offers = p.offer(10002);
+  t.diagnostic(
+    "10k overlapping offers took " +
+      Math.round(performance.now() - before) +
+      " ms",
+  );
+  assert.deepEqual(
+    offers.map((x) => x.job),
+    ["j1", "other0", "other1", "other2", "other3"],
+  );
+});

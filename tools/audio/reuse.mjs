@@ -50,12 +50,19 @@ export async function remember(db, id, groups, start, map, additions) {
   }
 }
 
-export async function matches(env, current, groups, start, map) {
-  const results = new Map();
-  if (!env.DB || !current) return results;
-  const keys = await Promise.all(
+export function groupKeys(groups, start, map) {
+  return Promise.all(
     map.rows.map((lines, n) => fingerprint(groups[start + n], lines)),
   );
+}
+
+export async function matches(env, current, groups, start, map) {
+  return lookupKeys(env, current, start, await groupKeys(groups, start, map));
+}
+
+export async function lookupKeys(env, current, start, keys) {
+  const results = new Map();
+  if (!env.DB || !current) return results;
   const found = new Map();
   for (let n = 0; n < keys.length; n += 100) {
     const { results: rows } = await env.DB.prepare(

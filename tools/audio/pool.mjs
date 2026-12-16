@@ -13,6 +13,14 @@ const freshDemand = 12000;
 const busyDemand = 3000;
 const canStart =
   "(expires >= ? OR owner='admin' OR NOT EXISTS (SELECT 1 FROM polls WHERE polls.job=jobs.job))";
+// Fingerprints contain no coordinates or listener information. A waiting
+// job is blocked only by actual offers, running work and pending releases.
+const overlappingJobs = `SELECT job FROM job_passages WHERE fp IN (
+  SELECT fp FROM job_passages WHERE job IN (
+    SELECT job FROM jobs WHERE state IN ('offered','running')
+    OR (state='done' AND token IN (SELECT token FROM releases))
+  )
+)`;
 const priorities = ["stall", "start", "prefetch"];
 const heartbeat = 30000,
   lease = 660000,
@@ -120,6 +128,15 @@ export class CapacityPool {
     );
     this.q(
       "CREATE TRIGGER IF NOT EXISTS clear_poll AFTER DELETE ON jobs BEGIN DELETE FROM polls WHERE job=old.job; END",
+    );
+    // A job owns its passages only while offered, running or awaiting
+    // publication. The job lifetime bounds cleanup even if publication fails.
+    this.q(
+      "CREATE TABLE IF NOT EXISTS job_passages(job TEXT NOT NULL, fp TEXT NOT NULL, PRIMARY KEY(job,fp))",
+    );
+    this.q("CREATE INDEX IF NOT EXISTS by_passage ON job_passages(fp,job)");
+    this.q(
+      "CREATE TRIGGER IF NOT EXISTS clear_passages AFTER DELETE ON jobs BEGIN DELETE FROM job_passages WHERE job=old.job; END",
     );
     // A shared receipt has no listener identity. Track only the last live
     // deadline per foreground intent. Prefetch needs just the job deadline.
@@ -359,7 +376,7 @@ export class CapacityPool {
       now,
     );
   }
-  enter({ job, owner, chars, doc, idx, priority }, now) {
+  enter({ job, owner, chars, doc, idx, priority, passages }, now) {
     const existing = this.q(
       `SELECT jobs.job,state,reason,priority,expires,until_ms FROM jobs
        LEFT JOIN foreground ON foreground.job=jobs.job AND intent=? WHERE jobs.job=?`,
@@ -395,6 +412,12 @@ export class CapacityPool {
         doc,
         idx,
       );
+      if (passages?.length)
+        this.q(
+          "INSERT OR IGNORE INTO job_passages(job,fp) SELECT ?,value FROM json_each(?)",
+          job,
+          JSON.stringify(passages),
+        );
       this.foreground(job, priority, now);
     } else {
       this.refreshDemand(existing, priority, now, 0);
@@ -416,6 +439,9 @@ export class CapacityPool {
       `SELECT job,chars,priority,state,(priority=2 AND created>?) deferred FROM jobs
        WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND ready<=? AND expires>? AND chars<=? AND ${canStart}
        ${confirm ? `AND (state='offered' OR priority=0 OR created <= ? OR ${canStart})` : ""}
+       AND (state='offered' OR job NOT IN (
+          ${overlappingJobs}
+       ))
        ORDER BY deferred, created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
       deferAfter,
       now,
@@ -560,7 +586,10 @@ export class CapacityPool {
       )[0].n;
     if (free <= 0) return [];
     const offers = [];
-    for (const row of this.ranked(now, slots, remaining, free, "offer")) {
+    // Each offer can make overlapping batches ineligible in this very pump.
+    while (free > 0) {
+      const [row] = this.ranked(now, slots, remaining, 1, "offer");
+      if (!row) break;
       if (row.priority === 2 && free === 1) {
         // Keep the final seat for a foreground job that would normally win
         // but is between polls. Ageing still lets an older prefetch proceed.
@@ -568,7 +597,7 @@ export class CapacityPool {
           row.deferred ||
           this.ranked(now, slots, remaining, 1)[0]?.priority < 2
         )
-          continue;
+          break;
       }
       const token = crypto.randomUUID();
       this.q(
@@ -648,7 +677,14 @@ export class CapacityPool {
         seconds <= 600 ? seconds : 60 * Math.ceil(seconds / 60),
       );
     }
-    return { doc: row.doc, idx: row.idx };
+    const passages = this.q("SELECT fp FROM job_passages WHERE job=?", job).map(
+      (r) => r.fp,
+    );
+    return {
+      doc: row.doc,
+      idx: row.idx,
+      ...(passages.length ? { passages } : {}),
+    };
   }
   finish(
     {
@@ -914,6 +950,11 @@ export class CapacityPool {
       },
       admissions: this.admissions(now),
       backlog: this.backlog(now),
+      overlapWaits: this.q(
+        `SELECT count(*) n FROM jobs WHERE state='waiting' AND expires>? AND tries=0
+         AND owner!='admin' AND job IN (${overlappingJobs})`,
+        now,
+      )[0].n,
       playback: this.totals(now, 1440),
       pressure: this.pressure(now, this.limits(now).slots),
       usage: this.usage(now),
