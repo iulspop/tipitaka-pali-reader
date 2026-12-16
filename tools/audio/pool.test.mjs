@@ -429,3 +429,45 @@ test("private comparisons cannot publish or retry after restart even on 429", as
     after.expire(start + 500000);
   }
 });
+
+test("an abandoned offer releases its slot and receipt at the demand deadline", async (t) => {
+  const { pool, restart } = fixture(t);
+  const alarms = [],
+    messages = [];
+  pool.ctx.storage.setAlarm = async (time) => alarms.push(time);
+  pool.env.JOBS = { sendBatch: async (batch) => messages.push(...batch) };
+  pool.enter(demand("abandoned", 2), 0);
+  const { receipt } = pool.progress("abandoned", 1);
+  await pool.pump(29000);
+  const stale = messages[0].body;
+  assert.equal(alarms[0], 30000);
+  const p = restart();
+  p.expire(30000);
+  p.enter(demand("foreground"), 30000);
+  const [first] = p.offer(30000);
+  assert.equal(first.job, "foreground");
+  p.enter(demand("abandoned"), 30001);
+  assert.notEqual(p.progress("abandoned", 30001).receipt, receipt);
+  assert.equal(p.renew({ receipt, priority: 0 }, 30001).state, "refresh");
+  assert.equal(p.claim(stale, 30002), null);
+  assert.ok(p.claim(first, 30002));
+  assert.equal(p.status(30002).usage.attempts, 1);
+});
+
+test("renewed shared demand keeps an offer alive but cannot extend its queue token", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter(demand("shared"), 0);
+  const { receipt } = p.progress("shared", 1);
+  const [old] = p.offer(10000);
+  assert.equal(p.renew({ receipt, priority: 0 }, 25000).state, "offered");
+  p.expire(30000);
+  assert.equal(p.progress("shared", 30000).state, "offered");
+  assert.equal(p.claim(old, 40000), null);
+  p.expire(40000);
+  const [replacement] = p.offer(40000);
+  assert.notEqual(old.token, replacement.token);
+  assert.ok(p.claim(replacement, 40001));
+  p.expire(56000);
+  assert.equal(p.progress("shared", 56000).state, "running");
+  assert.equal(p.status(56000).usage.attempts, 1);
+});

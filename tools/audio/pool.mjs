@@ -163,7 +163,7 @@ export class CapacityPool {
       now,
     );
     this.q(
-      "DELETE FROM jobs WHERE state IN ('waiting','failed','done') AND expires<=?",
+      "DELETE FROM jobs WHERE state IN ('waiting','offered','failed','done') AND expires<=?",
       now,
     );
   }
@@ -334,9 +334,10 @@ export class CapacityPool {
   }
   claim({ job, token }, now) {
     const row = this.q(
-      "SELECT * FROM jobs WHERE job=? AND token=? AND state='offered' AND expires>?",
+      "SELECT * FROM jobs WHERE job=? AND token=? AND state='offered' AND expires>? AND deadline>?",
       job,
       token,
+      now,
       now,
     )[0];
     const { enabled, slots, remaining } = this.limits(now);
@@ -589,7 +590,13 @@ export class CapacityPool {
       "SELECT min(due) due FROM releases WHERE tries<3",
     )[0].due;
     const next = this.q(
-      "SELECT min(CASE WHEN state='waiting' THEN min(expires,?) ELSE deadline END) due FROM jobs WHERE state IN ('running','waiting','offered')",
+      // A queue ticket may outlive its listeners. Only an already claimed
+      // attempt runs to the provider deadline independently of demand.
+      `SELECT min(CASE state
+         WHEN 'waiting' THEN min(expires,?)
+         WHEN 'offered' THEN min(expires,deadline)
+         ELSE deadline END) due
+       FROM jobs WHERE state IN ('running','waiting','offered')`,
       now + 2000,
     )[0].due;
     const due = Math.min(next ?? Infinity, releaseDue ?? Infinity);
