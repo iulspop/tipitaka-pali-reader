@@ -321,6 +321,32 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   const raw = JSON.stringify([text]);
   const id = createHash("sha256").update(raw).digest("hex");
   await (await mf.getR2Bucket("AUDIO")).put("catalog/" + id, raw);
+  const bucket = await mf.getR2Bucket("AUDIO");
+  const digest = (data) => createHash("sha256").update(data).digest("hex");
+  const save = async (data) => {
+    const bytes = Buffer.isBuffer(data)
+      ? data
+      : Buffer.from(JSON.stringify(data));
+    const key = digest(bytes);
+    await bucket.put("private/timings/" + key, bytes);
+    return key;
+  };
+  const block = gzipSync(
+    JSON.stringify([
+      [
+        [0, "SN:1", "pi", 0, [[0, 0, 500]]],
+        [0, "SN:1", "en", 502, [[0, 0, 500]]],
+      ],
+    ]),
+  );
+  const archive = await save(block);
+  const shard = await save({
+    archive,
+    plans: { [id]: { document: "SN:1", blocks: [[0, block.length, archive]] } },
+  });
+  const release = await save({ [id.slice(0, 2)]: shard });
+  await bucket.put("private/timings/current", JSON.stringify({ id: release }));
+  await bucket.put("v2/current", JSON.stringify({ version: 2, documents: {} }));
   const read = () =>
     mf.dispatchFetch("https://test/v1/" + id + "/0", { method: "POST" });
   for (let i = 0; i < 120; i++) {
@@ -337,5 +363,29 @@ test("413 re-plans only the rejected input and assembles a replay without additi
   assert.equal(times.length, text.length);
   assert.equal(times[502], 1);
   assert.equal(bytes.length - end, 96000);
+  const get = (path) => mf.dispatchFetch("https://test/v2/" + path);
+  let current;
+  for (let i = 0; i < 80; i++) {
+    current = await get("documents/" + id);
+    if (current.ok) break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  assert.equal(current.status, 200);
+  const manifest = await (
+    await get("assets/" + (await current.json()).manifest)
+  ).json();
+  const [entry] = manifest.entries[0];
+  assert.deepEqual(
+    entry.inputs.map(([offset]) => offset),
+    [0, 502],
+  );
+  assert.equal(entry.audio, digest(bytes.subarray(end)));
+  assert.equal(entry.asset, digest(bytes));
+  assert.deepEqual(
+    Buffer.from(await (await get("assets/" + entry.asset)).arrayBuffer()),
+    bytes,
+  );
+  const timing = await (await get("assets/" + entry.timing)).json();
+  assert.equal(timing.passages[1].start, 1);
   assert.deepEqual(calls, [1002, 500, 500]);
 });

@@ -1,6 +1,6 @@
 import { hash, catalog } from "./catalog.mjs";
 import { candidateInput, stageCandidate } from "./candidate.mjs";
-import { publishBatch } from "./publication.mjs";
+import { publishBatch, publishSplit } from "./publication.mjs";
 import { pool } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
 import { batches, splitInput } from "./batches.mjs";
@@ -33,7 +33,54 @@ function batchFor(doc, index) {
   return { ...batch, offset };
 }
 
+// Both the player and the publication queue must resolve identical cuts.
+// A missing piece is actionable only for a live playback request.
+async function resolvePieces(env, group) {
+  const pieces = splitInput(group);
+  const recordings = [];
+  while (pieces.length) {
+    const piece = pieces.shift();
+    const job = await keyFor(piece.text);
+    const take = await read(env, job);
+    if (take) {
+      if (
+        take.starts.length !== piece.text.length ||
+        !take.prefix.startsWith(job + "/") ||
+        take.size <= 0 ||
+        take.size % 2
+      )
+        throw Error("Invalid split master");
+      recordings.push({ start: piece.start, take, job });
+      continue;
+    }
+    if (piece.text.length > 512 && (await read(env, "splits/" + job))) {
+      const smaller = splitInput(piece.text, Math.ceil(piece.text.length / 2));
+      pieces.unshift(
+        ...smaller.map((p) => ({ ...p, start: piece.start + p.start })),
+      );
+      continue;
+    }
+    return { missing: { piece, job } };
+  }
+  if (!recordings.length) throw Error("Empty split group");
+  return { recordings };
+}
+
 async function consume(env, ticket) {
+  if (ticket?.kind === "assemble") {
+    const doc = await catalog(env, ticket.doc);
+    const { recordings } = await resolvePieces(env, doc.groups[ticket.index]);
+    if (recordings)
+      await publishSplit(
+        env.AUDIO,
+        ticket.release,
+        ticket.doc,
+        doc.groups,
+        ticket.index,
+        recordings,
+      );
+    return;
+  }
   if (ticket?.kind === "stage") {
     await stageCandidate(env, ticket);
     return;
@@ -106,18 +153,16 @@ async function consume(env, ticket) {
   // Publication can be retried independently, without a paid claim.
   if (!report.failure) {
     const [index, , length, edit] = JSON.parse(claim.idx);
-    if (!length) {
-      const release = await read(env, "private/timings/current");
-      if (release)
-        await env.JOBS.send({
-          kind: edit ? "stage" : "publish",
-          edit,
-          release: release.id,
-          doc: claim.doc,
-          index,
-          job: ticket.job,
-        });
-    }
+    const release = await read(env, "private/timings/current");
+    if (release)
+      await env.JOBS.send({
+        kind: edit ? "stage" : length ? "assemble" : "publish",
+        edit,
+        release: release.id,
+        doc: claim.doc,
+        index,
+        job: ticket.job,
+      });
   }
 }
 
@@ -148,32 +193,11 @@ async function serve(request, env) {
   let chars = batch.text.length,
     locator = [index];
   if (batch.oversize || (await read(env, "splits/" + job))) {
-    const pieces = splitInput(group);
-    const recordings = [];
-    while (pieces.length) {
-      const piece = pieces.shift();
-      job = await keyFor(piece.text);
-      const take = await read(env, job);
-      if (take) {
-        recordings.push({ start: piece.start, take });
-        continue;
-      }
-      if (piece.text.length > 512 && (await read(env, "splits/" + job))) {
-        const smaller = splitInput(
-          piece.text,
-          Math.ceil(piece.text.length / 2),
-        );
-        pieces.unshift(
-          ...smaller.map((p) => ({ ...p, start: piece.start + p.start })),
-        );
-        continue;
-      }
-      chars = piece.text.length;
-      locator = [index, piece.start, chars];
-      break;
-    }
-    if (locator.length === 1)
-      return joinedSegment(env.AUDIO, recordings, group.length);
+    const { missing, recordings } = await resolvePieces(env, group);
+    if (!missing) return joinedSegment(env.AUDIO, recordings, group.length);
+    job = missing.job;
+    chars = missing.piece.text.length;
+    locator = [index, missing.piece.start, chars];
   }
   if (searchParams.get("check") === "1")
     return new Response(null, { status: 204 });

@@ -1,6 +1,6 @@
 // This module cannot synthesize. It reads only completed masters and
 // publisher-supplied alignment blocks. Failed deliveries can safely replay.
-import { recipe, segment } from "./provider.mjs";
+import { recipe, segment, joinedTiming, joinedSegment } from "./provider.mjs";
 const encode = (s) => new TextEncoder().encode(s);
 const hex = (b) =>
   Array.from(new Uint8Array(b), (v) => v.toString(16).padStart(2, "0")).join(
@@ -174,18 +174,7 @@ export async function publishBatch(bucket, release, id, groups, batch, key) {
     await writer.write(pcm);
     bytes += pcm.length;
     const seconds = pcm.length / 48000;
-    const aligned = timing(map.rows[i - start], times, seconds);
-    if (Object.keys(map.variants).length) {
-      aligned.address = map.address;
-      aligned.alternatives = {};
-      for (const [address, rows] of Object.entries(map.variants)) {
-        aligned.alternatives[address] = timing(
-          rows[i - start],
-          times,
-          seconds,
-        ).passages;
-      }
-    }
+    const aligned = alignedGroup(map, i - start, times, seconds);
     const asset = await put(bucket, wire);
     const pointer = await put(bucket, aligned);
     additions.push([
@@ -199,4 +188,69 @@ export async function publishBatch(bucket, release, id, groups, batch, key) {
   const audio = hex(await digest.digest);
   for (const [, entry] of additions) entry.audio = audio;
   return merge(bucket, id, map.document, groups.length, additions);
+}
+
+function alignedGroup(map, index, times, seconds) {
+  const aligned = timing(map.rows[index], times, seconds);
+  if (Object.keys(map.variants).length) {
+    aligned.address = map.address;
+    aligned.alternatives = {};
+    for (const [address, rows] of Object.entries(map.variants)) {
+      aligned.alternatives[address] = timing(
+        rows[index],
+        times,
+        seconds,
+      ).passages;
+    }
+  }
+  return aligned;
+}
+
+// Large passages can exceed a Worker's heap when flattened. Hash the exact
+// legacy wire stream and PCM incrementally, then stream from immutable blocks
+// again with checksum verification on the destination.
+export async function publishSplit(bucket, release, id, groups, index, parts) {
+  const length = groups[index].length;
+  const { times, bytes } = joinedTiming(parts, length);
+  const seconds = bytes / 48000;
+  const map = await loadMap(bucket, release, id, index, index + 1);
+  const aligned = alignedGroup(map, 0, times, seconds);
+  const wireDigest = new crypto.DigestStream("SHA-256"),
+    audioDigest = new crypto.DigestStream("SHA-256");
+  const wire = wireDigest.getWriter(),
+    pcm = audioDigest.getWriter();
+  const stream = () => joinedSegment(bucket, parts, length).body;
+  let total = 0,
+    remaining = 4 + encode(JSON.stringify(times)).length,
+    signal = false;
+  for await (const chunk of stream()) {
+    total += chunk.length;
+    await wire.write(chunk);
+    const skip = Math.min(remaining, chunk.length);
+    remaining -= skip;
+    const samples = chunk.subarray(skip);
+    if (samples.length) {
+      signal ||= samples.some((b) => b !== 0);
+      await pcm.write(samples);
+    }
+  }
+  await Promise.all([wire.close(), pcm.close()]);
+  check(
+    signal &&
+      remaining === 0 &&
+      total === bytes + 4 + encode(JSON.stringify(times)).length,
+  );
+  const asset = hex(await wireDigest.digest),
+    audio = hex(await audioDigest.digest);
+  const inputs = parts.map((p) => [p.start, p.job.slice(6)]);
+  const input = await hash(encode(JSON.stringify(inputs)));
+  const output = new FixedLengthStream(total);
+  await Promise.all([
+    stream().pipeTo(output.writable),
+    bucket.put("v2/" + asset, output.readable, { sha256: asset }),
+  ]);
+  const pointer = await put(bucket, aligned);
+  return merge(bucket, id, map.document, groups.length, [
+    [index, { input, inputs, audio, asset, timing: pointer, seconds }],
+  ]);
 }

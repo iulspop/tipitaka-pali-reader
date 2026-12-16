@@ -173,7 +173,7 @@ export async function segment(bucket, take, start, length) {
 }
 
 // Compose long groups without copying PCM or rewriting their paid masters.
-export function joinedSegment(bucket, parts, length) {
+export function joinedTiming(parts, length) {
   const times = [];
   let bytes = 0;
   for (const { start, take } of parts) {
@@ -184,6 +184,10 @@ export function joinedSegment(bucket, parts, length) {
   }
   while (times.length < length) times.push(bytes / 48000);
   if (times.length !== length || !bytes) throw Error("Invalid split alignment");
+  return { times, bytes };
+}
+export function joinedSegment(bucket, parts, length) {
+  const { times } = joinedTiming(parts, length);
   const header = new TextEncoder().encode(JSON.stringify(times));
   const count = new DataView(new ArrayBuffer(4));
   count.setUint32(0, header.length);
