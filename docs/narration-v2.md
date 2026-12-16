@@ -244,3 +244,24 @@ For a repeatable check against the original migration snapshot, run `node seed-r
 Cloudflare reported 100% traffic on Worker `97c52797-3c13-4702-80ae-a765b2821524` and web `118eff1a-ae11-4cd7-8ace-9d40ff535a82`. The web bundle matched SHA-256 `fafb0969d5f32652a4cd3f53ed565bac593fa199972967a28078d80c8641f714`. Two initial GET checks returned 404 after deployment. A subsequent full check verified 14 matching positions across eight plans, nine pages and nine unique asset hashes. Flutter retrieved a real shared passage after reopening the local store with HTTP blocked. Mobile WebKit emulation scheduled audio after a trusted Read from here tap on SN 22.59 with V1 blocked. This did not test physical iPhone output. Reader tests passed 154 with one skip. All 28 Worker tests passed. The dashboard reported no outstanding releases and a provider limit of five with one effective pilot slot.
 
 For rollback restore web `8ba769fc-1e83-4545-97cc-9391e6791050` then Worker `e194faaf-efef-42b1-98f3-2f279b4d4102`. Existing manifests and the prior reader cache remain compatible. Older clients ignore the separate download index.
+
+### Credit exhaustion and recovery
+
+An insufficient-credit response closes new admissions for at least five minutes. Authentication or permission refusals close admissions for at least a minute. Honor longer numeric or HTTP-date Retry-After values. For these incidents and rate limits of 30 seconds or more, release queued listeners to the existing device fallback, revoke pending offers and let already claimed work finish. Short throttles retain the bounded retry behavior. The operator can still pause all new paid requests. Cached delivery and publication recovery continue independently.
+
+The dashboard shows the cause and earliest retry time. Verify credits or credentials before relying on recovery. There is no timer-triggered probe. After cooldown only one fresh request can run until successful synthesis confirms recovery. Neither a cache hit nor a late pre-outage response can reopen the pool. The hold survives restart in a separate SQLite table. Keep the table in place on rollback. Previous versions ignore the hold after the original resume timestamp, so pause first during a live incident.
+
+Verification included a simulated exhausted account with an active listener and a waiter, a stale queue offer, a restart, conflicting retry deadlines, recovery after cache hits and Flutter receipt fallback. Before private trials, Worker `a783ec56-5679-4fc0-a845-8969ae9fc4d5` and dashboard `5cc06e15-338a-4e30-915f-bcdbaf882aef` served all traffic. Tests passed 31 Worker, six Flutter waiting room, eight Vitest and five Playwright cases. Dashboard authentication and cached SN 22.59 playback passed in mobile WebKit emulation.
+
+### Pilot-calibrated capacity sensitivity
+
+Run `node tools/audio/simulate.mjs --pilot`. The first four completed production jobs before the private study processed 8,670 characters for 3,814 reported credits. They produced 687.52 seconds of audio in 181.128 seconds of combined claim time, or 3.80× real time. This is a small sample of successful requests. The model samples observed time per audio second and cost per character, retains the earlier session and abandonment assumptions, and excludes failures. Costs are estimates of work submitted in each run, including abandoned sessions. No subscription price is assumed.
+
+| Daily listeners | Demand | Initial cache | Slots | Peak sessions | Completed | Start p95 | Wait p95 | Stalled transitions | Served minute reuse | Estimated credits |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | Distinct progressive | 20% | 5 | 24 | 1,000 | 32 s | 27 s | 2.4% | 19.4% | 5,365,335 |
+| 10,000 | Distinct progressive | 20% | 5 | 205 | 1,982 | 586 s | 562 s | 41.7% | 71.6% | 8,969,289 |
+| 1,000 | Ten popular books | 0% | 1 | 117 | 1,000 | 1 s | 41 s | 1.0% | 98.7% | 66,720 |
+| 10,000 | Ten popular books | 0% | 1 | 1,134 | 10,000 | 1 s | 62 s | 1.2% | 98.7% | 66,720 |
+
+The congested 10,000-listener case illustrates selection bias. A high share of served minutes comes from cache because uncached sessions abandon. Track completion and fallback alongside reuse. Queue percentiles describe served misses, startup includes cache hits. Avoid widening based solely on the reuse percentage.

@@ -24,3 +24,23 @@ test("progressive batches account for all played minutes", () => {
   assert.ok(r.calls < 480);
   assert.ok(r.queueP95 >= 0);
 });
+
+test("pilot throughput charges only unique cold work and retains the five-slot ceiling", () => {
+  const params = {
+    listeners: 1000,
+    burst: 1000,
+    popular: true,
+    slots: 5,
+    progressive: true,
+    measured: true,
+  };
+  const hot = simulate({ ...params, reuse: 1 });
+  assert.equal(hot.estimatedCredits, 0);
+  const cold = simulate(params);
+  assert.equal(cold.peak, 5);
+  assert.equal(cold.completed, 1000);
+  assert(
+    cold.estimatedCredits / cold.chars > 0.439 &&
+      cold.estimatedCredits / cold.chars < 0.441,
+  );
+});

@@ -3,6 +3,15 @@ import { accountCeiling } from "./account.mjs";
 // One 20 minute session per reader. Real synthesis is never invoked.
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+// First four completed non-experiment requests. Only aggregate workload
+// measurements are retained here. No listener or recording identifiers.
+// Each tuple is [submitted characters, reported credits, audio seconds, wall ms].
+export const pilot = [
+  [2762, 1215, 218.48, 58814],
+  [3810, 1676, 300.32, 78146],
+  [702, 309, 54.88, 15292],
+  [1396, 614, 113.84, 28876],
+];
 const segmentSeconds = 25,
   groups = 48;
 const pct = (list, p) =>
@@ -18,13 +27,15 @@ export function simulate({
   slow = false,
   mono = false,
   progressive = false,
+  measured = false,
 }) {
   let seed = 41;
   const rand = () =>
     (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   const sizes = [];
   let remaining = groups * segmentSeconds;
-  const rate = (761 / 60) * (mono ? 2 : 1);
+  const rate = (measured ? 8670 / 687.52 : 761 / 60) * (mono ? 2 : 1);
+  let credits = 0;
   while (remaining > 0) {
     const size = Math.min(
       remaining,
@@ -142,7 +153,14 @@ export function simulate({
       // A monolingual listener advances approximately twice as fast in the bilingual master.
       const seconds = sizes[j.i] * (mono ? 2 : 1);
       chars += sizes[j.i] * rate;
-      const end = now + Math.ceil(((5 + rand() * 4.6) * seconds) / 25);
+      let service;
+      if (measured) {
+        const [input, cost, audio, ms] =
+          pilot[Math.floor(rand() * pilot.length)];
+        service = (seconds * ms) / (1000 * audio);
+        credits += Math.round((sizes[j.i] * rate * cost) / input);
+      } else service = ((5 + rand() * 4.6) * seconds) / 25;
+      const end = now + Math.ceil(service);
       after(end, () => {
         busy--;
         pending.delete(j.key);
@@ -162,6 +180,7 @@ export function simulate({
   assert.equal(calls, cached.size - initial);
   const percent = (a, b) => Math.round((a * 1000) / Math.max(1, b)) / 10;
   return {
+    ...(measured ? { estimatedCredits: credits } : {}),
     listeners,
     burst,
     slots,
@@ -190,6 +209,7 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const rows = [];
+  const measured = process.argv.includes("--pilot");
   for (const listeners of [1000, 10000]) {
     for (const params of [
       {},
@@ -200,7 +220,7 @@ if (
       { reuse: 1, slow: true },
       { mono: true, reuse: 0.2, slots: accountCeiling },
     ]) {
-      rows.push(simulate({ listeners, ...params }));
+      rows.push(simulate({ listeners, measured, ...params }));
     }
   }
   console.log(JSON.stringify(rows, null, 2));
