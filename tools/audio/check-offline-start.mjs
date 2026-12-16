@@ -14,7 +14,10 @@ const safari = process.argv.includes("--webkit");
 const slow = process.argv.includes("--slow");
 const miss = process.argv.includes("--miss");
 assert(!(miss && slow));
-const intercept = slow || miss;
+const slowProbe = process.argv.includes("--slow-probe");
+const replay = process.argv.includes("--replay");
+assert(!(slowProbe && (slow || miss)));
+const intercept = slow || miss || slowProbe;
 const live = process.argv.includes("--live");
 const server = live
   ? null
@@ -82,7 +85,7 @@ try {
       "https://tpr-audio.polyanova.workers.dev/**",
       (route) => {
         if (restart) {
-          if (miss) {
+          if (miss || slowProbe) {
             const req = route.request();
             const target = new URL(req.url());
             const headers = { "Access-Control-Allow-Origin": "*" };
@@ -90,6 +93,10 @@ try {
               return route.fulfill({ headers, status: 404 });
             if (target.search === "?check=1") {
               probes.push(target.pathname);
+              if (slowProbe) {
+                pending = true;
+                return;
+              }
               return route.fulfill({ headers, status: 204 });
             }
             admissions.push(target.pathname);
@@ -138,7 +145,17 @@ try {
       offline,
       cache: await page.evaluate(async () => await caches.keys()),
     });
-    if (!restart) {
+    if (!restart && replay) {
+      // Warm the ordinary playback cache without using Download.
+      await page.touchscreen.tap(280, 575);
+      await page.waitForFunction(() => window.played.length >= 2, null, {
+        timeout: 12000,
+      });
+      const keys = await page.evaluate(async () =>
+        (await (await caches.open("tpr-packs-v1")).keys()).map(r => r.url));
+      assert(keys.some(k => k.includes("audio-plan-9e5095421a81")));
+      assert(!keys.some(k => k.includes("audio-download-")));
+    } else if (!restart) {
       await page.touchscreen.tap(326, 619);
       await page.waitForTimeout(600);
       await page.touchscreen.tap(123, 392);
@@ -168,12 +185,12 @@ try {
         played.slice(0, 2).map((n) => n.toFixed(2)),
         ["1.80", "6.04"],
       );
-      if (slow) {
+      if (slow || slowProbe) {
         assert(pending);
         assert(elapsed < 2000);
       }
       await page.waitForTimeout(1000);
-      if (miss) {
+      if (miss || slowProbe) {
         console.log({ probes, admissions });
         assert(probes.some((p) => p.endsWith("/0")));
         assert.deepEqual(admissions, []);

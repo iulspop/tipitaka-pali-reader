@@ -225,22 +225,45 @@ class CloudAudio {
           plan.groups[group], data.sublist(end), times);
     }
 
-    Future<GeorgeRecording?> recover() async {
+    // Give the catalog and compatibility cache one shared head start.
+    // Only read-only lookups may race local playback. A late probe must
+    // never advance admission or replace the take already playing.
+    final probing = Stopwatch()..start();
+    Future<GeorgeRecording?> recover({Future<Object?>? before}) async {
       final library = store;
-      if (library != null && !clip.started && clip.partial == null) {
+      bool eligible() =>
+          !clip.started &&
+          clip.partial == null &&
+          clip.current() &&
+          !clip.fallback.isCompleted;
+      if (library == null || !eligible()) return null;
+
+      Future<GeorgeRecording?> local() async {
         try {
           final saved = await library.savedGroup(plan.id, group);
-          if (saved != null && clip.current() && !clip.fallback.isCompleted) {
-            final recording = decode(saved);
-            clip.recovered = true;
-            clip.missed = false;
-            return recording;
-          }
+          if (saved != null && eligible()) return decode(saved);
         } catch (_) {
           // Missing, corrupt or evicted local recording.
         }
+        return null;
       }
-      return null;
+
+      final GeorgeRecording? recording;
+      if (before == null) {
+        recording = await local();
+      } else {
+        if (library.offline()) return null;
+        final finished = before.then<GeorgeRecording?>((_) => null);
+        final remaining = const Duration(milliseconds: 500) - probing.elapsed;
+        recording = await finished.timeout(
+            remaining.isNegative ? Duration.zero : remaining,
+            onTimeout: () =>
+                eligible() ? Future.any([finished, local()]) : null);
+      }
+      if (recording == null || !eligible()) return null;
+      clip.recovered = true;
+      clip.missed = false;
+      return recording;
     }
 
     try {
@@ -262,36 +285,8 @@ class CloudAudio {
         return null;
       }
 
-      // A slow catalog must not hold a downloaded passage hostage. Keep the
-      // original lookup alive for the next start. Never race generation or
-      // switch takes once a streaming prefix has been scheduled.
       final lookup = published();
-      Future<GeorgeRecording?> downloaded(NarrationStore library) async {
-        try {
-          final data = await library.downloadedGroup(plan.id, group);
-          if (data != null) return decode(data);
-        } catch (_) {
-          // A damaged local copy must not suppress the online result.
-        }
-        return null;
-      }
-
-      final cached = await lookup.timeout(const Duration(milliseconds: 500),
-          onTimeout: () async {
-        final library = store;
-        if (library == null ||
-            library.offline() ||
-            !clip.current() ||
-            clip.fallback.isCompleted) {
-          return lookup;
-        }
-        final result = await Future.any([
-          lookup.then((value) => (value, false)),
-          downloaded(library).then((value) => (value, true)),
-        ]);
-        if (result.$2 && result.$1 != null) clip.recovered = true;
-        return result.$1 ?? await lookup;
-      });
+      final cached = await recover(before: lookup) ?? await lookup;
       if (cached != null) return cached;
       var missed = store?.selection(plan.id);
       final uri = Uri.parse('$endpoint/v1/${plan.id}/$group');
@@ -344,9 +339,14 @@ class CloudAudio {
         final http.Response response;
         if (ticket == null) {
           // Never replay an admission on an ambiguous network failure.
-          response = await client
+          final request = client
               .post(needsProbe || overdue ? check : target)
               .timeout(const Duration(minutes: 2));
+          if (needsProbe) {
+            final saved = await recover(before: request);
+            if (saved != null) return saved;
+          }
+          response = await request;
         } else {
           final poll = Uri.parse('$endpoint/v2/wait').replace(queryParameters: {
             'intent': intent,

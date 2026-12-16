@@ -109,6 +109,61 @@ void main() {
     expect(requests, ['/v2/documents/${plan.id}', '/v2/assets/$id']);
   });
 
+  for (final stage in ['catalog', 'probe']) {
+    test('ordinary playback survives a stalled $stage and late miss', () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      final cache = PackCache(dir);
+      final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ me sutaṃ.')]);
+      final size = plan.groups.single.text.length;
+      final header =
+          utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+      Uint8List take(int sample) => Uint8List.fromList([
+            ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+            ...header,
+            ...List.filled(480 * size, sample),
+          ]);
+      final stalled = Completer<Response>();
+      var restarting = true;
+      var admissions = 0, probes = 0;
+      final client = MockClient((r) async {
+        if (r.method == 'GET') {
+          if (restarting && stage == 'catalog') return stalled.future;
+          return Response('', 404);
+        }
+        if (r.url.query == 'check=1') {
+          probes++;
+          if (restarting) return stalled.future;
+          return Response.bytes(take(2), 200);
+        }
+        admissions++;
+        return Response('', 503);
+      });
+      await _TrackedStore(client, cache).rememberPlayback(plan.id, 0, take(1));
+      final store = _TrackedStore(client, cache);
+      final audio = CloudAudio('https://test', client, store: store);
+      Future<int> play() async {
+        audio.beginPlayback();
+        return (await audio.playFrom(plan, 0, () => true)).pcm.bytes.first;
+      }
+
+      try {
+        expect(await play().timeout(const Duration(seconds: 2)), 1);
+        expect(audio.generating.value, isFalse);
+        expect(audio.waiting.value, isNull);
+      } finally {
+        restarting = false;
+        stalled.complete(Response('', stage == 'catalog' ? 404 : 204));
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(probes, stage == 'catalog' ? 0 : 1);
+      expect((await audio.bufferedSentence(plan, 0))!.bytes.first, 1);
+      expect(await play(), 2);
+      expect(admissions, 0);
+      await Future.wait(store.writes);
+    });
+  }
+
   test(
       'new playback honors a preferred retake and rollback without disrupting the active take',
       () async {
