@@ -568,6 +568,7 @@ extension _ReaderTools on _WorkspaceState {
       GeorgeRecording? recording;
       var deviceForSession = false;
       GeorgeBatch? missingBatch;
+      var passageHold = false;
       var warnedGap = false;
       bool heard = false;
       TtsPlan.paliVoiceKey = paliVoice;
@@ -598,7 +599,8 @@ extension _ReaderTools on _WorkspaceState {
             }
             final batch = plan.groups[plan.index[position]!];
             // Retry George at the next group, not on every bilingual line.
-            if (identical(batch, missingBatch) && cloudAudio.cacheOnly) {
+            if (identical(batch, missingBatch) &&
+                (passageHold || cloudAudio.cacheOnly)) {
               recording = null;
               useDevice = true;
             } else if (recording == null ||
@@ -607,6 +609,7 @@ extension _ReaderTools on _WorkspaceState {
               preparingSpeech = id;
               refresh();
               try {
+                missingBatch = null;
                 final boundary = track!.nextLoopBoundary(position);
                 recording = await cloudAudio.playFrom(
                     plan, position, () => mounted && speechId == id,
@@ -627,6 +630,7 @@ extension _ReaderTools on _WorkspaceState {
                 recording = null;
                 if (error is AudioGap) {
                   missingBatch = batch;
+                  passageHold = error is PassageAudioGap;
                   if (!warnedGap) {
                     message(
                         '${error.message} Using device speech for missing passages.');

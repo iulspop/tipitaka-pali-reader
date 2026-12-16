@@ -74,6 +74,11 @@ class AudioGap extends ElevenError {
   const AudioGap(super.message);
 }
 
+/// The scheduler declined just this passage. Other groups can still start.
+class PassageAudioGap extends AudioGap {
+  const PassageAudioGap(super.message);
+}
+
 class OfflineAudioGap extends AudioGap {
   const OfflineAudioGap() : super('Some audio isn’t downloaded.');
 }
@@ -429,6 +434,23 @@ class CloudAudio {
           continue;
         }
         if (held) {
+          // Only explicit, pre-admission holds are scoped to one passage.
+          // A transport failure or ambiguous response still pauses generation.
+          if (response.statusCode == 503 && ticket == null && !needsProbe) {
+            try {
+              final status = jsonDecode(response.body);
+              if (status case {'state': 'publishing'}) {
+                throw const PassageAudioGap(
+                    'George’s recording is being published.');
+              }
+              if (status case {'state': 'uncertain'}) {
+                throw const PassageAudioGap(
+                    'George is unavailable for this passage.');
+              }
+            } on FormatException {
+              // A proxy may return a non-JSON 503.
+            }
+          }
           // Keep V2 and legacy cache hits playable through provider holds.
           if (clip.current()) _generationPaused = true;
           throw const AudioGap('Generation is unavailable.');

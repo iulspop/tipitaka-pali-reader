@@ -809,6 +809,36 @@ void main() {
     expect(probes, 3);
   });
 
+  for (final state in ['publishing', 'uncertain', 'paused', 'malformed']) {
+    test('503 $state scopes fallback without retrying the held group',
+        () async {
+      final plan = twoGroups();
+      final limited = state == 'publishing' || state == 'uncertain';
+      final admissions = <int>[];
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        final group = int.parse(r.url.pathSegments.last);
+        if (r.url.query == 'check=1') return Response('', 204);
+        admissions.add(group);
+        if (group == 1) return recording(plan.groups[group].text);
+        return Response(
+            state == 'malformed' ? '<html>' : jsonEncode({'state': state}),
+            503);
+      }));
+      await expectLater(audio.playFrom(plan, 0, () => true, prefetch: false),
+          throwsA(limited ? isA<PassageAudioGap>() : isA<AudioGap>()));
+      expect(audio.cacheOnly, !limited);
+      expect(audio.generating.value, isFalse);
+      expect(audio.waiting.value, isNull);
+      final next = audio.playFrom(plan, 2, () => true, prefetch: false);
+      if (limited) {
+        expect((await next).batch, same(plan.groups.last));
+        expect(admissions, [0, 1]);
+      } else {
+        await expectLater(next, throwsA(isA<AudioGap>()));
+        expect(admissions, [0]);
+      }
+    });
+  }
   for (final status in [429, 503]) {
     test(
         'a $status hold permits later cache hits and suppresses new admissions until restart',

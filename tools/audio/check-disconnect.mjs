@@ -28,7 +28,12 @@ try {
   const restart = process.argv.includes("--restart");
   const borrowed = process.argv.includes("--borrowed");
   const outage = process.argv.includes("--outage");
-  assert([outage, restart, borrowed].filter(Boolean).length <= 1);
+  const holds = ["publishing", "uncertain"].filter((state) =>
+    process.argv.includes("--" + state),
+  );
+  const [hold] = holds;
+  const admissions = [];
+  assert([outage, restart, borrowed, ...holds].filter(Boolean).length <= 1);
   let downloading = borrowed;
   let online = restart;
   page.on("pageerror", (error) => console.log(error.message));
@@ -37,6 +42,19 @@ try {
     const url = new URL(request.url());
     if (url.hostname === "tpr-audio.polyanova.workers.dev") {
       requests.push(request.method() + " " + url.pathname);
+      if (hold) {
+        const headers = { "Access-Control-Allow-Origin": "*" };
+        if (request.method() === "GET")
+          return route.fulfill({ headers, status: 404 });
+        if (url.search === "?check=1")
+          return route.fulfill({ headers, status: 204 });
+        const group = Number(url.pathname.split("/").pop());
+        admissions.push(group);
+        if (group === 0)
+          return route.fulfill({ headers, status: 503, json: { state: hold } });
+        if (group === 1) return route.fulfill({ headers, body: read(asset) });
+        return route.fulfill({ headers, status: 503 });
+      }
       if (downloading) {
         const headers = { "Access-Control-Allow-Origin": "*" };
         if (request.method() !== "GET") return route.abort();
@@ -154,7 +172,7 @@ try {
     await page.reload();
     assert.equal(await lookup(), asset);
     requests.length = 0;
-  } else
+  } else if (!hold)
     await page.evaluate(
       async ({ plan, asset, bytes }) => {
         const cache = await caches.open("tpr-packs-v1");
@@ -196,7 +214,12 @@ try {
     await page.evaluate(() => window.playback[0]),
     restart ? "recording" : "device",
   );
-  if (outage) {
+  if (hold) {
+    assert.deepEqual(admissions.filter((g) => g <= 1), [0, 1]);
+    assert.deepEqual(await page.evaluate(() => window.playback.slice(0, 4)), [
+      "device", "device", "device", "recording",
+    ]);
+  } else if (outage) {
     assert.deepEqual(requests.slice(0, 3), [
       "GET /v2/documents/" + plan,
       "POST /v1/" + plan + "/0",
