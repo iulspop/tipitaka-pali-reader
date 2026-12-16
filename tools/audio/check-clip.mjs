@@ -1,6 +1,6 @@
 // Exercise the deployed Flutter UI using public recordings only.
 import { createRequire } from "node:module";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -10,7 +10,7 @@ const { chromium } = createRequire(
 )("@playwright/test");
 // Match 10 ms energy envelopes across encoders and sample rates. Check
 // each sentence separately so a silent or missing English track fails.
-function verify(path, sentences) {
+function verify(path, sentences, native = false) {
   const info = JSON.parse(
     execFileSync("ffprobe", [
       "-loglevel",
@@ -24,7 +24,38 @@ function verify(path, sentences) {
   const video = info.streams.find((s) => s.codec_name === "h264");
   const audio = info.streams.find((s) => s.codec_name === "aac");
   assert.deepEqual([video?.width, video?.height], [720, 1280]);
-  assert(audio && Math.abs(+audio.duration - video.duration) < 0.25);
+  assert(audio);
+  if (native) {
+    // AVFoundation ends AAC at the end of speech and holds the last
+    // video frame for the quiet tail. Inspect actual decoded frame times.
+    const frames = JSON.parse(
+      execFileSync("ffprobe", [
+        "-v",
+        "error",
+        "-select_streams",
+        "v",
+        "-show_entries",
+        "frame=pts_time",
+        "-of",
+        "json",
+        path,
+      ]),
+    ).frames.map((f) => Number(f.pts_time));
+    const expected = [0];
+    let cursor = 0.2;
+    for (const speech of sentences) {
+      expected.push(cursor + speech.length / 200);
+      cursor += speech.length / 100;
+    }
+    expected.push(cursor);
+    console.log({ frames, audio: audio.duration });
+    assert.equal(frames.length, expected.length);
+    expected.forEach((time, i) => assert(Math.abs(frames[i] - time) < 0.15));
+    assert(Math.abs(audio.duration - cursor) < 0.15);
+    assert(Math.abs(video.duration - cursor - 0.5) < 0.15);
+  } else {
+    assert(Math.abs(+audio.duration - video.duration) < 0.25);
+  }
   const samples = execFileSync(
     "ffmpeg",
     [
@@ -44,6 +75,10 @@ function verify(path, sentences) {
     { maxBuffer: 4 * 1024 * 1024 },
   );
   const levels = envelope(samples);
+  if (native) {
+    assert(Math.abs(levels.length / 100 - audio.duration) < 0.06);
+    while (levels.length < Math.round(video.duration * 100)) levels.push(0);
+  }
   let pos = 0;
   const scores = [];
   for (const source of sentences) {
@@ -72,6 +107,7 @@ function verify(path, sentences) {
       }
     }
     assert(best > 0.85, "Audio envelope mismatch " + best);
+    if (native) assert(Math.abs(end - source.length - (pos || 20)) < 10);
     scores.push(best.toFixed(3));
     pos = end;
   }
@@ -90,6 +126,46 @@ function envelope(bytes) {
     levels.push(Math.sqrt(sum / 240));
   }
   return levels;
+}
+const apple = process.argv.includes("--apple");
+const encoder =
+  apple && join(mkdtempSync(join(tmpdir(), "tpr-swift-")), "check");
+if (apple) {
+  execFileSync("xcrun", [
+    "swiftc",
+    "macos/Runner/ReadingClip.swift",
+    "tools/audio/check-clip.swift",
+    "-o",
+    encoder,
+  ]);
+}
+function checkApple(dir, file, sentences, waves) {
+  waves.forEach((wave, i) =>
+    writeFileSync(
+      join(dir, "speech" + i + ".wav"),
+      Buffer.from(wave, "base64"),
+    ),
+  );
+  const times = sentences.length === 1 ? [0, 1, 2.25] : [0, 1, 4, 5.65];
+  times.forEach((time, i) =>
+    execFileSync("ffmpeg", [
+      "-loglevel",
+      "error",
+      "-ss",
+      String(time),
+      "-i",
+      file,
+      "-frames:v",
+      "1",
+      "-pix_fmt",
+      "rgba",
+      "-f",
+      "rawvideo",
+      join(dir, "frame" + i + ".rgba"),
+    ]),
+  );
+  execFileSync(encoder, [dir, String(sentences.length)], { timeout: 50000 });
+  verify(join(dir, "apple.mp4"), sentences, true);
 }
 const browser = await chromium.launch({
   channel: "chrome",
@@ -142,7 +218,9 @@ async function check(next) {
  const proto=window.TprReadingClip.prototype;
  const play=proto.play;
  window.sentences=[];
+ window.waves=[];
  proto.play=function(wav,...args){
+   if (${apple}) window.waves.push(new Uint8Array(wav).toBase64());
    window.sentences.push(envelope(wav.subarray(44)));
    return play.call(this,wav,...args);
  };
@@ -167,6 +245,8 @@ async function check(next) {
     const sentences = await page.evaluate(() => window.sentences);
     assert.equal(sentences.length, next ? 2 : 1);
     verify(file, sentences);
+    if (apple)
+      checkApple(dir, file, sentences, await page.evaluate(() => window.waves));
     assert.deepEqual(blocked, []);
   } catch (error) {
     await page.screenshot({ path: join(dir, "debug.png") });

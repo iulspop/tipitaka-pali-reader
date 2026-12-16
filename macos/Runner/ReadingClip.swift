@@ -21,7 +21,8 @@ final class ReadingClip {
   private let writer: AVAssetWriter
   private let input: AVAssetWriterInput
   private let pixels: AVAssetWriterInputPixelBufferAdaptor
-  private let origin = ProcessInfo.processInfo.systemUptime
+  private var openingFrame: Data?
+  private var origin = ProcessInfo.processInfo.systemUptime
   private var last: CMTime?
   private var sounds: [(url: URL, start: CMTime, rate: Double)] = []
   private var elapsed: CMTime {
@@ -58,6 +59,16 @@ final class ReadingClip {
     guard rgba.count == 720 * 1280 * 4, writer.status == .writing else {
       throw writer.error ?? Failure.encoding
     }
+    // Keep one still while waiting. Trimming through a long first H.264
+    // sample at export can discard it and shift every highlight earlier.
+    if sounds.isEmpty {
+      openingFrame = rgba
+      return true
+    }
+    return try appendFrame(rgba)
+  }
+
+  private func appendFrame(_ rgba: Data) throws -> Bool {
     let time = last == nil ? CMTime.zero : elapsed
     if !input.isReadyForMoreMediaData || time == last { return false }
     var image: CVPixelBuffer?
@@ -81,6 +92,12 @@ final class ReadingClip {
 
   func sound(_ bytes: Data, ext: String, rate: Double) throws {
     guard ["wav", "caf"].contains(ext), rate > 0, rate.isFinite else { throw Failure.encoding }
+    if sounds.isEmpty {
+      guard let openingFrame, try appendFrame(openingFrame) else { throw Failure.missingFrame }
+      self.openingFrame = nil
+      let now = ProcessInfo.processInfo.systemUptime
+      origin = max(origin, now - 0.2)
+    }
     let start = elapsed
     let url = directory.appendingPathComponent("audio-\(sounds.count).\(ext)")
     try bytes.write(to: url)
@@ -88,23 +105,21 @@ final class ReadingClip {
   }
 
   func finish(_ reply: @escaping (Result<URL, Error>) -> Void) {
+    guard !sounds.isEmpty else { return reply(.failure(Failure.missingAudio)) }
     guard let last = last else { return reply(.failure(Failure.missingFrame)) }
-    guard let first = sounds.first else { return reply(.failure(Failure.missingAudio)) }
     let stop = max(elapsed, last + CMTime(value: 1, timescale: 30))
     input.markAsFinished()
     writer.endSession(atSourceTime: stop)
     writer.finishWriting { [self] in
       do {
         guard writer.status == .completed else { throw writer.error ?? Failure.encoding }
-        // Drop initial synthesis latency. Keep pauses between sentences.
-        let begin = max(.zero, first.start - CMTime(value: 1, timescale: 5))
         let movie = AVMutableComposition()
         let source = AVURLAsset(url: video)
         guard let pictures = source.tracks(withMediaType: .video).first,
               let visuals = movie.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let narration = movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
           else { throw Failure.encoding }
-        try visuals.insertTimeRange(CMTimeRange(start: begin, end: stop), of: pictures, at: .zero)
+        try visuals.insertTimeRange(CMTimeRange(start: .zero, end: stop), of: pictures, at: .zero)
         for (i, sound) in sounds.enumerated() {
           let audio = AVURLAsset(url: sound.url)
           guard let track = audio.tracks(withMediaType: .audio).first else { throw Failure.missingAudio }
@@ -113,7 +128,7 @@ final class ReadingClip {
           let duration = min(track.timeRange.duration,
             CMTimeMultiplyByFloat64(available, multiplier: sound.rate))
           if duration <= .zero { continue }
-          let at = sound.start - begin
+          let at = sound.start
           try narration.insertTimeRange(CMTimeRange(start: track.timeRange.start, duration: duration),
             of: track, at: at)
           let target = min(available, CMTimeMultiplyByFloat64(duration, multiplier: 1 / sound.rate))
