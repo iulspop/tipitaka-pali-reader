@@ -25,7 +25,16 @@ const browser = await webkit.launchPersistentContext("", {
 try {
   const page = await browser.newPage();
   const requests = [];
-  const restart = process.argv.includes("--restart");
+  const catalogGap = process.argv.includes("--catalog-gap");
+  const restart = process.argv.includes("--restart") || catalogGap;
+  const manifest = JSON.parse(read("index.json")).documents[plan];
+  const partial = Buffer.from(
+    JSON.stringify({
+      ...JSON.parse(read(manifest)),
+      entries: entries.map((row, i) => (i === 0 ? [] : row)),
+    }),
+  );
+  const revision = createHash("sha256").update(partial).digest("hex");
   const borrowed = process.argv.includes("--borrowed");
   const outage = process.argv.includes("--outage");
   const holds = ["publishing", "uncertain"].filter((state) =>
@@ -42,6 +51,26 @@ try {
     const url = new URL(request.url());
     if (url.hostname === "tpr-audio.polyanova.workers.dev") {
       requests.push(request.method() + " " + url.pathname);
+      if (catalogGap) {
+        const headers = { "Access-Control-Allow-Origin": "*" };
+        if (request.method() === "POST") {
+          if (url.search !== "?check=1") admissions.push(url.pathname);
+          return route.fulfill({
+            headers,
+            status: url.search === "?check=1" ? 204 : 503,
+          });
+        }
+        if (url.pathname === "/v2/documents/" + plan)
+          return route.fulfill({
+            headers,
+            json: { manifest: online ? manifest : revision },
+          });
+        const key = url.pathname.split("/").pop();
+        if (key === revision) return route.fulfill({ headers, body: partial });
+        if (key === manifest || entries.some((row) => row[0]?.asset === key))
+          return route.fulfill({ headers, body: read(key) });
+        return route.fulfill({ headers, status: 404 });
+      }
       if (hold) {
         const headers = { "Access-Control-Allow-Origin": "*" };
         if (request.method() === "GET")
@@ -147,7 +176,10 @@ try {
     const lookup = () =>
       page.evaluate(async (key) => (await caches.match(key))?.text(), pointer);
     await expect.poll(lookup).toBe(entries[0][0].asset);
-    assert.ok(requests.includes("POST /v1/" + plan + "/0"));
+    if (catalogGap) {
+      assert(requests.includes("GET /v2/assets/" + entries[0][0].asset));
+      assert(requests.every((request) => request.startsWith("GET ")));
+    } else assert.ok(requests.includes("POST /v1/" + plan + "/0"));
     online = false;
     await page.reload();
     assert.equal(await lookup(), entries[0][0].asset);
@@ -215,10 +247,21 @@ try {
     restart ? "recording" : "device",
   );
   if (hold) {
-    assert.deepEqual(admissions.filter((g) => g <= 1), [0, 1]);
+    assert.deepEqual(
+      admissions.filter((g) => g <= 1),
+      [0, 1],
+    );
     assert.deepEqual(await page.evaluate(() => window.playback.slice(0, 4)), [
-      "device", "device", "device", "recording",
+      "device",
+      "device",
+      "device",
+      "recording",
     ]);
+  } else if (catalogGap) {
+    assert(requests.includes("GET /v2/assets/" + revision));
+    assert(requests.includes("POST /v1/" + plan + "/0"));
+    assert(!requests.includes("GET /v2/assets/" + entries[0][0].asset));
+    assert.deepEqual(admissions, []);
   } else if (outage) {
     assert.deepEqual(requests.slice(0, 3), [
       "GET /v2/documents/" + plan,

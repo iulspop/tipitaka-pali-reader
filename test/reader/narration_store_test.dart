@@ -555,6 +555,85 @@ void main() {
     expect(await mixed.group(plan.id, 1), files[b]);
     expect(requests, isEmpty);
   });
+  test('published playback survives a catalog gap without buying it again',
+      () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = _PlaybackCache(dir);
+    final plan = AudioPlan([const Passage(Place('SN', 1), 'Evaṃ me sutaṃ.')]);
+    final times = utf8.encode(jsonEncode(
+        List.generate(plan.groups.single.text.length, (i) => i * .01)));
+    final files = <String, Uint8List>{};
+    String add(Uint8List bytes) {
+      final digest = sha256.convert(bytes).toString();
+      files[digest] = bytes;
+      return digest;
+    }
+
+    String take(int sample) => add(Uint8List.fromList([
+          ...(ByteData(4)..setUint32(0, times.length)).buffer.asUint8List(),
+          ...times,
+          ...List.filled(24000, sample),
+        ]));
+    final first = take(1), replacement = take(2), unsaved = take(3);
+    String manifest(String? asset) => add(utf8.encode(jsonEncode({
+          'version': 2,
+          'edition': plan.id,
+          'entries': [
+            [
+              if (asset != null) {'asset': asset}
+            ]
+          ]
+        })));
+    var selected = manifest(first);
+    final gap = manifest(null);
+    var offline = false;
+    final admissions = <String>[];
+    final client = MockClient((r) async {
+      expect(offline, isFalse);
+      if (r.method == 'POST') {
+        if (r.url.query == 'check=1') return Response('', 204);
+        admissions.add(r.url.path);
+        return Response('', 503);
+      }
+      final id = r.url.pathSegments.last;
+      if (id == plan.id) {
+        return Response(jsonEncode({'manifest': selected}), 200);
+      }
+      return Response.bytes(files[id]!, 200);
+    });
+    NarrationStore restart() =>
+        NarrationStore('https://test', client, () => offline,
+            open: () async => cache);
+    Future<int> play() async {
+      final audio = CloudAudio('https://test', client, store: restart())
+        ..beginPlayback();
+      return (await audio.playFrom(plan, 0, () => true, prefetch: false))
+          .pcm
+          .bytes
+          .first;
+    }
+
+    expect(await play(), 1);
+    selected = gap;
+    expect(await play(), 1);
+    offline = true;
+    expect(await play(), 1);
+    expect(await restart().savedGroup('changed-edition', 0), isNull);
+    offline = false;
+    selected = manifest(replacement);
+    expect(await play(), 2);
+    selected = manifest(unsaved);
+    cache.full = true;
+    expect(await play(), 3);
+    cache.full = false;
+    selected = gap;
+    expect(await play(), 2);
+    expect(admissions, isEmpty);
+    await cache.put('audio-$replacement', Uint8List(1));
+    expect(await restart().savedGroup(plan.id, 0), isNull);
+  });
+
   test('cache-only miss uses verified local groups before paid admission',
       () async {
     final dir = await Directory.systemTemp.createTemp();

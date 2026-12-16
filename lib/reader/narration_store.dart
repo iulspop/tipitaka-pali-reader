@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 
 import 'pack_cache_io.dart' if (dart.library.js_interop) 'pack_cache_web.dart';
 
+typedef _Asset = ({Uint8List bytes, bool saved});
+
 /// Resolves catalog assets and local copies of previous playback. No operation here can initiate synthesis.
 class NarrationStore {
   final String endpoint;
@@ -17,7 +19,7 @@ class NarrationStore {
   final DateTime Function() now;
   final _plans =
       <String, ({DateTime checked, bool offline, Future<List?> rows})>{};
-  final _pending = <String, Future<Uint8List>>{};
+  final _pending = <String, Future<_Asset>>{};
   NarrationStore(this.endpoint, this.client, this._offline,
       {this.open = PackCache.open, this.now = DateTime.now});
 
@@ -43,12 +45,14 @@ class NarrationStore {
     }
   }
 
-  Future<void> _save(String key, Uint8List bytes,
+  Future<bool> _save(String key, Uint8List bytes,
       {bool required = false}) async {
     try {
       await (await open()).put('audio-$key', bytes);
+      return true;
     } catch (_) {
       if (required) rethrow;
+      return false;
     }
   }
 
@@ -64,9 +68,9 @@ class NarrationStore {
         : null;
   }
 
-  Future<Uint8List> _fetch(String digest) async {
+  Future<_Asset> _fetch(String digest) async {
     final data = await _verifiedCopy(digest);
-    if (data != null) return data;
+    if (data != null) return (bytes: data, saved: true);
     if (offline()) throw StateError('Audio not downloaded');
     final r = await client
         .get(Uri.parse('$endpoint/v2/assets/$digest'))
@@ -75,11 +79,10 @@ class NarrationStore {
         sha256.convert(r.bodyBytes).toString() != digest) {
       throw const FormatException();
     }
-    await _save(digest, r.bodyBytes);
-    return r.bodyBytes;
+    return (bytes: r.bodyBytes, saved: await _save(digest, r.bodyBytes));
   }
 
-  Future<Uint8List> _asset(String id) => _pending.putIfAbsent(
+  Future<_Asset> _asset(String id) => _pending.putIfAbsent(
       id,
       () => _fetch(id).whenComplete(() {
             _pending.remove(id);
@@ -94,7 +97,8 @@ class NarrationStore {
             .timeout(const Duration(seconds: 3));
         if (r.statusCode == 404) return null;
         if (r.statusCode == 200) {
-          final bytes = await _asset(jsonDecode(r.body)['manifest'] as String);
+          final bytes =
+              (await _asset(jsonDecode(r.body)['manifest'] as String)).bytes;
           final map = jsonDecode(utf8.decode(bytes));
           if (map['version'] != 2 || map['edition'] != plan) {
             throw const FormatException();
@@ -242,7 +246,15 @@ class NarrationStore {
       }
       return offline() ? _fallback(plan, index) : null;
     }
-    return _asset(rows[index].first['asset'] as String);
+    final id = rows[index].first['asset'] as String;
+    final asset = await _asset(id);
+    // The next catalog refresh can replace this row with a gap. Retain
+    // the exact group independently, just as for compatibility playback.
+    // Never replace a good pointer with a take that did not fit on disk.
+    if (asset.saved && !offline()) {
+      await _save('played-$plan-$index', utf8.encode(id));
+    }
+    return asset.bytes;
   }
 
   // A download never contacts the generation endpoint. The catalog lookup
@@ -315,7 +327,7 @@ class NarrationStore {
         continue;
       }
       final id = row.first['asset'] as String;
-      final bytes = await _asset(id);
+      final bytes = (await _asset(id)).bytes;
       if (await _verifiedCopy(id) == null) {
         await _save(id, bytes, required: true);
         if (await _verifiedCopy(id) == null) {
