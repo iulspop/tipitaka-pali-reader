@@ -11,7 +11,7 @@ Flutter stays the sole reader. George Creative records the bilingual performance
 | Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
 | Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Local resume tested in all three modes |
 | Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Priority adapts to buffer pressure, age and measured speed |
-| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Recording review live. Optional analytics live. Regeneration pending |
+| Operations | Authenticated dashboard, aggregate minute reuse and alerts, cost reconciliation, queue controls, kill switch and recording review. | Authenticated controls live. Recording review live. Optional analytics live. Retakes and pronunciation revisions tested with mocks |
 | Scale | Simulate 1k and 10k daily users independently of peak sessions, 0–20% initial reuse, popular and distinct demand. Report stalls, waits and costs. | Capacity scenarios below |
 | Rollout | Pilot before expansion. Verify live versions, playback and rollback. Retest iOS selection, follow, locate, repeat, continuous playback, preferences and video export. | Cached pilot widened. Physical iOS pending |
 
@@ -79,12 +79,12 @@ After the SN 22.59 pilot the cached index expanded to 15 plans. The verification
 | Live service | Verified version |
 |---|---|
 | [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 8622bf24-d5d4-49b2-ac3f-6ade2fc41ee6 |
-| Audio | 57ef07a3-e34c-41ad-b510-17f9e75611af |
-| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 47e5a120-5e8b-4c7f-b77e-5a49ffb82c29 |
+| Audio | 7c664720-fa93-4a4d-8c0b-88b8c98f5d64 |
+| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 618631a9-baec-44a5-908e-e8760103df10 |
 
 Anonymous page and API requests returned 401. Authenticated requests returned 200. Sign in as admin with the separately provisioned password. Rotate ADMIN_PASSWORD through Wrangler if compromised. Disable generation in the console for unexpected spend, unresolved charges or sustained failures. Already claimed attempts may finish. Check queue age, actual usage against the provider, unknown ledger outcomes and available credits before resuming. Re-enable conservatively and verify delivery independently with the GET script. Keep the daily budget blank for unlimited generation within provider billing settings.
 
-Reader tests passed 151 with one skip. Emulated WebKit verified production selection and cached playback with V1 blocked. Five admin unit tests and three mocked Playwright flows passed. The audio suite passed 18 tests including Miniflare and capacity simulation.
+Reader tests passed 151 with one skip. Emulated WebKit verified production selection and cached playback with V1 blocked. Six admin unit tests and three mocked Playwright flows passed. The audio suite passed 18 tests including Miniflare and capacity simulation.
 
 ## Capacity experiment
 
@@ -130,3 +130,29 @@ Voice and speed has an opt-in playback statistics switch, off by default. The re
 The dashboard distinguishes missing cost headers from zero charges. First-group latency excludes device output and does not establish audible startup. Sampled waits indicate buffer pressure. The five-minute uncached listening rate, last 30 successful audio generation speeds, queue age and stall ratio adjust the priority window from 5 to 30 seconds under pressure. Admission still enforces configured slots, provider maximum, pauses and optional budget before paid claims. Anonymous samples cannot increase those limits. Provider credit exhaustion is detected reactively. No live credit balance is assumed.
 
 The compiled production JavaScript matched the local build byte for byte. WebKit emulation again exercised cached playback and the native Read from here button. No production sample counts were available during verification.
+
+
+## Automatic publication and private revisions
+
+The private timing release `91635cc57270a462d25166c137cb100cf4432cccda05d20997f4172e98e2069f` contains 513 objects and 414,175,228 bytes. All objects passed remote readback and the private selector matched the local pointer. The eight shard indexes exactly matched the installed catalog. There are 26,038 addresses for 25,757 distinct plans and 2,083,106 groups. These are alignment instructions. They do not represent 2 million playable recordings. The 151 plans with multiple addresses retain separate offsets for all 432 aliases. The live review check still showed 15 published editions, and GET verification matched one available group in each. Recomputing all 320 local timing assets gave identical results.
+
+A successful unsplit job queues a separate publication task for its bounded batch. It reads verified private map ranges and existing PCM, checks sample lengths, alignment and audio presence, writes digest assets and conditionally updates the catalog pointer. Competing publications retry independently of synthesis. Existing preferred entries stay first. A split job still plays through V1 assembly. A queue failure after successful billing can leave the master playable through V1 while V2 publication is missing. Never regenerate to repair publication. Check the master, delivery index and job state separately. Review elevated publication errors before increasing admission. The shared pointer can become a write bottleneck.
+
+To rebuild from matching private release packs and the existing eight build/audio-catalog shards, run serially from the root. Parallel Flutter invocations can conflict during native asset compilation.
+
+```sh
+for i in 0 1 2 3 4 5 6 7
+do
+  flutter test --no-pub tools/audio/catalog_test.dart --dart-define=FULL=true --dart-define=TIMINGS=true --dart-define=SHARDS=8 --dart-define=SHARD="$i" || exit 1
+done
+flutter test --no-pub tools/audio/catalog_test.dart --dart-define=ALIASES=true --dart-define=TIMINGS=true
+node tools/audio/pack-maps.mjs
+python3 tools/audio/publish.py --timings
+node tools/audio/verify-maps.mjs
+```
+
+The last check uses the local legacy migration snapshot. Save the prior private/timings/current before activation. After verifying the digest, add `--upload --activate DIGEST` to the private timing publish command. Keep `--timings` present. The public legacy snapshot publisher should never be used to overwrite a live catalog that has accumulated approvals. Restore the previous private pointer to roll back. On the first rollout there was no prior selector. Storing the JSON value `null` there stops dispatching new automatic publications while preserving public recordings. Already queued publication tasks use their original release.
+
+In the authenticated review panel select a published group and expand the regeneration controls. Leave both fields blank for a new take or replace one exact word with a spoken spelling. The revision applies to all occurrences in that group. The displayed text stays unchanged. Estimate the characters before confirming a paid job. The same revision and edit reuse the same key. Waiting drafts expire after 30 seconds without demand. Check private takes to audition and annotate. Listen across joins before approving. A prior approved take can be restored with the same approval control. The candidate uses one group of at most 4,500 characters. In-word positions for a changed spelling are interpolated.
+
+The simulated provider verified one call for duplicate confirmations, a private draft with original coordinate length and an unchanged public index. Browser tests exercised cancellation and confirmation. Approval and reversal used fixture storage. No production retake was requested. No new paid attempts were visible in the scheduler ledger at the check. That ledger does not settle historical 524 billing.
