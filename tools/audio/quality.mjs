@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { trials } from "./trials.mjs";
+import { trials, longTrial } from "./trials.mjs";
 const root = "../../build/narration/",
   dir = root + "quality/";
 const read = (p) => fs.readFileSync(dir + p);
@@ -18,7 +18,10 @@ function object(hash) {
 }
 const result = { attempts: [], comparisons: [] };
 const clips = {};
-for (const [name, [id, start, end, chars]] of Object.entries(trials)) {
+const cases = { ...trials };
+if (fs.existsSync(dir + longTrial + ".trace"))
+  cases[longTrial] = trials["discourse-stable"];
+for (const [name, [id, start, end, chars]] of Object.entries(cases)) {
   const log = json(name + ".json"),
     take = json(name + ".take");
   assert.equal(log.state, "done");
@@ -53,7 +56,7 @@ for (const [name, [id, start, end, chars]] of Object.entries(trials)) {
     );
   });
   assert(Buffer.concat(clips[name]).equals(pcm));
-  result.attempts.push({ ...log, sha256: digest(pcm) });
+  result.attempts.push({ name, ...log, sha256: digest(pcm) });
 }
 const { data, arrivals } = json("frames.json");
 let end = 0,
@@ -186,6 +189,50 @@ compare("SN 1.1 · First passage", "crossing-stream", 1, {
   Standard: ["crossing-1"],
   Streaming: ["crossing-stream"],
 });
+if (clips[longTrial]) {
+  const { frames, groups } = json(longTrial + ".trace");
+  const parts = clips[longTrial];
+  assert.equal(groups.length, parts.length - 1);
+  let bytes = 0,
+    chars = 0;
+  for (const [, offset, size, first, length] of frames) {
+    assert.equal(offset, bytes);
+    assert.equal(first, chars);
+    bytes += size;
+    chars += length;
+  }
+  assert.equal(bytes, Buffer.concat(parts).length);
+  const times = json(longTrial + ".take").starts;
+  assert(times.slice(chars).every((t) => t * 48000 >= bytes));
+  const baseline = json("discourse-stable.take").starts;
+  const drift = times
+    .map((t, i) => Math.abs(t - baseline[i]))
+    .sort((a, b) => a - b);
+  let earlier = 0,
+    start = 0;
+  const availability = parts.map((part, i) => {
+    const ms = groups[i]?.[0] ?? json(longTrial + ".json").ms;
+    start = Math.max(start, ms - earlier);
+    earlier += part.length / 48;
+    return ms;
+  });
+  result.longStream = {
+    frames: frames.length,
+    firstFrameMs: frames[0][0],
+    availability,
+    earliestStallFreeStartMs: start,
+    medianDriftSeconds: drift[Math.floor(drift.length / 2)],
+    maxDriftSeconds: drift.at(-1),
+    sameAudio: Buffer.concat(parts).equals(
+      Buffer.concat(clips["discourse-stable"]),
+    ),
+  };
+  console.log(result.longStream);
+  compare("SN 22.59 · 14 passages", "discourse-stable", parts.length, {
+    Standard: ["discourse-stable"],
+    Streaming: [longTrial],
+  });
+}
 fs.writeFileSync(dir + "report.json", JSON.stringify(result, null, 2));
 fs.writeFileSync(
   dir + "listen.html",
