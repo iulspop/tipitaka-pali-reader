@@ -28,6 +28,18 @@ try {
     "Cache-Control": "no-store",
   };
   let polls = 0;
+  const nextReceipt = crypto.randomUUID();
+  let promoted = false;
+  let scheduledBeforeNext;
+  let lastWait = 0;
+  let promotionDelay;
+  function backgroundWait(answer) {
+    lastWait = performance.now();
+    return answer(
+      202,
+      JSON.stringify({ state: "waiting", seconds: 40, receipt: nextReceipt }),
+    );
+  }
   await page.route("**/*", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -43,6 +55,15 @@ try {
         ? answer(202, JSON.stringify({ state: "running", receipt }))
         : answer(204);
     }
+    if (url.pathname === "/v2/wait" && req.postData() === nextReceipt) {
+      const intent = url.searchParams.get("intent");
+      events.push(intent);
+      if (intent === "prefetch") return backgroundWait(answer);
+      if (intent !== "stall") return route.abort();
+      promotionDelay = performance.now() - lastWait;
+      promoted = true;
+      return answer(204);
+    }
     if (url.pathname.startsWith("/v1/" + plan + "/")) {
       const i = Number(url.pathname.split("/").at(-1));
       if (i === 0 && polls < 2) {
@@ -56,7 +77,17 @@ try {
           JSON.stringify({ state: "waiting", seconds: 4, receipt }),
         );
       }
+      if (i === 1 && !promoted) {
+        if (url.searchParams.has("check")) return answer(204);
+        if (url.searchParams.get("intent") !== "prefetch") return route.abort();
+        events.push("enqueue-next");
+        return backgroundWait(answer);
+      }
       if (entries[i]?.length) {
+        if (i === 1)
+          scheduledBeforeNext = await page.evaluate(
+            () => window.started.length,
+          );
         events.push("audio" + i);
         return answer(200, read(entries[i][0].asset));
       }
@@ -68,6 +99,11 @@ try {
     window.started = [];
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
+      this.disconnect();
+      const mute = this.context.createGain();
+      mute.gain.value = 0;
+      this.connect(mute);
+      mute.connect(this.context.destination);
       const result = start.apply(this, args);
       window.started.push(this.buffer.duration);
       return result;
@@ -92,6 +128,26 @@ try {
     "poll",
     "audio0",
   ]);
+  // Normal background polls are eight seconds apart.
+  const until = performance.now() + 40000;
+  while (!events.includes("audio1") && performance.now() < until) {
+    await page.waitForTimeout(100);
+  }
+  console.log(events, { promotionDelay });
+  assert.equal(events.filter((e) => e === "enqueue-next").length, 1);
+  assert.equal(events.filter((e) => e === "stall").length, 1);
+  assert.ok(events.includes("audio1"));
+  // Confirm the second group reaches Web Audio, including the handover
+  // from queued background work back to foreground playback.
+  await page.waitForFunction(
+    (count) => window.started.length > count,
+    scheduledBeforeNext,
+    { timeout: 5000 },
+  );
+  assert.ok(
+    promotionDelay < 7000,
+    "stall should interrupt the eight-second sleep",
+  );
 } finally {
   await browser.close();
 }

@@ -306,3 +306,18 @@ Set WEBKIT_PATH if using a non-default Playwright WebKit executable. The probe w
 | Same delayed connection | 800 ms | 2,764 / 0 ms | 2,845 / 0 ms |
 
 These are individual emulated runs from click to first scheduling call and gaps on the audio clock. The 800 ms threshold actually collected 1.58 s because the decoder waits for complete frames. On this trace the third frame absorbed the delay. The results support testing adaptive startup buffering. They do not establish the best threshold across texts, end-to-end speaker latency, background behavior or real iPhone performance. Production synthesis and preferred recordings remain unchanged.
+
+### Shared reservation expiry and foreground playback
+
+An offer can be created late in the listener's 30-second reservation. In a regression test, an offer at second 29 scheduled cleanup at second 59 even though demand expired at second 30. The scheduler now wakes at the earlier deadline, clears the anonymous receipt when demand expires and checks both deadlines at claim time. A valid heartbeat can keep shared demand alive and allow a new offer. It cannot extend the original queue token. A claimed attempt retains its provider lease for billing reconciliation. Listener departure is inferred from missing heartbeats, so an offer may still be claimed within the 30-second window.
+
+When playback reaches a queued prefetch, the reader now interrupts its background sleep once and sends a stall update with the same receipt. This also works if promotion happened while the response was in flight. Later polls retain the server-based delay. The Flutter tests covered both races and fallback cancellation. Before the change both tests observed only the initial cache check and prefetch. With the fix both observed the additional stall update without advancing the test clock.
+
+The 37 Worker tests passed, including expired and renewed offers after restart. Reader tests passed 159 cases with one skip. Live read-only verification matched one cached group per migrated edition across all 15 editions. The authenticated dashboard showed one configured slot, five observed, no daily budget and zero overdue publications. The deployed reader matched the local JavaScript SHA-256 `d68410c5cc563b88428727240ba9a99dc852b6cac497b0946e87d61379e6eae2`. Mobile WebKit emulation using the deployed reader and mocked queue responses observed one prefetch admission and one promotion about 4.65 seconds into an eight-second wait. The test verified a new Web Audio buffer was scheduled after serving the second group. This saves about 3.35 seconds of client polling delay in this example. Provider time and queue service time are separate.
+
+| Service | Commit | Verified at 100% | Previous version |
+|---|---|---|---|
+| Audio | `a010675` | `98b46ac1-2d96-4990-8f36-a3fddcab5b08` | `2856b91e-54ae-4296-b39e-260a80c6cfdb` |
+| Reader | `1282dd6` | `efdbced0-7af4-48e0-b001-14c1853f17f7` | `57be2292-ce65-4f80-bdde-f210c3166734` |
+
+No schema or catalog change is required for rollback. Follow the existing drain procedure for the audio service.
