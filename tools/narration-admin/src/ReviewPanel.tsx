@@ -1,3 +1,4 @@
+import type { Coverage } from "./coverage";
 import { createSignal, For, Show, onCleanup } from "solid-js";
 type Take = { asset: string; seconds: number };
 type Entry = { document: string; entries: Take[][] };
@@ -37,6 +38,23 @@ export function ReviewPanel(props: {
     { entry: Take; edit: { from?: string; to?: string } }[]
   >([]);
   const [message, setMessage] = createSignal("");
+  const [rows, setRows] = createSignal<Coverage[]>([]);
+  const [next, setNext] = createSignal<string | null>(null);
+  async function inspect(after = "") {
+    const response = await fetch(
+      "/api/coverage" + (after ? "?after=" + after : ""),
+    );
+    if (!response.ok) throw Error("Coverage unavailable. Try again.");
+    const data = await response.json<{
+      rows: Coverage[];
+      next: string | null;
+    }>();
+    setRows(data.rows);
+    setNext(data.next);
+  }
+  const total = (field: "available" | "total" | "seconds") =>
+    rows().reduce((sum, r) => sum + r[field], 0);
+  let picker!: HTMLSelectElement;
   let original!: HTMLInputElement, spoken!: HTMLInputElement;
   async function loadDrafts() {
     const d = await (await call("proposals")).json<ReturnType<typeof drafts>>();
@@ -138,6 +156,7 @@ export function ReviewPanel(props: {
   async function open(id: string) {
     reset();
     setEdition(id);
+    picker.value = id;
     setManifest(undefined);
     if (!id) return;
     revision = props.documents[id];
@@ -169,11 +188,94 @@ export function ReviewPanel(props: {
   }
   return (
     <section>
-      <h2>Recording review</h2>
+      <div class="band">
+        <h2 style={{ margin: "0" }}>Library coverage</h2>
+        <button disabled={busy()} onClick={() => run(() => inspect())}>
+          {rows().length ? "Refresh coverage" : "Check coverage"}
+        </button>
+      </div>
+      <Show when={rows().length}>
+        <p>
+          On this page · {rows().filter((r) => r.total === r.available).length}{" "}
+          of {rows().length} editions complete · {total("available")} of{" "}
+          {total("total")} groups published ·{" "}
+          {(total("seconds") / 60).toFixed(1)} bilingual minutes
+        </p>
+        <p>
+          Includes repeated passages in reading order. Only preferred takes
+          count. Select a title to review its recordings.
+        </p>
+        <div class="scroll coverage">
+          <table>
+            <thead>
+              <tr>
+                <th>Edition</th>
+                <th>Published groups</th>
+                <th>First gap</th>
+                <th>Minutes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={rows()}>
+                {(row) => (
+                  <tr>
+                    <td>
+                      <button
+                        title={row.document}
+                        disabled={
+                          busy() ||
+                          props.documents[row.edition] !== row.revision
+                        }
+                        onClick={() =>
+                          run(async () => {
+                            await open(row.edition);
+                            picker.scrollIntoView({ block: "center" });
+                            picker.focus({ preventScroll: true });
+                          })
+                        }
+                      >
+                        {row.label}
+                      </button>
+                      <Show
+                        when={props.documents[row.edition] !== row.revision}
+                      >
+                        {" "}
+                        · Refresh coverage
+                      </Show>
+                    </td>
+                    <td>
+                      <progress
+                        value={row.available}
+                        max={row.total}
+                        aria-label={row.label}
+                      />{" "}
+                      {row.available} / {row.total}
+                    </td>
+                    <td>{row.firstGap ?? "Complete"}</td>
+                    <td>{(row.seconds / 60).toFixed(1)}</td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </table>
+        </div>
+        <Show when={next()}>
+          {(cursor) => (
+            <button
+              disabled={busy()}
+              onClick={() => run(() => inspect(cursor()))}
+            >
+              Next editions
+            </button>
+          )}
+        </Show>
+      </Show>
+      <h2 style={{ "margin-top": "24px" }}>Recording review</h2>
       <fieldset disabled={busy()}>
         <label>
           Edition{" "}
           <select
+            ref={picker}
             value={edition()}
             onChange={(e) => {
               const id = e.currentTarget.value;

@@ -24,6 +24,13 @@ type Attempt = {
   request_id: string | null;
 };
 type Status = {
+  overduePublications?: {
+    token: string;
+    doc: string;
+    group: number;
+    draft: boolean;
+    due: number;
+  }[];
   releases?: { pending: number; overdue: number };
   playback?: {
     played: number | null;
@@ -191,7 +198,7 @@ function Studio() {
     try {
       await api(path, body);
       await refresh();
-      setNote("Saved");
+      setNote(path === "republish" ? "Publication queued" : "Saved");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -275,6 +282,41 @@ function Studio() {
               </For>
             </div>
             <Playback status={s()} />
+            <Show when={s().overduePublications?.length}>
+              <section>
+                <h2>Overdue publications</h2>
+                <p>
+                  Retry delivery from saved audio. Private takes stay private.
+                  No new speech is generated.
+                </p>
+                <For each={s().overduePublications}>
+                  {(item) => (
+                    <div class="band">
+                      <span>
+                        {item.draft ? "Private draft" : "Recording"} ·{" "}
+                        {item.doc.slice(0, 12)} · Group {item.group + 1}
+                      </span>
+                      <button
+                        disabled={busy()}
+                        onClick={() => {
+                          if (
+                            confirm(
+                              "Retry publication of this saved recording?",
+                            )
+                          )
+                            void change("republish", {
+                              token: item.token,
+                              due: item.due,
+                            });
+                        }}
+                      >
+                        Retry publication
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </section>
+            </Show>
             <section>
               <h2>Capacity</h2>
               <form

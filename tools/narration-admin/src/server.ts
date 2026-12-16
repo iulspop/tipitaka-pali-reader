@@ -1,3 +1,5 @@
+import { coverage } from "./coverage";
+declare const __TPR_LABELS__: Record<string, string>;
 import { review } from "./review";
 import start from "@tanstack/solid-start/server-entry";
 import { guard } from "./auth";
@@ -15,6 +17,8 @@ const safeHeaders = {
   "x-content-type-options": "nosniff",
 };
 async function api(request: Request, env: Bindings, path: string) {
+  if (path === "/api/coverage" && request.method === "GET")
+    return coverage(env.AUDIO, new URL(request.url), __TPR_LABELS__);
   if (path === "/api/review" && request.method === "POST")
     return review(request, env.AUDIO);
   const stub = env.POOL.get(env.POOL.idFromName("elevenlabs:primary"));
@@ -47,7 +51,12 @@ async function api(request: Request, env: Bindings, path: string) {
   }
   if (
     request.method === "POST" &&
-    ["/api/configure", "/api/reconcile", "/api/candidate"].includes(path)
+    [
+      "/api/configure",
+      "/api/reconcile",
+      "/api/republish",
+      "/api/candidate",
+    ].includes(path)
   ) {
     const result = await pool(path.slice(5), await request.json());
     return Response.json(result, { status: result.error ? 400 : 200 });

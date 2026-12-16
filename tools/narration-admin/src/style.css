@@ -150,3 +150,20 @@ fieldset [aria-pressed="true"] {
   border-color: var(--gold);
   color: var(--gold);
 }
+.coverage button {
+  background: none;
+  border: none;
+  padding: 4px 0;
+  white-space: normal;
+  text-align: left;
+  min-width: 170px;
+  max-width: 370px;
+}
+.coverage button:hover {
+  text-decoration: underline;
+}
+.coverage progress {
+  accent-color: var(--gold);
+  width: 90px;
+  margin-right: 8px;
+}
