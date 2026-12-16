@@ -28,6 +28,7 @@
 		33CC10F62044A3C60003C045 /* MainMenu.xib in Resources */ = {isa = PBXBuildFile; fileRef = 33CC10F42044A3C60003C045 /* MainMenu.xib */; };
 		33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
 		78EF42152044BFA00003C045 /* ReadingClipChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78EF42142044BFA00003C045 /* ReadingClipChannel.swift */; };
+		78EF42172044BFA00003C045 /* ReaderAudioStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78EF42162044BFA00003C045 /* ReaderAudioStream.swift */; };
 		78EF42132044BFA00003C045 /* ReadingClip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78EF42122044BFA00003C045 /* ReadingClip.swift */; };
 		4C220FD22214D9EB0E7DEBCF /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2CBAE34F1E2280278132F67 /* Pods_Runner.framework */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
@@ -77,6 +78,7 @@
 		33CC10F72044A3C60003C045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Runner/Info.plist; sourceTree = "<group>"; };
 		33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
 		78EF42142044BFA00003C045 /* ReadingClipChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingClipChannel.swift; sourceTree = "<group>"; };
+		78EF42162044BFA00003C045 /* ReaderAudioStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderAudioStream.swift; sourceTree = "<group>"; };
 		78EF42122044BFA00003C045 /* ReadingClip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingClip.swift; sourceTree = "<group>"; };
 		33CEB47222A05771004F2AC0 /* Flutter-Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Debug.xcconfig"; sourceTree = "<group>"; };
 		33CEB47422A05771004F2AC0 /* Flutter-Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "Flutter-Release.xcconfig"; sourceTree = "<group>"; };
@@ -180,6 +182,7 @@
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				78EF42142044BFA00003C045 /* ReadingClipChannel.swift */,
+				78EF42162044BFA00003C045 /* ReaderAudioStream.swift */,
 				78EF42122044BFA00003C045 /* ReadingClip.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
@@ -460,6 +463,7 @@
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				78EF42152044BFA00003C045 /* ReadingClipChannel.swift in Sources */,
+				78EF42172044BFA00003C045 /* ReaderAudioStream.swift in Sources */,
 				78EF42132044BFA00003C045 /* ReadingClip.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
