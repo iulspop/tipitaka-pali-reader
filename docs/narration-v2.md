@@ -1044,3 +1044,17 @@ All 110 Worker and 236 Flutter tests passed. The scheduler tests include restart
 Cloudflare routed 100% of audio traffic to `be3ad316-fe77-4495-a02e-50c738a73186` (commit `e38b6bc`) and reader traffic to `2d803461-c56d-4b5a-a18a-3fe4931ae067` (commit `67b7594`). The served JavaScript and service worker matched the local build byte for byte. For rollback restore reader `a9be3d99-d96b-4e7e-8c8b-ce4ba7b5fdf2` and audio `fdd76ac6-4756-4484-99ae-717f229575a0`. Pause new generation until pending publications are cleared if reverting the scheduler. No schema migration is required.
 
 Live cached SN 22.59 scheduled its first audio in 403 ms for Pāḷi, 302 ms for English and 382 ms for interleaved playback. Mobile WebKit measured zero scheduling gaps and zero writes across these samples. The dashboard reported no publication backlog and usage stayed at 23 attempts and 22,420 reported credits.
+
+## Resuming interrupted splits across editions
+
+A provider size rejection can force one passage into smaller pieces. Another edition may place the same passage inside a larger chapter with a different input hash. Before this fix a Miniflare test recorded a 500-character piece, switched editions, and observed a fresh 1,009-character submission including the already recorded text.
+
+At the first claim for a split piece the scheduler now records its passage fingerprint in the additive SQLite table `split_groups`. This creates a persistent batch boundary, independent of the short completion window or publication acknowledgements. Intersecting unpaid work refreshes while unrelated listeners keep their places. A new request for the passage resolves the existing cuts and submits only a missing piece. Requests next to it can proceed independently. Uncertain billing still takes precedence. The table stores no listener identifiers or raw text.
+
+This is prospective and requires matching fingerprints, original split markers and retained masters for partial recovery. Completed public assets continue to bypass admission. There is no scan of pre-deployment partial work. A boundary can persist even when the first claim failed, so re-planning may produce a smaller batch.
+
+Run `cd tools/audio && npm test`. All 112 tests passed. The mock provider saw the rejected 1,002-character input followed by exactly the two different 500-character pieces across editions. The second edition assembled 96,000 bytes of PCM. SQLite tests verified survival across restart, repeated positions and preservation of an unrelated waiter. Build and deployment dry run passed. No live provider rejection was induced.
+
+Audio commit `19d7151` reached 100% of Cloudflare traffic on `97d3e056-88dd-43a7-b010-7ada7a4b252c`. To revert restore `be3ad316-fe77-4495-a02e-50c738a73186` and leave the extra table in place. Pause new generation if overlapping partial jobs are active during rollback.
+
+After deployment mobile WebKit emulation scheduled cached SN 22.59 in 305 ms Pāḷi, 325 ms English and 343 ms interleaved with zero measured scheduling gaps or writes. Authenticated dashboard checks showed no publication backlog and unchanged usage of 23 attempts and 22,420 reported credits.
