@@ -1,4 +1,4 @@
-// Mobile WebKit, real recording bytes, simulated slow GETs. Block all writes.
+// Mobile WebKit, real recording bytes, simulated slow GETs or production GETs with --live. Block all writes.
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -13,6 +13,12 @@ const read = (key) => readFileSync("build/narration/release/" + key);
 const manifest = JSON.parse(read("index.json")).documents[id];
 const { entries } = JSON.parse(read(manifest));
 const metrics = process.argv.includes("--metrics");
+const live = process.argv.includes("--live");
+if (live)
+  assert(
+    !metrics && !process.argv.includes("--local"),
+    "Live playback cannot use intercepted fixtures",
+  );
 const partial = Buffer.from(
   JSON.stringify({
     ...JSON.parse(read(manifest)),
@@ -38,6 +44,16 @@ async function check(languages) {
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-store",
   };
+  const received = [];
+  if (live)
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      if (
+        url.hostname === "tpr-audio.polyanova.workers.dev" &&
+        response.status() === 200
+      )
+        received.push(url.pathname);
+    });
   await page.route("**/*", async (route) => {
     const req = route.request(),
       url = new URL(req.url());
@@ -69,6 +85,7 @@ async function check(languages) {
       return route.fulfill({ path: "build/reader-site/main.dart.js" });
     if (url.hostname !== "tpr-audio.polyanova.workers.dev")
       return route.continue();
+    if (live) return route.continue();
     if (url.pathname === "/v2/documents/" + id)
       return route.fulfill({
         headers,
@@ -109,6 +126,7 @@ async function check(languages) {
         gain.connect(this.context.destination);
         window.starts.push({
           t,
+          scheduledAt: performance.now(),
           d: this.buffer.duration,
           now: this.context.currentTime,
         });
@@ -121,6 +139,7 @@ async function check(languages) {
     "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
   );
   await page.waitForTimeout(5000);
+  const beforeTap = await page.evaluate(() => performance.now());
   await page.touchscreen.tap(280, 575);
   const count = 3 * languages.length;
   try {
@@ -131,7 +150,23 @@ async function check(languages) {
     const gaps = starts
       .slice(1)
       .map(({ t }, i) => Math.round((t - starts[i].t - starts[i].d) * 1000));
+    if (live) {
+      assert(received.includes("/v2/documents/" + id));
+      assert(
+        received.includes("/v2/assets/" + manifest),
+        "SN 22.59 selection changed, review the baseline",
+      );
+      for (const path of received) {
+        const group = entries.findIndex(
+          (row) => path === "/v2/assets/" + row[0]?.asset,
+        );
+        if (group >= 0) groups.push(group);
+      }
+      assert(groups.includes(0));
+    }
     console.log({
+      live,
+      firstScheduledMs: Math.round(starts[0].scheduledAt - beforeTap),
       languages,
       groups,
       writes,
