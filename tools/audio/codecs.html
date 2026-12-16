@@ -102,7 +102,8 @@
   <div class="row">
     <select aria-label="Recording" id="work"></select>
     <select aria-label="Compression" id="codec">
-      <option value="opus">Opus</option>
+      <option value="separate">Opus · split</option>
+      <option value="opus">Opus · whole</option>
       <option value="m4a">AAC</option>
       <option value="mp3">MP3</option>
     </select>
@@ -138,6 +139,20 @@
     const $ = (id) => document.getElementById(id);
     const hz = 24000;
     async function decode(data) {
+      if (Array.isArray(data)) {
+        const [first, second] = await Promise.all(data.map(decode));
+        const samples = new Float32Array(
+          first.samples.length + second.samples.length,
+        );
+        samples.set(first.samples);
+        samples.set(second.samples, first.samples.length);
+        return {
+          samples,
+          split: first.samples.length,
+          ms: first.ms + second.ms,
+          bytes: first.bytes + second.bytes,
+        };
+      }
       const ctx = new OfflineAudioContext(1, 1, hz);
       const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
       const size = bytes.length;
@@ -325,6 +340,29 @@
         ]);
         if (id !== serial) return;
         const stats = compare(a.samples, b.samples);
+        if (b.split) {
+          const cut = Math.round(item.join * hz);
+          if (cut !== b.split || a.samples.length !== b.samples.length)
+            throw Error("Split duration changed");
+          const step = (s) => Math.abs(s[cut] - s[cut - 1]);
+          stats.join = {
+            original: step(a.samples),
+            decoded: step(b.samples),
+            at: cut / hz,
+          };
+          stats.parts = [
+            [0, cut],
+            [cut, a.samples.length],
+          ].map(
+            ([from, to]) =>
+              compare(
+                a.samples.subarray(from, to),
+                b.samples.subarray(from, to),
+              ).anchors,
+          );
+          if (stats.parts.flat().some((x) => x !== 0))
+            throw Error("Split timing changed");
+        }
         if (Math.max(...stats.anchors) - Math.min(...stats.anchors) > 2)
           throw Error("Inconsistent alignment");
         pair = [a, b].map(({ samples }, i) => {

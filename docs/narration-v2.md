@@ -1096,3 +1096,9 @@ Each decoder outputs mono samples at 24 kHz. For each third of the recording, fi
 | AAC in M4A | 18.0–18.2% | 0 / 0 ms | 0–26.7 ms | 22.2–23.5 dB |
 
 All nine WebKit MP3 windows had the same 576-sample delay. Scheduling independent files by untrimmed decoded duration can accumulate padding. Opus retained both duration and alignment here, saving about 82% of WAV bytes before packaging. The signal to error ratio compares reference energy with squared sample error after alignment and level matching. It cannot establish listener preference or audibility. Keep PCM masters and current delivery until listening and physical device checks support a change. These measurements cover contiguous two-group files. Independently encoded segments need their own join test.
+
+### Independently encoded Opus groups
+
+The study now defaults to **Opus · split**. FFmpeg with libopus encodes the two source groups independently at 64 kbps. The browser decodes each file separately and joins the decoded samples directly. Six additional comparisons passed across the same three openings and two browser profiles. All 36 timing anchors aligned to the original sample and all six pairs preserved both group lengths. Combined size was 17.8–18.4% of WAV.
+
+The SN 1.1 join at 22.12 s deserves listening review. The absolute change between adjacent samples increased from 0.0210 full scale in PCM to 0.0400 in Chrome and 0.0412 in WebKit. The other two joins stayed below 0.0002. A sample discontinuity alone cannot establish whether a click is audible. Start with SN 1.1 and **Center on join**. Keep the original available for direct comparison.

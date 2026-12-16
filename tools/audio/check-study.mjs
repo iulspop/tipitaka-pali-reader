@@ -29,7 +29,7 @@ for (const [engine, profile, options] of [
     });
     await page.goto(url);
     for (let work = 0; work < 3; work++)
-      for (const ext of ["opus", "mp3", "m4a"]) {
+      for (const ext of ["opus", "mp3", "m4a", "separate"]) {
         const result = await page.evaluate(
           ([index, format]) => {
             document.querySelector("#work").selectedIndex = index;
@@ -42,6 +42,14 @@ for (const [engine, profile, options] of [
         assert(!result.error);
         assert(result.correlation > 0.98);
         assert(result.ratio > 0 && result.ratio < 0.25);
+        if (ext === "separate") {
+          assert.equal(result.durationDeltaMs, 0);
+          assert.deepEqual(result.parts, [
+            [0, 0, 0],
+            [0, 0, 0],
+          ]);
+          assert(Number.isFinite(result.join.decoded));
+        }
         if (ext === "opus") assert.deepEqual(result.anchors, [0, 0, 0]);
       }
     // Check both signs of a known delay independently of browser codecs.
