@@ -49,7 +49,7 @@ The builder uses the frozen local catalogs and private take metadata and PCM blo
 
 ## Opt-in web pilot
 
-Append `audio=opus` to the reader query for [SN 1.1](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn1.1&audio=opus) or [SN 22.59](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audio=opus). For Daily Chanting, open the library with the flag still set and choose Daily Chanting. Remove the flag and reload for the regular reader. Existing recordings and the provider's generation recipe are unchanged.
+Web playback now prefers Opus automatically. Open [SN 1.1](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn1.1) or [SN 22.59](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) normally. Use [the PCM control](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audio=pcm) for comparison. The reader chooses the format preference when the narration store initializes. Reload when changing it. Existing links containing `audio=opus` still work.
 
 Each optional manifest carries one digest and sample count per spoken line in the preferred asset. A line may contain more than one grammatical sentence. Each digest covers the original sample count, two 10 ms PCM edges, signed 24 kHz word positions relative to that cut and a mono Opus stream. Decode at 24 kHz, restore 5 ms exactly at either edge and blend over the next 5 ms. Verify digest and length before use. On an unsupported decoder, corrupt packet or absent variant, use the existing master path. Playback queues only audible lines, using the original text offsets for highlighting. The reader retains up to eight sentence futures in memory, with verified immutable assets in the existing device cache.
 
@@ -138,7 +138,7 @@ Reader version `f905ecf8-f7c8-42bb-954f-dc315ce2093f` deployed the cancellation 
 
 ### Incremental Opus pilot, 16 December
 
-[Try SN 22.59 with Opus](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audio=opus). Remove `audio=opus` to return to normal playback. Native clients and ordinary browser sessions keep their existing delivery path. The opt-in applies to delivery quality only. Both paths use the same underlying George performance.
+This pilot initially required an explicit opt-in. The current web default is described below. Native clients keep their existing delivery path. Both paths use the same underlying George performance.
 
 The queue consumer prepares completed sentence cuts as the provider stream grows. It reuses finished packets within that attempt. The existing 20 MiB ephemeral window counts both formats. An opted-in reader polls its existing receipt for up to two audible lines at a time. It checks prior hashes, packet digests, sample counts and timing before appending. A bad packet retries PCM on that receipt. Receipt bytes stay out of the persistent cache. Completed public recordings get a separate queue job to publish immutable derivatives. An exact master match gates selection. The job cannot enter provider admission. There is no bulk conversion of old recordings.
 
@@ -159,3 +159,22 @@ FIXTURE=sn22_59 PAIR=1 SENTENCES=3 node tools/audio/check-slow.mjs --live --comp
 Cloudflare reported 100% traffic on audio Worker `65b46e56-7a83-4ed0-a875-da0f03580e7a` and reader `7d53c286-5a39-4f8f-a786-537818246e93`. Both deployed reader scripts matched the build. The scheduler still reported one effective slot, an account ceiling of five, no application budget cap and no outstanding billing holds.
 
 To stop incremental encoding set `OPUS_PREVIEW` to 0. To stop derivative jobs and ignore generated selectors set `OPUS_PUBLICATION` to 0. Rebuild and deploy the audio Worker. Static pilot variants remain available to opted-in clients. For full version rollback restore reader `2eb43439-38db-4c88-98f3-da2c9419e248` and audio Worker `a2d4f603-f8ae-48f7-a229-9bbf4eec210e`. No master deletion or database migration is needed.
+
+### Web default, 16 December
+
+Reader revision `3c4ec9c` deployed as `e495ad48-a7eb-4da8-84a2-df147ceb628f`. The reader requests an Opus variant from the audio service even when the page URL contains no audio parameter. The API still returns the original master to clients that omit the variant parameter. Older clients can continue to play their cached recordings. To roll back the web default restore reader version `7d53c286-5a39-4f8f-a786-537818246e93`.
+
+George Creative continues to generate 24 kHz mono PCM. This preserves the exact waveform and timestamps for future boundary adjustments. The original masters also allow new encodings without another provider call. [ElevenLabs pricing](https://elevenlabs.io/pricing) lists character-based v4 usage. Encoding, storage and transfer are separate operational costs.
+
+Web downloads check the hash, decode and storage of each available Opus packet before committing a group to the offline index. Missing variants and unsupported decoders retain the master path. Legacy PCM remains available for native playback. The format override is for online comparisons and may require network access if only Opus is saved.
+
+All 247 Flutter reader tests passed. A deployed mobile WebKit check of SN 22.59 scheduled the first three lines in each language mode without gaps or master requests. First scheduling took 545 ms for Pāḷi, 524 ms for English and 867 ms interleaved. These are individual unthrottled runs. The test intercepts network requests and verifies live packet hashes. These measurements cannot detect audible cut artefacts.
+
+```sh
+FIXTURE=sn22_59 SENTENCES=3 node tools/audio/check-slow.mjs --live --compact
+node tools/audio/check-offline-start.mjs --live --replay --compact --webkit
+```
+
+The deployment audit found 450 groups missing compressed variants across 53 of 56 published documents. Delivery-only queue jobs converted those groups using the current timing release. After the queue drained, all 555 populated groups had Opus variants. Their master hashes matched the ordinary API, and 2,798 packet entries matched the number of expected lines, totaling 312,441,600 samples. This measures published coverage only. Provider attempts remained at 68.
+
+The first three English lines of SN 1.7, SN 1.8 and SN 1.9 played from the deployed compressed variants without a PCM fetch. SN 22.59 replayed the first two Pāḷi clips in a new offline WebKit process without network reads. The explicit PCM control passed a separate intercepted receipt replay. No sentence cuts were changed.
