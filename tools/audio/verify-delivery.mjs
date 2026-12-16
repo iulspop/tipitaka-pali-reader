@@ -1,4 +1,5 @@
-// Read only. Compare immutable GETs to the local V1 migration snapshot.
+// Read only. Default to the V1 migration snapshot. With --selector,
+// check one preferred recording per edition in a saved V2 selector.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -27,15 +28,21 @@ async function asset(id) {
   return bytes;
 }
 const full = process.argv[2] === "--all";
+const selector = process.argv[2] === "--selector";
+const documents = selector
+  ? JSON.parse(fs.readFileSync(process.argv[3])).documents
+  : index.documents;
 const objects = new Set();
 let renditions = 0,
   groups = 0,
   plans = 0,
   totalBytes = 0;
-for (const id of Object.keys(index.documents)) {
-  if (!full && process.argv[2] && !id.startsWith(process.argv[2])) continue;
+for (const id of Object.keys(documents)) {
+  assert.match(id, /^[a-f0-9]{64}$/);
+  if (!full && !selector && process.argv[2] && !id.startsWith(process.argv[2]))
+    continue;
   const { manifest } = JSON.parse(await get("/v2/documents/" + id));
-  assert.equal(manifest, index.documents[id]);
+  assert.equal(manifest, documents[id]);
   const { entries, edition } = JSON.parse(await asset(manifest));
   assert.equal(edition, id);
   plans++;
@@ -61,8 +68,21 @@ for (const id of Object.keys(index.documents)) {
   const data = await asset(entry.asset);
   const times = JSON.parse(await asset(entry.timing));
   assert(times.passages.length > 0);
-  const legacy = fs.readFileSync("build/narration/release/" + entry.asset);
-  assert(data.equals(legacy), "V1 response mismatch " + id);
+  const pcmStart = 4 + data.readUInt32BE();
+  assert(pcmStart < data.length && (data.length - pcmStart) % 2 === 0);
+  const starts = JSON.parse(data.subarray(4, pcmStart));
+  assert(Array.isArray(starts) && starts.length > 0);
+  assert(
+    starts.every(
+      (t, n) => Number.isFinite(t) && t >= 0 && (!n || t >= starts[n - 1]),
+    ),
+  );
+  assert.equal(times.seconds, entry.seconds);
+  assert.equal(times.seconds, (data.length - pcmStart) / 48000);
+  if (manifest === index.documents[id]) {
+    const legacy = fs.readFileSync("build/narration/release/" + entry.asset);
+    assert(data.equals(legacy), "V1 response mismatch " + id);
+  }
   console.log(id, i, data.length, times.seconds);
 }
 
