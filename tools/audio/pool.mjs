@@ -23,8 +23,10 @@ const overlappingJobs = `SELECT job FROM job_passages WHERE fp IN (
 )`;
 // An uncertain submission remains held until billing evidence releases
 // its job. Changing the surrounding text must not bypass that hold.
-const heldPassages = `SELECT fp FROM job_passages
-  WHERE job IN (SELECT job FROM jobs WHERE state='uncertain')`;
+// A delayed publication also prevents repurchase, but only until its
+// acknowledgement. Keep it distinct from attempts needing billing review.
+const heldPassages = `SELECT fp,state FROM job_passages JOIN jobs USING(job)
+  WHERE state='uncertain' OR (state='done' AND reason='publishing')`;
 // Private benchmarks have different lengths and delivery methods. They
 // consume real credits but must not set playback priorities or wait times.
 const recentRecordings = `SELECT chars, duration, ended-started ms FROM ledger
@@ -290,7 +292,7 @@ export class CapacityPool {
     this.clearUnclaimed(
       now,
       false,
-      ` AND job IN (SELECT job FROM job_passages WHERE fp IN (${heldPassages}))`,
+      ` AND job IN (SELECT job FROM job_passages WHERE fp IN (SELECT fp FROM (${heldPassages})))`,
     );
   }
   clearUnclaimed(now, expired, scope = "") {
@@ -410,8 +412,22 @@ export class CapacityPool {
       this.forecast = null;
     }
     this.clearUnclaimed(now, true);
+    // After the ordinary completion window, stop keeping listeners in
+    // the queue. Protect only complete groups until their release is
+    // acknowledged. A split piece cannot supply the entire parent group.
+    const delayed = this.q(
+      `UPDATE jobs SET reason='publishing'
+       WHERE state='done' AND expires<=? AND reason IS NULL
+       AND token IN (SELECT token FROM releases)
+       AND EXISTS (SELECT 1 FROM job_passages p WHERE p.job=jobs.job)
+       AND CASE WHEN json_valid(idx) THEN coalesce(json_extract(idx,'$[2]'),0)=0 ELSE 0 END
+       RETURNING job`,
+      now,
+    );
+    if (delayed.length) this.clearHeld(now);
     this.q(
-      "DELETE FROM jobs WHERE state IN ('failed','done') AND expires<=?",
+      `DELETE FROM jobs WHERE state IN ('failed','done') AND expires<=?
+       AND (reason IS NOT 'publishing' OR token NOT IN (SELECT token FROM releases))`,
       now,
     );
   }
@@ -422,7 +438,10 @@ export class CapacityPool {
       priority,
       job,
     )[0];
-    if (existing?.state === "done") return { state: "running" };
+    if (existing?.state === "done")
+      return {
+        state: existing.reason === "publishing" ? "publishing" : "running",
+      };
     if (existing?.state === "running")
       this.refreshDemand(existing, priority, now, 10000);
     if (["uncertain", "failed", "running"].includes(existing?.state))
@@ -432,11 +451,16 @@ export class CapacityPool {
       return { state: "paused" };
     if (!existing) {
       if (passages?.length) {
-        const blocked = this.q(
-          `SELECT key FROM json_each(?) WHERE value IN (${heldPassages}) ORDER BY key`,
+        const held = this.q(
+          `SELECT key,max(state='uncertain') billing FROM json_each(?)
+           JOIN (${heldPassages}) ON value=fp GROUP BY key ORDER BY key`,
           JSON.stringify(passages),
-        ).map(({ key }) => key);
-        if (blocked.length) return { state: "uncertain", blocked };
+        );
+        if (held.length)
+          return {
+            state: held.some((row) => row.billing) ? "uncertain" : "publishing",
+            blocked: held.map((row) => row.key),
+          };
       }
       // Limit outstanding distinct requests per rotating anonymous network key.
       if (
@@ -1221,6 +1245,10 @@ export class CapacityPool {
         return Response.json(await this.republish(body, now));
       case "/published":
         this.q("DELETE FROM releases WHERE token=?", body.token);
+        this.q(
+          "DELETE FROM jobs WHERE state='done' AND reason='publishing' AND token=?",
+          body.token,
+        );
         return Response.json(true);
       case "/finish":
         for (const key of this.previews.keys())

@@ -568,7 +568,7 @@ async function serve(request, env, ctx) {
         locator[2] ||
         status.blocked.includes(index - batch.start)
       )
-        return Response.json({ state: "uncertain" }, { status: 503 });
+        return Response.json({ state: status.state }, { status: 503 });
       let { start, end } = batch;
       for (const n of status.blocked) {
         const held = batch.start + n;

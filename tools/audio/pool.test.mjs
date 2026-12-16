@@ -1261,8 +1261,8 @@ test("overlap excludes only intersecting jobs, across restart, claim and publica
   );
 });
 
-test("failed, expired and abandoned publication locks cannot strand another edition", (t) => {
-  for (const phase of ["rejected", "expired", "publication"]) {
+test("failed and expired offers cannot strand another edition", (t) => {
+  for (const phase of ["rejected", "expired"]) {
     const { pool: p, restart } = fixture(t);
     p.configure({ capacity: 5, budget: null, enabled: true }, 0);
     const shared = (job) => ({ ...demand(job), passages: ["common"] });
@@ -1291,6 +1291,71 @@ test("failed, expired and abandoned publication locks cannot strand another edit
       ["second"],
     );
   }
+});
+
+test("a paid passage stays protected until its delayed publication is acknowledged", async (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 5, budget: null, enabled: true }, 0);
+  const edited = { ...demand("edited"), passages: ["shared", "different"] };
+  p.enter({ ...demand("source"), idx: "[0]", passages: ["shared"] }, 0);
+  const [ticket] = p.offer(0);
+  assert(p.claim(ticket, 1));
+  assert(p.finish(ticket, 2));
+  p.enter(edited, 27000);
+  const { receipt } = p.progress("edited", 27000);
+  assert.deepEqual(p.offer(27001), []);
+  p.expire(30003);
+  assert.deepEqual(p.offer(30003), []);
+  assert.equal(p.renew({ receipt, priority: 1 }, 30004).state, "refresh");
+
+  const q = restart();
+  q.expire(900004);
+  assert.deepEqual(q.enter(edited, 900004), {
+    state: "publishing",
+    blocked: [0],
+  });
+  assert.equal(
+    q.enter({ ...demand("independent"), passages: ["different"] }, 900004)
+      .state,
+    "waiting",
+  );
+  assert.deepEqual(
+    q.offer(900005).map((r) => r.job),
+    ["independent"],
+  );
+  assert.equal(q.status(900005).usage.attempts, 1);
+  assert.equal(q.status(900005).releases.pending, 1);
+  const ack = (token) =>
+    q.fetch(
+      new Request("https://internal/published", {
+        method: "POST",
+        body: JSON.stringify({ token }),
+      }),
+    );
+  await ack("wrong-token");
+  assert.equal(q.enter(edited, 900006).state, "publishing");
+  await ack(ticket.token);
+  await ack(ticket.token);
+  assert.equal(q.enter(edited, 900007).state, "waiting");
+  assert.equal(q.status(900007).releases.pending, 0);
+  assert.equal(
+    q.q("SELECT count(*) n FROM job_passages WHERE job='source'")[0].n,
+    0,
+  );
+});
+
+test("a partial split master does not hold the rest of the passage indefinitely", (t) => {
+  const { pool: p } = fixture(t);
+  p.enter({ ...demand("piece"), idx: "[0,0,50]", passages: ["shared"] }, 0);
+  const [ticket] = p.offer(0);
+  assert(p.claim(ticket, 1));
+  assert(p.finish(ticket, 2));
+  p.expire(30003);
+  p.enter({ ...demand("next"), idx: "[0,50,50]", passages: ["shared"] }, 30004);
+  assert.deepEqual(
+    p.offer(30005).map((r) => r.job),
+    ["next"],
+  );
 });
 
 test("a large set of overlapping waiters still admits independent work", (t) => {

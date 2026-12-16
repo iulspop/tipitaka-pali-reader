@@ -13,7 +13,18 @@ const hash = (data) => createHash("sha256").update(data).digest("hex");
 // exists only in this in-memory test Worker.
 const script = `
 import worker from "./worker.mjs";
-export { CapacityPool } from "./pool.mjs";
+import { CapacityPool as Scheduler } from "./pool.mjs";
+export class CapacityPool extends Scheduler {
+  async fetch(req) {
+    if (new URL(req.url).pathname === "/ageRelease") {
+      const {token} = await req.json();
+      this.q("UPDATE jobs SET expires=? WHERE state='done' AND token=?", Date.now()-1, token);
+      this.expire(Date.now());
+      return Response.json(true);
+    }
+    return super.fetch(req);
+  }
+}
 export default {
   async queue(batch,env){
     for(const msg of batch.messages)
@@ -303,56 +314,79 @@ test(
     // synthesis and publication messages to test the two race windows.
     await admin("configure", { capacity: 5, budget: null, enabled: true });
     tickets.splice(0); // All messages from the previous two waves were dispatched.
-    const overlapping = [];
-    for (const suffix of ["Original 2", "Edited 3"]) {
-      const raw = JSON.stringify(["Shared 1", suffix]);
-      const id = hash(raw);
-      overlapping.push(id);
-      await bucket.put("catalog/" + id, raw);
-      const block = gzipSync(
-        JSON.stringify([0, 1].map((i) => [[i, suffix, "en", 0, [[0, 0, 4]]]])),
+    for (const [common, original, edit, delayed] of [
+      ["Shared 1", "Original 2", "Edited 3", false],
+      ["Shared 4", "Original 5", "Edited 6", true],
+    ]) {
+      const overlapping = [];
+      for (const suffix of [original, edit]) {
+        const raw = JSON.stringify([common, suffix]);
+        const id = hash(raw);
+        overlapping.push(id);
+        await bucket.put("catalog/" + id, raw);
+        const block = gzipSync(
+          JSON.stringify(
+            [0, 1].map((i) => [[i, suffix, "en", 0, [[0, 0, 4]]]]),
+          ),
+        );
+        const archive = await save(block);
+        const shard = await save({
+          archive,
+          plans: {
+            [id]: { document: suffix, blocks: [[0, block.length, archive]] },
+          },
+        });
+        assert.ok(!shards[id.slice(0, 2)]);
+        shards[id.slice(0, 2)] = shard;
+      }
+      await bucket.put(
+        "private/timings/current",
+        JSON.stringify({ id: await save(shards) }),
       );
-      const archive = await save(block);
-      const shard = await save({
-        archive,
-        plans: {
-          [id]: { document: suffix, blocks: [[0, block.length, archive]] },
-        },
-      });
-      assert.ok(!shards[id.slice(0, 2)]);
-      shards[id.slice(0, 2)] = shard;
+      const [source, target] = overlapping.map((id) => "v1/" + id + "/");
+      assert.equal((await (await post(source + 0, 1)).json()).state, "offered");
+      const joining = await (await post(target + 1, 2)).json();
+      assert.equal(joining.state, "waiting");
+      assert.equal((await admin("status")).overlapWaits, 1);
+      await until(() => tickets.length === 1);
+      await dispatch(tickets.shift());
+      await until(() => tickets.length === 1);
+      assert.equal(tickets[0].kind, "release");
+      assert.equal(
+        (await (await post("v2/wait", 2, joining.receipt)).json()).state,
+        "waiting",
+      );
+      const publication = tickets.shift();
+      if (delayed) {
+        // Age only the completed source. All other receipts remain fresh.
+        await admin("ageRelease", publication);
+        assert.equal((await post("v2/wait", 2, joining.receipt)).status, 204);
+        const held = await post(target + 0, 2);
+        assert.equal(held.status, 503);
+        assert.deepEqual(await held.json(), { state: "publishing" });
+        assert.equal(tickets.length, 0);
+      } else {
+        await dispatch(publication);
+        await until(() => tickets.length === 1);
+        await dispatch(tickets.shift());
+        assert.equal((await post("v2/wait", 2, joining.receipt)).status, 204);
+        assert.equal((await post(target + "0?check=1", 2)).status, 200);
+      }
+      assert.equal((await post(target + 1, 2)).status, 202);
+      await until(() => tickets.length === 1);
+      await dispatch(tickets.shift());
+      await until(() => tickets.length === 1);
+      await dispatch(tickets.shift());
+      if (delayed) {
+        await dispatch(publication);
+        assert.equal((await post(target + "0?check=1", 2)).status, 200);
+      }
+      assert.deepEqual(calls.slice(-2), [common + "\n\n" + original, edit]);
+      assert.equal(calls.length, delayed ? 14 : 12);
+      assert.equal((await admin("status")).releases.pending, 0);
+      assert.equal((await admin("status")).overlapWaits, 0);
+      assert.equal((await post(target + "1?check=1", 2)).status, 200);
     }
-    await bucket.put(
-      "private/timings/current",
-      JSON.stringify({ id: await save(shards) }),
-    );
-    const [source, target] = overlapping.map((id) => "v1/" + id + "/");
-    assert.equal((await (await post(source + 0, 1)).json()).state, "offered");
-    const joining = await (await post(target + 1, 2)).json();
-    assert.equal(joining.state, "waiting");
-    assert.equal((await admin("status")).overlapWaits, 1);
-    await until(() => tickets.length === 1);
-    await dispatch(tickets.shift());
-    await until(() => tickets.length === 1);
-    assert.equal(tickets[0].kind, "release");
-    assert.equal(
-      (await (await post("v2/wait", 2, joining.receipt)).json()).state,
-      "waiting",
-    );
-    await dispatch(tickets.shift());
-    await until(() => tickets.length === 1);
-    await dispatch(tickets.shift());
-    assert.equal((await post("v2/wait", 2, joining.receipt)).status, 204);
-    assert.equal((await post(target + "0?check=1", 2)).status, 200);
-    assert.equal((await post(target + 1, 2)).status, 202);
-    await until(() => tickets.length === 1);
-    await dispatch(tickets.shift());
-    await until(() => tickets.length === 1);
-    await dispatch(tickets.shift());
-    assert.deepEqual(calls.slice(10), ["Shared 1\n\nOriginal 2", "Edited 3"]);
-    assert.equal((await admin("status")).releases.pending, 0);
-    assert.equal((await admin("status")).overlapWaits, 0);
-    assert.equal((await post(target + "1?check=1", 2)).status, 200);
   },
 );
 
