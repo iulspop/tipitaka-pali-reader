@@ -21,6 +21,10 @@ const overlappingJobs = `SELECT job FROM job_passages WHERE fp IN (
     OR (state='done' AND token IN (SELECT token FROM releases))
   )
 )`;
+// An uncertain submission remains held until billing evidence releases
+// its job. Changing the surrounding text must not bypass that hold.
+const heldPassages = `SELECT fp FROM job_passages
+  WHERE job IN (SELECT job FROM jobs WHERE state='uncertain')`;
 // Private benchmarks have different lengths and delivery methods. They
 // consume real credits but must not set playback priorities or wait times.
 const recentRecordings = `SELECT chars, duration, ended-started ms FROM ledger
@@ -169,6 +173,8 @@ export class CapacityPool {
     this.q(
       "CREATE TABLE IF NOT EXISTS provider_hold(id INTEGER PRIMARY KEY, cause TEXT, until_ms INTEGER)",
     );
+    // A previous version could leave overlapping offers in the queue.
+    this.clearHeld(Date.now());
     this.networks = new Map();
     this.q("INSERT OR IGNORE INTO settings VALUES(1,1,NULL,NULL,1,0)");
   }
@@ -279,10 +285,20 @@ export class CapacityPool {
         c.budget == null ? Infinity : c.budget - this.reservations.spent,
     };
   }
-  clearUnclaimed(now, expired) {
+  clearHeld(now) {
+    this.forecast = null;
+    this.clearUnclaimed(
+      now,
+      false,
+      ` AND job IN (SELECT job FROM job_passages WHERE fp IN (${heldPassages}))`,
+    );
+  }
+  clearUnclaimed(now, expired, scope = "") {
     const minute = Math.floor(now / 60000);
     const filter =
-      "state IN ('waiting','offered')" + (expired ? " AND expires<=?" : "");
+      "state IN ('waiting','offered')" +
+      (expired ? " AND expires<=?" : "") +
+      scope;
     const args = expired ? [now] : [];
     this.q(
       `INSERT INTO admissions(minute,priority,bucket,n)
@@ -367,10 +383,11 @@ export class CapacityPool {
       now,
       now - lease,
     );
-    this.q(
-      "UPDATE jobs SET owner=NULL,state='uncertain',reason='lease_expired' WHERE state='running' AND deadline<=?",
+    const lost = this.q(
+      "UPDATE jobs SET owner=NULL,state='uncertain',reason='lease_expired' WHERE state='running' AND deadline<=? RETURNING job",
       now,
     );
+    if (lost.length) this.clearHeld(now);
     this.q(
       "UPDATE jobs SET state='waiting',token=NULL WHERE state='offered' AND deadline<=?",
       now,
@@ -414,6 +431,13 @@ export class CapacityPool {
     if ((!enabled && (!existing || paused)) || remaining < chars)
       return { state: "paused" };
     if (!existing) {
+      if (passages?.length) {
+        const blocked = this.q(
+          `SELECT key FROM json_each(?) WHERE value IN (${heldPassages}) ORDER BY key`,
+          JSON.stringify(passages),
+        ).map(({ key }) => key);
+        if (blocked.length) return { state: "uncertain", blocked };
+      }
       // Limit outstanding distinct requests per rotating anonymous network key.
       if (
         this.q(
@@ -882,6 +906,9 @@ export class CapacityPool {
           : now + (state === "failed" ? 300000 : 30000),
       job,
     );
+    // Drop intersecting unpaid work before pumping. Existing receipts
+    // will refresh and can resolve a narrower unaffected run.
+    if (state === "uncertain") this.clearHeld(now);
     // Same synchronous SQLite transaction as the successful completion.
     if (state === "done" && !job.startsWith(trialRoot))
       this.q(

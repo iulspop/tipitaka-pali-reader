@@ -1479,3 +1479,63 @@ test("private benchmarks cannot supply missing public wait samples or mask stall
   assert.equal(stale.samples, 0);
   assert.deepEqual(stale.reasons, []);
 });
+
+for (const failure of ["provider_524_unknown", "lease_expired"]) {
+  test(
+    "an uncertain " +
+      failure +
+      " holds matching passages across editions and restarts",
+    (t) => {
+      const { pool: p, restart } = fixture(t);
+      p.configure({ capacity: 5, budget: null, enabled: true }, 0);
+      const original = { ...demand("first"), passages: ["x", "y"] };
+      const edit = { ...demand("edited"), passages: ["y", "z", "y"] };
+      p.enter(original, 0);
+      const [ticket] = p.offer(0);
+      assert(p.claim(ticket, 1));
+      const at = failure === "lease_expired" ? 660001 : 3;
+      p.enter(edit, at - 1);
+      const { receipt } = p.progress(edit.job, at - 1);
+      if (failure === "lease_expired") p.expire(at);
+      else assert(p.finish({ ...ticket, failure }, at));
+
+      // Test the live transition before restart can apply upgrade cleanup.
+      assert.deepEqual(p.offer(at + 1), []);
+      const q = restart();
+      assert.deepEqual(q.offer(at + 1), []);
+      assert.equal(q.renew({ receipt, priority: 1 }, at + 2).state, "refresh");
+      assert.deepEqual(q.enter(edit, at + 3), {
+        state: "uncertain",
+        blocked: [0, 2],
+      });
+      assert.equal(
+        q.enter({ ...demand("other"), passages: ["z"] }, at + 3).state,
+        "waiting",
+      );
+      const [independent] = q.offer(at + 4);
+      assert.equal(independent.job, "other");
+      assert.equal(q.status(at + 4).attempts.length, 1);
+      assert(q.reconcile({ ...ticket, decision: "confirmed_unbilled" }).ok);
+      assert.equal(q.enter(edit, at + 5).state, "waiting");
+    },
+  );
+}
+
+test("upgrade revokes overlapping legacy offers even after confirmed billing", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.enter({ ...demand("blocked"), passages: ["x"] }, 0);
+  const [source] = p.offer(1);
+  assert(p.claim(source, 2));
+  assert(p.finish({ ...source, failure: "provider_524_unknown" }, 3));
+  assert(p.reconcile({ ...source, decision: "confirmed_billed" }).ok);
+  p.enter(demand("older"), 4);
+  const [legacy] = p.offer(5);
+  p.q("INSERT INTO job_passages VALUES('older','x')");
+  const q = restart();
+  assert.equal(q.claim(legacy, 6), null);
+  assert.equal(
+    q.enter({ ...demand("next"), passages: ["x"] }, 7).state,
+    "uncertain",
+  );
+  assert.equal(q.status(7).attempts.length, 1);
+});

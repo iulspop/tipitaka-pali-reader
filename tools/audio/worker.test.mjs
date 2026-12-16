@@ -675,223 +675,271 @@ test("compatibility playback shares immutable GET cache but rechecks the selecti
   assert.equal(await (await post()).text(), "original");
 });
 
-test(
-  "two listeners receive an early group on one running receipt before final PCM",
-  { timeout: 20000 },
-  async (t) => {
-    const groups = [
-      "Dhamma Dhamma Dhamma Dhamma\n\nTeaching Teaching",
-      "Sati\n\nMindfulness",
-      "Sukha\n\nHappiness",
-    ];
-    const raw = JSON.stringify(groups);
-    const id = createHash("sha256").update(raw).digest("hex");
-    const release = Promise.withResolvers();
-    const passage = Promise.withResolvers();
-    let calls = 0;
-    const mf = new Miniflare({
-      modules: true,
-      scriptPath: "worker.mjs",
-      compatibilityDate: "2026-07-30",
-      bindings: { ELEVENLABS_API_KEY: "fake", STREAM_MAX_CHARS: "4500" },
-      durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
-      d1Databases: ["DB"],
-      r2Buckets: ["AUDIO"],
-      queueProducers: { JOBS: "jobs" },
-      queueConsumers: {
-        jobs: { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 0 },
-      },
-      outboundService: async (req) => {
-        calls++;
-        assert.match(req.url, /dialogue\/stream\/with-timestamps/);
-        const text = (await req.json()).inputs[0].text;
-        assert.equal(text, groups.join("\n\n"));
-        const split = groups[0].length + 3;
-        function frame(start, end) {
-          const characters = [...text.slice(start, end)];
-          return Buffer.from(
-            JSON.stringify({
-              audio_base64: Buffer.alloc(characters.length * 4800, 3).toString(
-                "base64",
-              ),
-              alignment: {
-                characters,
-                character_start_times_seconds: characters.map(
-                  (_, i) => (start + i) / 10,
-                ),
-              },
-            }) + "\n",
+for (const timeout of [true, false])
+  test(
+    timeout
+      ? "an unresolved provider timeout cannot be repurchased by an overlapping edition"
+      : "two listeners receive an early group on one running receipt before final PCM",
+    { timeout: 20000 },
+    async (t) => {
+      const groups = [
+        "Dhamma Dhamma Dhamma Dhamma\n\nTeaching Teaching",
+        "Sati\n\nMindfulness",
+        "Sukha\n\nHappiness",
+      ];
+      const raw = JSON.stringify(groups);
+      const id = createHash("sha256").update(raw).digest("hex");
+      const release = Promise.withResolvers();
+      const passage = Promise.withResolvers();
+      let calls = 0;
+      const submitted = [];
+      const mf = new Miniflare({
+        modules: true,
+        scriptPath: "worker.mjs",
+        compatibilityDate: "2026-07-30",
+        bindings: { ELEVENLABS_API_KEY: "fake", STREAM_MAX_CHARS: "4500" },
+        durableObjects: {
+          POOL: { className: "CapacityPool", useSQLite: true },
+        },
+        d1Databases: ["DB"],
+        r2Buckets: ["AUDIO"],
+        queueProducers: { JOBS: "jobs" },
+        queueConsumers: {
+          jobs: { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 0 },
+        },
+        outboundService: async (req) => {
+          calls++;
+          assert.match(
+            req.url,
+            timeout && calls > 1
+              ? /dialogue\/with-timestamps/
+              : /dialogue\/stream\/with-timestamps/,
           );
-        }
-        return new Response(
-          new ReadableStream({
-            async start(controller) {
-              controller.enqueue(frame(0, 36));
-              await passage.promise;
-              controller.enqueue(frame(36, split));
-              await release.promise;
-              controller.enqueue(frame(split, text.length));
-              controller.close();
-            },
-          }),
-        );
-      },
-    });
-    t.after(async () => {
-      passage.resolve();
-      release.resolve();
-      await mf.dispose();
-    });
-    const db = await mf.getD1Database("DB");
-    for (const name of [
-      "0001_audio",
-      "0002_failure",
-      "0003_catalog",
-      "0004_reusable",
-    ])
-      for (const sql of readFileSync(
-        "migrations/" + name + ".sql",
-        "utf8",
-      ).split(";"))
-        if (sql.trim()) await db.prepare(sql).run();
-    const bucket = await mf.getR2Bucket("AUDIO");
-    await bucket.put("catalog/" + id, raw);
-    // The shared group is first in the source and last in the target.
-    // The target also has an equal-length passage with different text.
-    const target = ["X".repeat(groups[0].length), groups[0]];
-    const targetRaw = JSON.stringify(target);
-    const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-    const targetId = digest(targetRaw);
-    await bucket.put("catalog/" + targetId, targetRaw);
-    const save = async (data) => {
-      const bytes = Buffer.isBuffer(data)
-        ? data
-        : Buffer.from(JSON.stringify(data));
-      const key = digest(bytes);
-      await bucket.put("private/timings/" + key, bytes);
-      return key;
-    };
-    const shards = {};
-    for (const [edition, texts] of [
-      [id, groups],
-      [targetId, target],
-    ]) {
-      const block = gzipSync(
-        JSON.stringify(
-          texts.map((_, i) => [[i, edition + ":" + i, "pi", 0, [[0, 0, 4]]]]),
-        ),
-      );
-      const archive = await save(block);
-      const shard = await save({
-        archive,
-        plans: {
-          [edition]: {
-            document: edition,
-            blocks: [[0, block.length, archive]],
-          },
+          const text = (await req.json()).inputs[0].text;
+          if (timeout) {
+            submitted.push(text);
+            await release.promise;
+            return new Response("timeout", { status: 524 });
+          }
+          assert.equal(text, groups.join("\n\n"));
+          const split = groups[0].length + 3;
+          function frame(start, end) {
+            const characters = [...text.slice(start, end)];
+            return Buffer.from(
+              JSON.stringify({
+                audio_base64: Buffer.alloc(
+                  characters.length * 4800,
+                  3,
+                ).toString("base64"),
+                alignment: {
+                  characters,
+                  character_start_times_seconds: characters.map(
+                    (_, i) => (start + i) / 10,
+                  ),
+                },
+              }) + "\n",
+            );
+          }
+          return new Response(
+            new ReadableStream({
+              async start(controller) {
+                controller.enqueue(frame(0, 36));
+                await passage.promise;
+                controller.enqueue(frame(36, split));
+                await release.promise;
+                controller.enqueue(frame(split, text.length));
+                controller.close();
+              },
+            }),
+          );
         },
       });
-      assert.ok(!shards[edition.slice(0, 2)]);
-      shards[edition.slice(0, 2)] = shard;
-    }
-    await bucket.put(
-      "private/timings/current",
-      JSON.stringify({ id: await save(shards) }),
-    );
-    await bucket.put(
-      "v2/current",
-      JSON.stringify({ version: 2, documents: {} }),
-    );
-    const post = (path, body) =>
-      mf.dispatchFetch("https://audio.test/" + path, { method: "POST", body });
-    const path = "v1/" + id + "/0";
-    const { receipt, part, previewThrough } = await (await post(path)).json();
-    assert.equal(previewThrough, 1);
-    const next = await (await post("v1/" + id + "/1")).json();
-    assert.equal(next.receipt, receipt);
-    assert.equal(next.part, groups[0].length + 2 + "-" + groups[1].length);
-    assert.equal(next.previewThrough, undefined);
-    assert.equal(part, "0-" + groups[0].length);
-    const poll = "v2/wait?part=" + part;
-    async function ready(path, token) {
-      for (let i = 0; i < 100; i++) {
-        const r = await post(path, token);
-        if (r.status === 200) return Buffer.from(await r.arrayBuffer());
-        assert([202, 204].includes(r.status), String(r.status));
-        await new Promise((resolve) => setTimeout(resolve, 35));
+      t.after(async () => {
+        passage.resolve();
+        release.resolve();
+        await mf.dispose();
+      });
+      const db = await mf.getD1Database("DB");
+      for (const name of [
+        "0001_audio",
+        "0002_failure",
+        "0003_catalog",
+        "0004_reusable",
+      ])
+        for (const sql of readFileSync(
+          "migrations/" + name + ".sql",
+          "utf8",
+        ).split(";"))
+          if (sql.trim()) await db.prepare(sql).run();
+      const bucket = await mf.getR2Bucket("AUDIO");
+      await bucket.put("catalog/" + id, raw);
+      // The shared group is first in the source and last in the target.
+      // The target also has an equal-length passage with different text.
+      const target = ["X".repeat(groups[0].length), groups[0]];
+      const targetRaw = JSON.stringify(target);
+      const digest = (bytes) =>
+        createHash("sha256").update(bytes).digest("hex");
+      const targetId = digest(targetRaw);
+      await bucket.put("catalog/" + targetId, targetRaw);
+      const save = async (data) => {
+        const bytes = Buffer.isBuffer(data)
+          ? data
+          : Buffer.from(JSON.stringify(data));
+        const key = digest(bytes);
+        await bucket.put("private/timings/" + key, bytes);
+        return key;
+      };
+      const shards = {};
+      for (const [edition, texts] of [
+        [id, groups],
+        [targetId, target],
+      ]) {
+        const block = gzipSync(
+          JSON.stringify(
+            texts.map((_, i) => [[i, edition + ":" + i, "pi", 0, [[0, 0, 4]]]]),
+          ),
+        );
+        const archive = await save(block);
+        const shard = await save({
+          archive,
+          plans: {
+            [edition]: {
+              document: edition,
+              blocks: [[0, block.length, archive]],
+            },
+          },
+        });
+        assert.ok(!shards[edition.slice(0, 2)]);
+        shards[edition.slice(0, 2)] = shard;
       }
-      assert.fail("no response for " + path);
-    }
-    const prefix = await ready(poll + "&after=0", receipt);
-    const again = await post(poll + "&after=0", receipt);
-    assert.deepEqual(Buffer.from(await again.arrayBuffer()), prefix);
-    assert.equal(again.headers.get("Content-Type"), "application/x-tpr-prefix");
-    assert.equal(prefix.length - 4 - prefix.readUInt32BE(), 36 * 4800);
-    assert.equal(
-      (await post(poll + "&after=" + prefix.length, receipt)).status,
-      202,
-    );
-    assert.equal((await post(poll, receipt)).status, 202);
-    const other = await (await post("v1/" + targetId + "/1")).json();
-    assert.notEqual(other.receipt, receipt);
-    assert.equal(other.state, "waiting");
-    assert.equal(other.part, target[0].length + 2 + "-" + groups[0].length);
-    const cross = "v2/wait?part=" + other.part;
-    assert.equal((await post(cross + "&after=0", other.receipt)).status, 202);
-    passage.resolve();
-    const early = await ready(poll, receipt);
-    const shared = await post(cross, other.receipt);
-    assert.equal(shared.status, 200);
-    assert.equal(
-      shared.headers.get("Content-Type"),
-      "application/octet-stream",
-    );
-    assert.deepEqual(Buffer.from(await shared.arrayBuffer()), early);
-    assert.equal((await post(poll, other.receipt)).status, 202);
-    assert.equal(
-      (await post(cross + "&after=100&pcm=100", other.receipt)).status,
-      202,
-    );
-    assert.equal((await post(cross, crypto.randomUUID())).status, 204);
-    assert.equal((await post("v1/" + targetId + "/1?check=1")).status, 204);
-    const delta = await post(
-      poll + "&after=" + prefix.length + "&pcm=" + 36 * 4800,
-      receipt,
-    );
-    assert.equal(
-      delta.headers.get("Content-Type"),
-      "application/x-tpr-group-delta",
-    );
-    const packet = Buffer.from(await delta.arrayBuffer());
-    assert.equal(packet.length, early.length - 36 * 4800 + 32);
-    assert.deepEqual(
-      packet.subarray(0, 32),
-      createHash("sha256").update(early).digest(),
-    );
-    const end = 36 + packet.readUInt32BE(32);
-    assert.deepEqual(
-      Buffer.concat([
-        packet.subarray(32, end),
-        prefix.subarray(4 + prefix.readUInt32BE()),
-        packet.subarray(end),
-      ]),
-      early,
-    );
-    for (const pcm of ["9999999", "33", "-2", "NaN"]) {
-      assert.deepEqual(await ready(poll + "&pcm=" + pcm, receipt), early);
-    }
-    assert.equal((await post(path + "?check=1")).status, 204);
-    assert.equal((await post(poll, crypto.randomUUID())).status, 204);
-    assert.equal((await post("v2/wait?part=0-1", receipt)).status, 202);
-    assert.equal((await post("v2/wait", receipt)).status, 202);
-    const second = await (await post(path)).json();
-    assert.equal(second.receipt, receipt);
-    assert.deepEqual(await ready(poll, second.receipt), early);
-    release.resolve();
-    assert.deepEqual(await ready(path + "?check=1"), early);
-    assert.equal(calls, 1);
-  },
-);
+      await bucket.put(
+        "private/timings/current",
+        JSON.stringify({ id: await save(shards) }),
+      );
+      await bucket.put(
+        "v2/current",
+        JSON.stringify({ version: 2, documents: {} }),
+      );
+      const post = (path, body) =>
+        mf.dispatchFetch("https://audio.test/" + path, {
+          method: "POST",
+          body,
+        });
+      const path = "v1/" + id + "/0";
+      const { receipt, part, previewThrough } = await (await post(path)).json();
+      assert.equal(previewThrough, 1);
+      const next = await (await post("v1/" + id + "/1")).json();
+      assert.equal(next.receipt, receipt);
+      assert.equal(next.part, groups[0].length + 2 + "-" + groups[1].length);
+      assert.equal(next.previewThrough, undefined);
+      assert.equal(part, "0-" + groups[0].length);
+      const poll = "v2/wait?part=" + part;
+      async function ready(path, token) {
+        for (let i = 0; i < 100; i++) {
+          const r = await post(path, token);
+          if (r.status === 200) return Buffer.from(await r.arrayBuffer());
+          assert([202, 204].includes(r.status), String(r.status));
+          await new Promise((resolve) => setTimeout(resolve, 35));
+        }
+        assert.fail("no response for " + path);
+      }
+      if (timeout) {
+        const targetPath = "v1/" + targetId + "/";
+        const waiting = await (await post(targetPath + 1)).json();
+        assert.equal(waiting.state, "waiting");
+        release.resolve();
+        async function settle(token) {
+          for (let i = 0; i < 100; i++) {
+            if ((await post("v2/wait", token)).status === 204) return;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          assert.fail("receipt still open");
+        }
+        await settle(receipt);
+        await settle(waiting.receipt);
+        const held = await post(targetPath + 1);
+        assert.equal(held.status, 503);
+        assert.deepEqual(await held.json(), { state: "uncertain" });
+        assert.deepEqual(submitted, [groups.join("\n\n")]);
+        const unrelated = await post(targetPath + 0);
+        assert.equal(unrelated.status, 202);
+        await settle((await unrelated.json()).receipt);
+        assert.deepEqual(submitted, [groups.join("\n\n"), target[0]]);
+        return;
+      }
+      const prefix = await ready(poll + "&after=0", receipt);
+      const again = await post(poll + "&after=0", receipt);
+      assert.deepEqual(Buffer.from(await again.arrayBuffer()), prefix);
+      assert.equal(
+        again.headers.get("Content-Type"),
+        "application/x-tpr-prefix",
+      );
+      assert.equal(prefix.length - 4 - prefix.readUInt32BE(), 36 * 4800);
+      assert.equal(
+        (await post(poll + "&after=" + prefix.length, receipt)).status,
+        202,
+      );
+      assert.equal((await post(poll, receipt)).status, 202);
+      const other = await (await post("v1/" + targetId + "/1")).json();
+      assert.notEqual(other.receipt, receipt);
+      assert.equal(other.state, "waiting");
+      assert.equal(other.part, target[0].length + 2 + "-" + groups[0].length);
+      const cross = "v2/wait?part=" + other.part;
+      assert.equal((await post(cross + "&after=0", other.receipt)).status, 202);
+      passage.resolve();
+      const early = await ready(poll, receipt);
+      const shared = await post(cross, other.receipt);
+      assert.equal(shared.status, 200);
+      assert.equal(
+        shared.headers.get("Content-Type"),
+        "application/octet-stream",
+      );
+      assert.deepEqual(Buffer.from(await shared.arrayBuffer()), early);
+      assert.equal((await post(poll, other.receipt)).status, 202);
+      assert.equal(
+        (await post(cross + "&after=100&pcm=100", other.receipt)).status,
+        202,
+      );
+      assert.equal((await post(cross, crypto.randomUUID())).status, 204);
+      assert.equal((await post("v1/" + targetId + "/1?check=1")).status, 204);
+      const delta = await post(
+        poll + "&after=" + prefix.length + "&pcm=" + 36 * 4800,
+        receipt,
+      );
+      assert.equal(
+        delta.headers.get("Content-Type"),
+        "application/x-tpr-group-delta",
+      );
+      const packet = Buffer.from(await delta.arrayBuffer());
+      assert.equal(packet.length, early.length - 36 * 4800 + 32);
+      assert.deepEqual(
+        packet.subarray(0, 32),
+        createHash("sha256").update(early).digest(),
+      );
+      const end = 36 + packet.readUInt32BE(32);
+      assert.deepEqual(
+        Buffer.concat([
+          packet.subarray(32, end),
+          prefix.subarray(4 + prefix.readUInt32BE()),
+          packet.subarray(end),
+        ]),
+        early,
+      );
+      for (const pcm of ["9999999", "33", "-2", "NaN"]) {
+        assert.deepEqual(await ready(poll + "&pcm=" + pcm, receipt), early);
+      }
+      assert.equal((await post(path + "?check=1")).status, 204);
+      assert.equal((await post(poll, crypto.randomUUID())).status, 204);
+      assert.equal((await post("v2/wait?part=0-1", receipt)).status, 202);
+      assert.equal((await post("v2/wait", receipt)).status, 202);
+      const second = await (await post(path)).json();
+      assert.equal(second.receipt, receipt);
+      assert.deepEqual(await ready(poll, second.receipt), early);
+      release.resolve();
+      assert.deepEqual(await ready(path + "?check=1"), early);
+      assert.equal(calls, 1);
+    },
+  );
 
 test("streaming can be narrowed or switched off without changing admission", async () => {
   const { streamEnabled } = await import("./pool.mjs");

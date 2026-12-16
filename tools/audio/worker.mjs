@@ -495,75 +495,101 @@ async function serve(request, env, ctx) {
     }
     if (found.has(index)) return playback(found.get(index));
   }
-  if (!batch.oversize) {
-    const shortWork =
-      doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500;
-    const span = missingRun(batch, index, entries, sections, shortWork);
-    if (span[0] !== batch.start || span[1] !== batch.end) {
-      passages = passages?.slice(span[0] - batch.start, span[1] - batch.start);
-      batch = batchFor(doc, index, span);
-      job = await keyFor(batch.text);
-      const ready = await read(env, job);
-      if (ready) return segment(env.AUDIO, ready, batch.offset, group.length);
-      chars = batch.text.length;
-      locator = [index, 0, 0, null, span];
+  return admit();
+  async function admit(restrictedSpan) {
+    if (!batch.oversize) {
+      const shortWork =
+        doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500;
+      const span =
+        restrictedSpan ??
+        missingRun(batch, index, entries, sections, shortWork);
+      if (span[0] !== batch.start || span[1] !== batch.end) {
+        passages = passages?.slice(
+          span[0] - batch.start,
+          span[1] - batch.start,
+        );
+        batch = batchFor(doc, index, span);
+        job = await keyFor(batch.text);
+        const ready = await read(env, job);
+        if (ready) return segment(env.AUDIO, ready, batch.offset, group.length);
+        chars = batch.text.length;
+        locator = [index, 0, 0, null, span];
+      }
     }
+    if (batch.oversize || (await read(env, "splits/" + job))) {
+      const { missing, recordings } = await resolvePieces(env, group);
+      if (!missing) return joinedSegment(env.AUDIO, recordings, group.length);
+      passages = passages?.slice(index - batch.start, index - batch.start + 1);
+      job = missing.job;
+      chars = missing.piece.text.length;
+      locator = [index, missing.piece.start, chars];
+    }
+    if (searchParams.get("check") === "1")
+      return new Response(null, { status: 204 });
+    if (!env.ELEVENLABS_API_KEY || !env.POOL)
+      return new Response(null, { status: 503 });
+    const owner = await hash(
+      env.ELEVENLABS_API_KEY +
+        ":" +
+        Math.floor(Date.now() / 86400000) +
+        ":" +
+        (request.headers.get("CF-Connecting-IP") ?? "local"),
+    );
+    // Keep the first five fields compatible with older publication workers.
+    locator[5] = selection?.etag ?? null;
+    const streaming = streamEnabled(env, id, chars) && !locator[2];
+    // Local offsets can differ across editions even for an identical passage.
+    // Only complete, unsplit batches may receive a cross-edition preview.
+    let offset = 0;
+    const parts = streaming
+      ? passages?.map((_, n) => {
+          const length = doc.groups[batch.start + n].length;
+          const part = offset + "-" + length;
+          offset += length + 2;
+          return part;
+        })
+      : undefined;
+    const status = await pool(env)("enter", {
+      job,
+      doc: id,
+      idx: JSON.stringify(locator),
+      passages,
+      parts,
+      chars,
+      priority,
+      owner,
+    });
+    if (status.blocked) {
+      // The scheduler rejected this entire input before admission. Exclude
+      // held neighbours once, then rerun the normal cache and split checks.
+      // A held target must fall back without disclosing internal positions.
+      if (
+        restrictedSpan ||
+        locator[2] ||
+        status.blocked.includes(index - batch.start)
+      )
+        return Response.json({ state: "uncertain" }, { status: 503 });
+      let { start, end } = batch;
+      for (const n of status.blocked) {
+        const held = batch.start + n;
+        if (held < index) start = Math.max(start, held + 1);
+        else end = Math.min(end, held);
+      }
+      return admit([start, end]);
+    }
+    const pending = ["waiting", "running", "offered"].includes(status.state);
+    if (
+      pending &&
+      streaming &&
+      (index + 1 < batch.end || (parts && status.state === "waiting"))
+    ) {
+      status.part = batch.offset + "-" + group.length;
+      // Only chain through groups that can stream in this batch. A waiting
+      // final group can still match an earlier group in a different batch.
+      if (index + 2 < batch.end) status.previewThrough = batch.end - 2;
+    }
+    return Response.json(status, { status: pending ? 202 : 503 });
   }
-  if (batch.oversize || (await read(env, "splits/" + job))) {
-    const { missing, recordings } = await resolvePieces(env, group);
-    if (!missing) return joinedSegment(env.AUDIO, recordings, group.length);
-    passages = passages?.slice(index - batch.start, index - batch.start + 1);
-    job = missing.job;
-    chars = missing.piece.text.length;
-    locator = [index, missing.piece.start, chars];
-  }
-  if (searchParams.get("check") === "1")
-    return new Response(null, { status: 204 });
-  if (!env.ELEVENLABS_API_KEY || !env.POOL)
-    return new Response(null, { status: 503 });
-  const owner = await hash(
-    env.ELEVENLABS_API_KEY +
-      ":" +
-      Math.floor(Date.now() / 86400000) +
-      ":" +
-      (request.headers.get("CF-Connecting-IP") ?? "local"),
-  );
-  // Keep the first five fields compatible with older publication workers.
-  locator[5] = selection?.etag ?? null;
-  const streaming = streamEnabled(env, id, chars) && !locator[2];
-  // Local offsets can differ across editions even for an identical passage.
-  // Only complete, unsplit batches may receive a cross-edition preview.
-  let offset = 0;
-  const parts = streaming
-    ? passages?.map((_, n) => {
-        const length = doc.groups[batch.start + n].length;
-        const part = offset + "-" + length;
-        offset += length + 2;
-        return part;
-      })
-    : undefined;
-  const status = await pool(env)("enter", {
-    job,
-    doc: id,
-    idx: JSON.stringify(locator),
-    passages,
-    parts,
-    chars,
-    priority,
-    owner,
-  });
-  const pending = ["waiting", "running", "offered"].includes(status.state);
-  if (
-    pending &&
-    streaming &&
-    (index + 1 < batch.end || (parts && status.state === "waiting"))
-  ) {
-    status.part = batch.offset + "-" + group.length;
-    // Only chain through groups that can stream in this batch. A waiting
-    // final group can still match an earlier group in a different batch.
-    if (index + 2 < batch.end) status.previewThrough = batch.end - 2;
-  }
-  return Response.json(status, { status: pending ? 202 : 503 });
 }
 
 async function measure(request, env) {
