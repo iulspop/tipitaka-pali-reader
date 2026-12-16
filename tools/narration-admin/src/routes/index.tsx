@@ -575,7 +575,12 @@ function Studio() {
                             <td title={a.request_id ?? a.job}>
                               {a.job.slice(6, 16)}
                             </td>
-                            <td>{fmt(a.chars)}</td>
+                            <td>
+                              {a.state === "cached" ||
+                              a.state === "not_submitted"
+                                ? "0"
+                                : fmt(a.chars)}
+                            </td>
                             <td>{a.actual ?? "—"}</td>
                             <td>{a.duration?.toFixed(1) ?? "—"} s</td>
                             <td>
@@ -585,7 +590,12 @@ function Studio() {
                                 : "—"}
                             </td>
                             <td>
-                              {a.state} {a.failure}
+                              {a.state === "not_submitted"
+                                ? "Stopped before submission"
+                                : a.state === "cached"
+                                  ? "Available from cache"
+                                  : a.state}{" "}
+                              {a.failure}
                               <Show when={a.state === "uncertain"}>
                                 <For
                                   each={[

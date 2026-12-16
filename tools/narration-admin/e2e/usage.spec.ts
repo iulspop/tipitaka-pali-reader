@@ -24,7 +24,13 @@ test("keeps UTC admission separate from rolling usage and estimated credits", as
         plans: 0,
         documents: {},
         counts: [],
-        attempts: [],
+        attempts: ["cached", "not_submitted", "done"].map((state, i) => ({
+          state,
+          started: 1000,
+          ended: 2000,
+          job: "takes/" + i,
+          chars: 1200,
+        })),
         legacy: [],
       },
     }),
@@ -33,6 +39,17 @@ test("keeps UTC admission separate from rolling usage and estimated credits", as
   await expect(
     page.getByText(/1,110 characters reserved since midnight UTC/),
   ).toContainText("Unlimited daily characters");
+  for (const label of [
+    "Available from cache",
+    "Stopped before submission",
+    "done",
+  ]) {
+    const cells = page
+      .getByRole("row")
+      .filter({ hasText: label })
+      .getByRole("cell");
+    await expect(cells.nth(2)).toHaveText(label === "done" ? "1,200" : "0");
+  }
   const cost = page.getByText(/180 reported credits/);
   await expect(cost).toContainText("Estimated additional cost of 225 credits");
   await expect(cost).toContainText("110 characters in progress");
