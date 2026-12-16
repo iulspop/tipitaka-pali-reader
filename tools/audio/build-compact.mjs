@@ -4,9 +4,17 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { encodePreview } from "./opus-preview.mjs";
-import { sentenceCuts } from "./sentence-cuts.mjs";
+import { sentencePackets } from "./opus-packets.mjs";
+import { createEncoder } from "./opus-encoder.mjs";
+const encode = process.argv.includes("--wasm")
+  ? createEncoder(
+      new WebAssembly.Module(
+        readFileSync(new URL(import.meta.resolve("@evan/opus/wasm/opus.wasm"))),
+      ),
+    )
+  : (piece) => Buffer.from(encodePreview(piece).ogg, "base64");
 const root = "build/narration/",
-  out = root + "compact/";
+  out = root + (process.argv.includes("--wasm") ? "compact-wasm/" : "compact/");
 mkdirSync(out, { recursive: true });
 const hash = (data) => createHash("sha256").update(data).digest("hex");
 function read(dir, id) {
@@ -44,29 +52,15 @@ for (const name of ["sn22_59", "sn1_1", "daily"]) {
     const times = JSON.parse(data.subarray(4, header));
     assert.equal(times.length, texts[i].length);
     const lines = map.lines.filter((r) => r[0] === i);
-    const cuts = sentenceCuts(
+    const packets = [];
+    for (const { samples, bytes } of sentencePackets(
+      encode,
       pcm,
       times,
-      lines.map((r) => r[3]),
-    );
-    const packets = [];
-    for (const [j, [, , , base, words]] of lines.entries()) {
-      const start = cuts[j],
-        end = cuts[j + 1];
-      const { edges, ogg } = encodePreview(pcm.subarray(start * 2, end * 2));
-      const offsets = Buffer.alloc(words.length * 4);
-      for (const [w, [k]] of words.entries()) {
-        const sample = Math.round(times[base + k] * 24000) - start;
-        assert(Number.isSafeInteger(sample));
-        offsets.writeInt32LE(sample, w * 4);
-      }
-      const packet = Buffer.concat([
-        Buffer.from(edges, "base64"),
-        offsets,
-        Buffer.from(ogg, "base64"),
-      ]);
-      packets.push([save(packet), end - start]);
-      compressed += packet.length;
+      lines,
+    )) {
+      packets.push([save(bytes), samples]);
+      compressed += bytes.length;
       count++;
     }
     original += data.length;

@@ -107,3 +107,27 @@ SENTENCES=10 node tools/audio/check-slow.mjs --local --compact
 FIXTURE=sn22_59 PAIR=1 OUTAGE_AT=5000 SENTENCES=9 node tools/audio/check-slow.mjs --local --compact --outage
 FIXTURE=sn22_59 PAIR=1 SENTENCES=3 node tools/audio/check-slow.mjs --local --compact --skip
 ```
+
+### Worker encoder and incremental replay
+
+The isolated WebAssembly encoder uses libopus at 64 kbps with 20 ms mono frames. It writes Ogg pages with a 312-sample pre-skip on the 48 kHz clock and trims the final page to the source duration. Miniflare and Node produced the same bytes on a test tone. The library is pinned in the audio package lockfile. Rebuilding all 520 pilot packets took 11.36 seconds locally and produced 21,541,441 bytes (82.56% below the masters). Both browser engines decoded every packet at the original length. The verifier checked 4,834 word offsets and both edges. Rebuilding through the shared packetizer reproduced both the original FFmpeg index and the separate WASM index byte for byte. Neither result establishes perceptual quality. The online pilot still uses its original FFmpeg assets.
+
+Run from the repository root. Keep the private captures and resulting audio outside deployments.
+
+```sh
+node tools/audio/build-compact.mjs --wasm
+node tools/audio/check-compact.mjs --wasm
+node tools/audio/check-incremental.mjs
+```
+
+The incremental replay sends the original 3,916-character SN 22.59 trial through the Worker’s prefix and group splitter at its recorded frame times. The first packet became available at 1.347 s. All 52 early packets matched the corresponding completed packets byte for byte. The last eight became available at completion (76.818 s). All 60 together contain the original 306.96 seconds of speech.
+
+The following transport simulation starts on the second audible packet and downloads up to three ahead. It models the same shared downstream and jitter as the browser tests. Times begin at the start of the provider trial. They exclude queue wait, admission, polling, encoding CPU, headers and client decoding. These are estimates, not observed tap latencies. The PCM comparison optimistically assumes PCM can also be split into individual audible sentences.
+
+| Mode | First two packets (bytes) | 128 kbps start | 256 kbps start | Opus MB per listening hour |
+|---|---:|---:|---:|---:|
+| Pāḷi | 66,273 | 7.148 s | 5.578 s | 30.13 |
+| English | 81,942 | 9.196 s | 7.546 s | 30.21 |
+| Both | 45,133 | 4.714 s | 3.804 s | 30.17 |
+
+Starting on one packet caused an initial stall in five of six stable Opus simulations. Two audible packets eliminated those stalls in all six, including a repeat with an interruption from second 15 to second 20. The one-packet PCM baseline used 172.8 MB per hour and stalled for 621.17 s at 128 kbps in bilingual mode. These findings support a two-line buffer for generation. Only SN 22.59 has this long-form private generation trace.

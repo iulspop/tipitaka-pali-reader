@@ -8,7 +8,8 @@ const { webkit, chromium, devices } = createRequire(
   new URL("../narration-admin/package.json", import.meta.url),
 )("@playwright/test");
 const root = "build/narration/",
-  compact = root + "compact/";
+  compact =
+    root + (process.argv.includes("--wasm") ? "compact-wasm/" : "compact/");
 const index = JSON.parse(readFileSync(compact + "index.json"));
 function read(dir, digest) {
   assert.match(digest, /^[a-f0-9]{64}$/);
