@@ -1,4 +1,4 @@
-import { trialRoot, trialDemand } from "./trials.mjs";
+import { longTrial, trialRoot, trialDemand } from "./trials.mjs";
 import { remember, matches } from "./reuse.mjs";
 import { hash, catalog } from "./catalog.mjs";
 import { candidateInput, stageCandidate } from "./candidate.mjs";
@@ -224,7 +224,25 @@ async function consume(env, ticket) {
         }))
       )
         throw Error("Already claimed");
-      let preview;
+      let preview, trace;
+      if (ticket.job === trialRoot + longTrial) {
+        const began = Date.now();
+        trace = { frames: [], groups: [] };
+        const groups = doc.groups.slice(...span);
+        const emit = earlyGroups(groups, (part, body) => {
+          trace.groups.push([Date.now() - began, part, body.byteLength]);
+        });
+        preview = async (frame) => {
+          trace.frames.push([
+            Date.now() - began,
+            frame.offset,
+            frame.pcm.length,
+            frame.first,
+            frame.starts.length,
+          ]);
+          await emit(frame);
+        };
+      }
       if (!trial && !revision && !length && env.STREAM_EDITION === claim.doc) {
         const batch = batchFor(doc, index, span);
         const groups = doc.groups.slice(batch.start, batch.end);
@@ -259,10 +277,14 @@ async function consume(env, ticket) {
         text,
         report,
         revision?.seed,
-        trial && ticket.job.endsWith("-stream"),
+        ticket.job === trialRoot + "crossing-stream",
         preview,
       );
       report.duration = take.size / 48000;
+      if (trace)
+        await env.AUDIO.put(ticket.job + "/trace", JSON.stringify(trace)).catch(
+          () => {},
+        );
     }
   } catch (error) {
     report.failure =

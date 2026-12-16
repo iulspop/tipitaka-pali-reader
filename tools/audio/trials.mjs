@@ -19,7 +19,11 @@ export const trials = {
   "daily-3": [daily, 5, 9, 1240],
   "discourse-stable": [discourse, 0, 14, 3916],
 };
+// Separate one-request authorization. Same 14 groups as discourse-stable.
+export const longTrial = "discourse-stream";
 export function trialDemand(name) {
+  if (name === longTrial)
+    return { ...trialDemand("discourse-stable"), job: trialRoot + name };
   if (typeof name !== "string" || !Object.hasOwn(trials, name)) return null;
   const [doc, start, end, chars] = trials[name];
   return {
