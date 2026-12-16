@@ -79,7 +79,7 @@ class NarrationStore {
         }
       } catch (_) {/* Retain the last verified edition during outages. */}
     }
-    final bytes = await _read(key);
+    final bytes = await _read('download-$plan') ?? await _read(key);
     if (bytes == null) return null;
     final map = jsonDecode(utf8.decode(bytes));
     return map['version'] == 2 && map['edition'] == plan
@@ -89,7 +89,9 @@ class NarrationStore {
 
   Future<List?> _entries(String plan, {int? index}) async {
     final prior = _plans[plan];
-    if (prior != null) {
+    if (prior != null && prior.offline != offline()) {
+      _plans.remove(plan);
+    } else if (prior != null) {
       final rows = await prior.rows;
       final available = index != null &&
           rows != null &&
@@ -122,10 +124,48 @@ class NarrationStore {
     return _asset(rows[index].first['asset'] as String);
   }
 
-  Future<(int, int)> download(String plan) async {
+  // A download never contacts the generation endpoint. The catalog lookup
+  // supplies only immutable assets and the current edition always wins.
+  Future<void> _fillGaps(String plan, List rows) async {
+    for (var start = 0; start < rows.length; start += 64) {
+      final end = (start + 64).clamp(0, rows.length);
+      if (rows.getRange(start, end).every((row) => row.isNotEmpty)) continue;
+      if (offline()) throw StateError('Download interrupted');
+      final r = await client
+          .get(Uri.parse('$endpoint/v2/reuse/$plan/${start ~/ 64}'))
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode == 404) {
+        return; // An older server can still supply published groups.
+      }
+      if (r.statusCode != 200) throw StateError('Lookup unavailable');
+      final page = jsonDecode(r.body);
+      final ids = page['assets'] as List;
+      if (page['edition'] != plan ||
+          page['total'] != rows.length ||
+          page['start'] != start ||
+          ids.length != end - start) {
+        throw const FormatException();
+      }
+      for (var i = start; i < end; i++) {
+        final id = ids[i - start];
+        if (rows[i].isEmpty && id != null) {
+          rows[i] = [
+            {'asset': id as String}
+          ];
+        }
+      }
+    }
+  }
+
+  Future<(int, int)> download(String plan, {int? groupCount}) async {
     _plans.remove(plan);
-    final rows = await _entries(plan);
-    if (rows == null) return (0, 0);
+    final published = await _entries(plan);
+    final total = groupCount ?? published?.length ?? 0;
+    if (published != null && published.length != total) {
+      throw const FormatException();
+    }
+    final rows = List<dynamic>.generate(total, (i) => published?[i] ?? []);
+    if (!offline() && groupCount != null) await _fillGaps(plan, rows);
     var saved = 0;
     for (final row in rows) {
       if (row.isEmpty) continue;
@@ -134,12 +174,21 @@ class NarrationStore {
       final copy = await _read(id);
       if (copy == null || sha256.convert(copy).toString() != id) {
         await _save(id, bytes, required: true);
+        final verified = await _read(id);
+        if (verified == null || sha256.convert(verified).toString() != id) {
+          throw StateError('Storage unavailable');
+        }
       }
       saved++;
     }
-    if (await _read('plan-$plan') == null) {
-      throw StateError('Storage unavailable');
+    // Publishing this separate local index is the commit point. An online
+    // refresh or incomplete replacement cannot strand the previous download.
+    if (saved > 0) {
+      final index = utf8
+          .encode(jsonEncode({'version': 2, 'edition': plan, 'entries': rows}));
+      await _save('download-$plan', index, required: true);
+      _plans.remove(plan);
     }
-    return (saved, rows.length);
+    return (saved, total);
   }
 }

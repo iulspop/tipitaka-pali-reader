@@ -285,7 +285,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       final (rows, _, _) = await narrationRows(
           corpus, location, 'en', s.variants, () => mounted);
       if (!mounted) return;
-      final (saved, total) = await narrationStore!.download(AudioPlan(rows).id);
+      final plan = AudioPlan(rows);
+      final (saved, total) = await narrationStore!
+          .download(plan.id, groupCount: plan.groups.length);
       if (mounted) {
         message(saved == 0
             ? 'No published recording available yet.'

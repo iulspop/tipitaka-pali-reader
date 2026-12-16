@@ -16,6 +16,7 @@ function checked(dir, key) {
   return bytes;
 }
 const index = JSON.parse(readFileSync(root + "release/index.json"));
+const assetIds = new Map();
 const rows = new Map(),
   texts = new Set(),
   occupied = new Set();
@@ -35,6 +36,7 @@ for (const [id, key] of Object.entries(index.documents)) {
     const fp = await fingerprint(groups[i], lines);
     if (!rows.has(fp))
       rows.set(fp, "('" + fp + "','" + id + "'," + i + ",'" + asset + "')");
+    if (!assetIds.has(fp)) assetIds.set(fp, asset);
     texts.add(groups[i]);
     occupied.add(id + "/" + i);
   }
@@ -49,7 +51,18 @@ for (let i = 0; i < values.length; i += 50)
     ";\n";
 writeFileSync(root + "reuse.sql", sql);
 console.log({ published: occupied.size, unique: rows.size });
-if (process.argv.includes("--audit")) {
+const verify = process.argv.includes("--verify-downloads");
+if (verify || process.argv.includes("--audit")) {
+  const pages = new Map(),
+    assets = new Set();
+  async function get(path) {
+    const response = await fetch(
+      "https://tpr-audio.polyanova.workers.dev/v2/" + path,
+      { redirect: "error", signal: AbortSignal.timeout(20000) },
+    );
+    assert.equal(response.status, 200, path);
+    return response;
+  }
   const { release } = JSON.parse(readFileSync(packed + "release.json"));
   const shards = JSON.parse(checked(packed, release));
   const seen = new Set(),
@@ -76,7 +89,30 @@ if (process.argv.includes("--audit")) {
         const block = checked(packed, archive).subarray(offset, offset + size);
         assert.equal(digest(block), key);
         const lines = JSON.parse(gunzipSync(block))[i % 64];
-        if (rows.has(await fingerprint(g, lines))) {
+        const fp = await fingerprint(g, lines);
+        if (rows.has(fp)) {
+          if (verify) {
+            const pageId = id + "/" + Math.floor(i / 64);
+            if (!pages.has(pageId))
+              pages.set(pageId, await (await get("reuse/" + pageId)).json());
+            const page = pages.get(pageId);
+            assert.equal(page.edition, id);
+            assert.equal(page.start, i - (i % 64));
+            assert.equal(page.total, groups.length);
+            const asset = page.assets[i % 64];
+            assert.equal(asset, assetIds.get(fp));
+            if (!assets.has(asset)) {
+              assert.equal(
+                digest(
+                  Buffer.from(
+                    await (await get("assets/" + asset)).arrayBuffer(),
+                  ),
+                ),
+                asset,
+              );
+              assets.add(asset);
+            }
+          }
           hits++;
           matches.add(id);
         } else rejected++;
@@ -84,6 +120,8 @@ if (process.argv.includes("--audit")) {
     }
   }
   console.log({
+    pages: pages.size,
+    assets: assets.size,
     plans: seen.size,
     total,
     hits,
