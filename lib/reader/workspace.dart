@@ -272,7 +272,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   late final eleven = widget.elevenFactory();
   late final narrationStore = widget.audioUrl == readerAudioUrl && managedAudio
       ? NarrationStore(widget.audioUrl, eleven.client, () => offlineSpeech,
-          compact: kIsWeb && Uri.base.queryParameters['audio'] == 'opus')
+          compact: kIsWeb && Uri.base.queryParameters['audio'] != 'pcm')
       : null;
   late final cloudAudio =
       CloudAudio(widget.audioUrl, eleven.client, store: narrationStore);
@@ -287,8 +287,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           corpus, location, 'en', s.variants, () => mounted);
       if (!mounted) return;
       final plan = AudioPlan(rows);
-      final (saved, total) = await narrationStore!
-          .download(plan.id, groupCount: plan.groups.length);
+      final (saved, total) = await narrationStore!.download(plan.id,
+          groupCount: plan.groups.length, batches: plan.groups);
       if (mounted) {
         message(saved == 0
             ? 'No published recording available yet.'

@@ -45,7 +45,7 @@ try {
   const origin = live
     ? "https://tipitaka-pali-reader.polyanova.workers.dev"
     : "http://127.0.0.1:" + port;
-  const url = origin + "/?read=sn22.59"+(compact?"&audio=opus":"");
+  const url = origin + "/?read=sn22.59"+(compact?"":"&audio=pcm");
   for (const restart of [false, true]) {
     const offline = restart && !intercept;
     let pending = false;

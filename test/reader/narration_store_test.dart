@@ -41,6 +41,76 @@ class _TrackedStore extends NarrationStore {
 }
 
 void main() {
+  for (final supported in [true, false]) {
+    test(
+        'offline download verifies Opus and falls back on unsupported decoder ($supported)',
+        () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      final cache = PackCache(dir);
+      final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ.')]);
+      final file = ByteData(972)
+        ..setUint32(0, 24000, Endian.little)
+        ..setUint32(968, 0x4f676753);
+      final files = <String, List<int>>{};
+      String add(List<int> b) {
+        final key = sha256.convert(b).toString();
+        files[key] = b;
+        return key;
+      }
+
+      final packet = add(file.buffer.asUint8List());
+      final master = add([1, 2, 3]);
+      String index(List row) => add(utf8.encode(jsonEncode({
+            'version': 2,
+            'edition': plan.id,
+            'entries': [row]
+          })));
+      var manifest = index([
+        {
+          'asset': master,
+          'opus': [
+            [packet, 24000]
+          ]
+        }
+      ]);
+      var offline = false;
+      final fetched = <String>[];
+      final client = MockClient((request) async {
+        expect(offline, isFalse);
+        final key = request.url.pathSegments.last;
+        if (key == plan.id) {
+          expect(request.url.queryParameters['audio'], 'opus');
+          return Response(jsonEncode({'manifest': manifest}), 200);
+        }
+        fetched.add(key);
+        return Response.bytes(files[key]!, 200);
+      });
+      NarrationStore open() =>
+          NarrationStore('https://test', client, () => offline,
+              compact: true, open: () async => cache);
+      Future<Float32List> decode(Uint8List bytes) async {
+        if (!supported) throw UnsupportedError('codec');
+        return Float32List(24000);
+      }
+
+      Future<(int, int)> save() =>
+          open().download(plan.id, batches: plan.groups, decoder: decode);
+      expect(await save(), (1, 1));
+      expect(fetched, [manifest, packet, if (!supported) master]);
+      manifest = index([]);
+      expect(await save(), (1, 1));
+      offline = true;
+      if (supported) {
+        final result = await CloudAudio('https://test', client,
+                store: open(), decoder: decode)
+            .playFrom(plan, 0, () => true);
+        expect(result.pcm.bytes.length, 48000);
+      } else {
+        expect(await open().downloadedGroup(plan.id, 0), [1, 2, 3]);
+      }
+    });
+  }
   test('play before publication, restart offline and reuse after publication',
       () async {
     final dir = await Directory.systemTemp.createTemp();

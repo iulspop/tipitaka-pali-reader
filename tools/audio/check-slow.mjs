@@ -36,9 +36,22 @@ const browser = await webkit.launch({
   executablePath: process.env.WEBKIT_PATH,
 });
 async function check(name, routeId, kbps, languages) {
-  const { id } = JSON.parse(readFileSync(root + name + ".json"));
-  const manifest = study?.alternate[documents[id]] ?? documents[id],
-    entries = JSON.parse(read(manifest)).entries;
+  const id =
+    process.env.LIVE_PLAN ?? JSON.parse(readFileSync(root + name + ".json")).id;
+  assert.match(id, /^[a-f0-9]{64}$/);
+  const base = "https://tpr-audio.polyanova.workers.dev/v2/";
+  const manifest = live
+    ? (await (await fetch(base + "documents/" + id + "?audio=opus")).json())
+        .manifest
+    : (study?.alternate[documents[id]] ?? documents[id]);
+  assert.match(manifest, /^[a-f0-9]{64}$/);
+  const snapshot = live
+    ? Buffer.from(
+        await (await fetch(base + "assets/" + manifest)).arrayBuffer(),
+      )
+    : read(manifest);
+  assert.equal(createHash("sha256").update(snapshot).digest("hex"), manifest);
+  const entries = JSON.parse(snapshot).entries;
   const lines = JSON.parse(
     readFileSync(root + "catalog-maps/" + id + ".json"),
   ).lines;
@@ -145,6 +158,25 @@ async function check(name, routeId, kbps, languages) {
         blocked.push(req.method() + " " + url.pathname);
         return route.abort();
       }
+      if (url.pathname === "/v2/documents/" + id) {
+        assert.equal(url.searchParams.get("audio"), compact ? "opus" : null);
+      }
+      if (live) {
+        if (index >= 0 && !ordinals.has(key)) blocked.push("master");
+        if (ordinals.has(key) && !languages.includes(ordinals.get(key).lang))
+          blocked.push("muted");
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        const data = await response.body();
+        if (key !== id)
+          assert.equal(createHash("sha256").update(data).digest("hex"), key);
+        bodies.push({
+          kind: key === id ? "selector" : key === manifest ? "manifest" : index,
+          bytes: data.length,
+          digest: key,
+        });
+        return route.fulfill({ response, body: data });
+      }
       const body =
         key === id ? Buffer.from(JSON.stringify({ manifest })) : read(key);
       if (ordinals.has(key) && !languages.includes(ordinals.get(key).lang))
@@ -159,7 +191,7 @@ async function check(name, routeId, kbps, languages) {
         bytes: body.length,
         digest: key,
       });
-      if (live) return route.continue();
+
       const job = link.add(body.length);
       while (!closed && job.left > 0 && link.pending.has(job)) {
         if (
@@ -278,7 +310,7 @@ async function check(name, routeId, kbps, languages) {
     await page.goto(
       "https://tipitaka-pali-reader.polyanova.workers.dev/?read=" +
         routeId +
-        (compact ? "&audio=opus" : "") +
+        (compact ? "" : "&audio=pcm") +
         (lock ? "" : "&audioEngine=web"),
     );
     await sleep(5000);
@@ -454,29 +486,34 @@ async function check(name, routeId, kbps, languages) {
     }
   } finally {
     closed = true;
+    if (live) await page.unrouteAll({ behavior: "wait" });
     if (persistent) await persistent.close();
     else await page.close();
   }
 }
 try {
-  for (const [name, id] of [
-    ["sn22_59", "sn22.59"],
-    ["sn1_1", "sn1.1"],
-    ["daily", ""],
-  ]) {
-    if (process.env.FIXTURE && process.env.FIXTURE !== name) continue;
-    if (process.env.PAIR) {
-      await check(name, id, 128, ["pali", "en"]);
-      continue;
-    }
-    await Promise.all(
-      (live ? [128] : [128, 256]).flatMap((rate) =>
-        [["pali"], ["en"], ["pali", "en"]].map((langs) =>
-          check(name, id, rate, langs),
+  if (process.env.LIVE_PLAN) {
+    assert(live && /^sn[0-9]+\.[0-9]+$/.test(process.env.CITATION));
+    await check(process.env.CITATION, process.env.CITATION, 128, ["en"]);
+  } else
+    for (const [name, id] of [
+      ["sn22_59", "sn22.59"],
+      ["sn1_1", "sn1.1"],
+      ["daily", ""],
+    ]) {
+      if (process.env.FIXTURE && process.env.FIXTURE !== name) continue;
+      if (process.env.PAIR) {
+        await check(name, id, 128, ["pali", "en"]);
+        continue;
+      }
+      await Promise.all(
+        (live ? [128] : [128, 256]).flatMap((rate) =>
+          [["pali"], ["en"], ["pali", "en"]].map((langs) =>
+            check(name, id, rate, langs),
+          ),
         ),
-      ),
-    );
-  }
+      );
+    }
 } finally {
   await browser.close();
 }

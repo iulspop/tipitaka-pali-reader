@@ -427,7 +427,7 @@ try {
   await page.goto(
     // This probe checks sample scheduling on the Web Audio engine.
     "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audioEngine=web" +
-      (compact ? "&audio=opus" : ""),
+      (compact ? "" : "&audio=pcm"),
   );
   const response = await script;
   const build = createHash("sha256")

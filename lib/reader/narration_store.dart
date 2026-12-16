@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import 'compact_audio.dart';
+import 'eleven.dart' show GeorgeBatch;
 import 'pack_cache_io.dart' if (dart.library.js_interop) 'pack_cache_web.dart';
 
 typedef _Asset = ({Uint8List bytes, bool saved});
@@ -328,13 +330,51 @@ class NarrationStore {
     return true;
   }
 
-  Future<(int, int)> download(String plan, {int? groupCount}) async {
+  // Confirm that this browser can actually play each packet before making
+  // an offline promise. Unsupported codecs use the existing master path.
+  Future<bool> _savePackets(
+      List packets, GeorgeBatch batch, OpusDecoder? decoder,
+      {bool localOnly = false}) async {
+    final positions = batch.positions.toList();
+    if (packets.isEmpty || packets.length != positions.length) return false;
+    for (var i = 0; i < packets.length; i++) {
+      if (packets[i] case [String id, int samples]) {
+        if (!_digest.hasMatch(id) || samples < 480 || samples > 2880000) {
+          return false;
+        }
+        final bytes = localOnly
+            ? await _verifiedCopy(id)
+            : await packet(id, samples, Completer<void>());
+        if (bytes == null) return false;
+        try {
+          await decodeSentence(batch, positions[i], bytes, samples,
+              decoder: decoder);
+        } catch (_) {
+          return false;
+        }
+        if (!localOnly && await _verifiedCopy(id) == null) {
+          throw StateError('Storage unavailable');
+        }
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<(int, int)> download(String plan,
+      {int? groupCount,
+      List<GeorgeBatch>? batches,
+      OpusDecoder? decoder}) async {
     // An explicit download is also a user-initiated retry.
     _retryAt = null;
     _plans.remove(plan);
     final published = await _entries(plan);
     if (!_offline() && offline()) throw StateError('Download interrupted');
     final total = groupCount ?? published?.length ?? 0;
+    if (batches != null && batches.length != total) {
+      throw const FormatException();
+    }
     if (published != null && published.length != total) {
       throw const FormatException();
     }
@@ -355,6 +395,15 @@ class NarrationStore {
       final row = rows[i];
       if (row.isEmpty) {
         if (prior == null || prior.length != total) continue;
+        if (prior[i] case [{'opus': List packets}, ...]
+            when compact && batches != null) {
+          if (await _savePackets(packets, batches[i], decoder,
+              localOnly: true)) {
+            rows[i] = prior[i];
+            saved++;
+            continue;
+          }
+        }
         if (prior[i] case [{'asset': String id}, ...]) {
           if (_digest.hasMatch(id) && await _verifiedCopy(id) != null) {
             rows[i] = [
@@ -364,6 +413,13 @@ class NarrationStore {
           }
         }
         continue;
+      }
+      if (row case [{'opus': List packets}, ...]
+          when compact && batches != null) {
+        if (await _savePackets(packets, batches[i], decoder)) {
+          saved++;
+          continue;
+        }
       }
       final id = row.first['asset'] as String;
       final bytes = (await _asset(id)).bytes;
