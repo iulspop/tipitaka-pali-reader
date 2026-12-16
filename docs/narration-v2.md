@@ -914,3 +914,11 @@ Reader commit `fbaaed8` reached 100% on Cloudflare version `d0ca2043-8995-4d62-a
 - Run `node tools/audio/check-buffer.mjs --live` for SN 22.59. The muted WebKit sample scheduled Pāḷi in 474 ms, English in 361 ms and both in 391 ms, with zero measured scheduling gaps or writes. Usage remained at 23 attempts and 22,420 reported credits. Physical iPhone playback still needs verification.
 
 Roll back only the reader to `1ccfdf25-0d37-473a-9479-bb937886d0f0` if necessary. The older build ignores the additional local entries.
+
+### Opening a saved link after a browser restart
+
+Reader `2938c6f` is at 100% on Cloudflare version `7a5cbd61-f021-4aea-b148-ab7972472e39`. Same-origin root navigations with a query try the network first and fall back to the cached shell. Flutter receives the original reading parameters. The worker also precaches playback controls so they can appear for the first time offline. The first unversioned worker request during rollout returned a different digest. Subsequent checks of both the bare and versioned worker matched SHA-256 `3f69be8f6e580d4b0f7cab30d72ebfe2f3137ffac96e5ada1a634d3c6e2d1b7b`.
+
+Run `node tools/audio/check-offline-start.mjs` after building the reader and staging the migration fixtures. Repeat with `--live` to use the deployed web shell. Both tests supply existing SN 22.59 audio from disk through intercepted GET requests and use the reader's Download action. They close Chromium, reopen the profile offline, navigate to a previously unvisited query for that discourse and tap Listen. The local test also stops the HTTP server. Before the change, the new query timed out and an exact revisit could lose the controls. Both fixed runs scheduled 1.80 and 6.04 second buffers without page errors. The optional Roboto font and online catalog refreshes were unavailable. Generation attempts held at 23.
+
+This covers mobile Chromium emulation with muted output. It requires a prior online visit, downloaded audio and retained site data. It does not establish iPhone behavior. For rollback restore reader `d0ca2043-8995-4d62-ae4c-e54192943bd2` and reload online to update the worker.
