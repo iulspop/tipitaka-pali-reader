@@ -1,6 +1,7 @@
 // Exercise the Flutter speech loop with a real cached group after a gap.
 // Intercept every audio request and block all other writes.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -25,6 +26,8 @@ try {
   const page = await browser.newPage();
   const requests = [];
   const restart = process.argv.includes("--restart");
+  const outage = process.argv.includes("--outage");
+  assert(!(outage && restart));
   let online = restart;
   page.on("pageerror", (error) => console.log(error.message));
   await page.route("**/*", async (route) => {
@@ -32,6 +35,13 @@ try {
     const url = new URL(request.url());
     if (url.hostname === "tpr-audio.polyanova.workers.dev") {
       requests.push(request.method() + " " + url.pathname);
+      if (outage) {
+        const headers = { "Access-Control-Allow-Origin": "*" };
+        if (request.method() === "GET")
+          return route.fulfill({ headers, status: 404 });
+        if (url.search !== "?check=1") requests.push("unexpected admission");
+        return route.fulfill({ headers, status: 502 });
+      }
       if (online) {
         const headers = { "Access-Control-Allow-Origin": "*" };
         if (url.pathname === "/v2/documents/" + plan)
@@ -72,9 +82,18 @@ try {
       return result;
     };
   });
+  const script = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/main.dart.js",
+  );
   await page.goto(
     "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
   );
+  const build = createHash("sha256")
+    .update(await (await script).body())
+    .digest("hex");
+  console.log({ build });
+  if (process.env.EXPECT_READER_SHA256)
+    assert.equal(build, process.env.EXPECT_READER_SHA256);
   if (restart) {
     await page.waitForTimeout(5000);
     await page.touchscreen.tap(280, 575);
@@ -134,7 +153,14 @@ try {
     await page.evaluate(() => window.playback[0]),
     restart ? "recording" : "device",
   );
-  assert.deepEqual(requests, ["GET /v2/documents/" + plan]);
+  if (outage) {
+    assert.deepEqual(requests.slice(0, 3), [
+      "GET /v2/documents/" + plan,
+      "POST /v1/" + plan + "/0",
+      "POST /v1/" + plan + "/1",
+    ]);
+    assert(!requests.includes("unexpected admission"));
+  } else assert.deepEqual(requests, ["GET /v2/documents/" + plan]);
 } finally {
   await browser.close();
 }

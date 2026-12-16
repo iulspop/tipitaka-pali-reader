@@ -704,6 +704,31 @@ void main() {
     await tester.pump(const Duration(minutes: 6));
     expect(paths, ['/v1/${plan.id}/0', '/v1/${plan.id}/0', '/v2/wait']);
   });
+  test(
+      'an ambiguous admission never resubmits and a later cache hit still plays',
+      () async {
+    final plan = twoGroups();
+    var admissions = 0, probes = 0;
+    final audio = CloudAudio('https://test', MockClient((request) async {
+      if (request.url.query == 'check=1') {
+        probes++;
+        if (probes == 3) return recording(plan.groups.last.text);
+        return Response('', 204);
+      }
+      admissions++;
+      return Response('', 502);
+    }));
+    for (final pos in [0, 2]) {
+      await expectLater(audio.playFrom(plan, pos, () => true, prefetch: false),
+          throwsA(isA<AudioGap>()));
+      expect(audio.cacheOnly, isTrue);
+    }
+    final ready = await audio.playFrom(plan, 2, () => true, prefetch: false);
+    expect(ready.batch, same(plan.groups.last));
+    expect(admissions, 1);
+    expect(probes, 3);
+  });
+
   for (final status in [429, 503]) {
     test(
         'a $status hold permits later cache hits and suppresses new admissions until restart',

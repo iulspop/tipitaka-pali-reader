@@ -196,6 +196,21 @@ class NarrationStore {
     return _digest.hasMatch(id) ? _verifiedCopy(id) : null;
   }
 
+  // Recovery is local only. A broken download must not hide a later
+  // verified playback of this exact edition and group.
+  Future<Uint8List?> savedGroup(String plan, int index) async {
+    for (final key in ['download-$plan', 'plan-$plan']) {
+      final rows = await _localEntries(plan, key);
+      if (rows == null || index >= rows.length) continue;
+      if (rows[index] case [{'asset': String id}, ...]) {
+        if (!_digest.hasMatch(id)) continue;
+        final bytes = await _verifiedCopy(id);
+        if (bytes != null) return bytes;
+      }
+    }
+    return _played(plan, index);
+  }
+
   Future<Uint8List?> group(String plan, int index) async {
     final rows = await _entries(plan, index: index);
     if (rows == null || index >= rows.length || rows[index].isEmpty) {

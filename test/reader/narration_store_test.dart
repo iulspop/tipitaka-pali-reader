@@ -404,6 +404,73 @@ void main() {
     expect(await mixed.group(plan.id, 1), files[b]);
     expect(requests, isEmpty);
   });
+  for (final status in [404, 429, 500, 502, 503]) {
+    test('HTTP $status preserves local audio beyond gaps without new paid work',
+        () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      final cache = PackCache(dir);
+      final plan = AudioPlan([
+        for (var i = 1; i <= 4; i++) Passage(Place('SN', i), 'dhamma ' * 40)
+      ]);
+      final size = plan.groups.first.text.length;
+      final header =
+          utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+      Uint8List take(int sample) => Uint8List.fromList([
+            ...(ByteData(4)..setUint32(0, header.length)).buffer.asUint8List(),
+            ...header,
+            ...List.filled(480 * size, sample)
+          ]);
+      final bytes = take(1), digest = sha256.convert(bytes).toString();
+      await cache.put('audio-$digest', bytes);
+      await cache.put(
+          'audio-download-${plan.id}',
+          utf8.encode(jsonEncode({
+            'version': 2,
+            'edition': plan.id,
+            'entries': [
+              [],
+              [
+                {'asset': digest}
+              ],
+              [
+                {'asset': 'a' * 64}
+              ],
+              []
+            ]
+          })));
+      await cache.put('audio-${'a' * 64}', take(3)); // Digest mismatch.
+      var recovered = false;
+      final calls = <String>[];
+      final client = MockClient((r) async {
+        if (r.method == 'GET') return Response('', 404);
+        calls.add('${r.url.pathSegments.last}?${r.url.query}');
+        if (recovered) return Response.bytes(take(4), 200);
+        if (r.url.path.endsWith('/3')) return Response.bytes(take(5), 200);
+        return Response('', status);
+      });
+      final store = NarrationStore('https://test', client, () => false,
+          open: () async => cache);
+      await store.rememberPlayback(plan.id, 2, take(2));
+      final audio = CloudAudio('https://test', client, store: store)
+        ..beginPlayback();
+      Future<int> play(int index) async =>
+          (await audio.playFrom(plan, index * 2, () => true, prefetch: false))
+              .pcm
+              .bytes
+              .first;
+      await expectLater(play(0), throwsA(isA<AudioGap>()));
+      expect(audio.cacheOnly, isTrue);
+      expect(await play(1), 1);
+      expect(await play(2), 2);
+      expect(await play(3), 5);
+      expect(calls, ['0?check=1', '1?check=1', '2?check=1', '3?check=1']);
+      recovered = true;
+      audio.beginPlayback();
+      expect(await play(1), 4);
+      expect(audio.cacheOnly, isFalse);
+    });
+  }
   for (final failure in ['pointer', 'asset', 'cache probe', 'wait']) {
     test(
         'lost connection at $failure recovers saved takes and rechecks on demand',

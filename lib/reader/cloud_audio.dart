@@ -133,6 +133,7 @@ class _CloudClip {
   bool missed = false;
   bool generating = false;
   bool ready = false;
+  bool recovered = false;
   Object? selection;
   bool prefetched = false;
   String? waiting;
@@ -435,16 +436,19 @@ class CloudAudio {
               wakeOnPromotion: canPromote && queued && receipt != null);
           continue;
         }
-        if (response.statusCode == 404) {
-          throw const ElevenError(
-              'George is not available for this edition yet.');
+        if (response.statusCode != 200) {
+          // An ambiguous failure must not lead to another admission. Still
+          // allow saved playback and cache probes for subsequent passages.
+          if (clip.current()) _generationPaused = true;
+          throw const AudioGap('George is temporarily unavailable.');
         }
-        if (response.statusCode != 200) break;
         var data = response.bodyBytes;
         final type = response.headers['content-type'];
         if (type == 'application/x-tpr-group-delta' ||
             type == 'application/x-tpr-prefix-delta') {
-          if (ticket == null || !resume) break;
+          if (ticket == null || !resume) {
+            throw const FormatException('Unexpected narration delta');
+          }
           final restored = _resumePreview(data, previous);
           if (restored == null) {
             resume = false;
@@ -488,24 +492,33 @@ class CloudAudio {
         }
         return recording;
       }
-    } on ElevenError {
-      rethrow;
     } catch (error) {
+      if (error is ElevenError && error is! AudioGap) rethrow;
+      if (!clip.current() || clip.fallback.isCompleted) {
+        throw const ElevenError('Playback stopped.');
+      }
       final library = store;
-      if (library != null && library.disconnected(error)) {
-        // Losing the network can strand an older download behind a newer
-        // manifest. Reopen the local selection before using device speech.
+      final lost = library?.disconnected(error) ?? false;
+      if (!lost && error is! AudioGap) _generationPaused = true;
+      // Never splice a different performance into a playing prefix. Keep
+      // explicit downloads separate from the current online selection.
+      if (library != null && !clip.started && clip.partial == null) {
         try {
-          final bytes = await library.group(plan.id, group);
-          if (bytes != null) return decode(bytes);
+          final saved = await library.savedGroup(plan.id, group);
+          if (saved != null && clip.current() && !clip.fallback.isCompleted) {
+            final recording = decode(saved);
+            clip.recovered = true;
+            clip.missed = false;
+            return recording;
+          }
         } catch (_) {
           // Missing, corrupt or evicted local recording.
         }
-        throw const OfflineAudioGap();
       }
-      // Avoid exposing networking and decoder details to the listener.
+      if (lost) throw const OfflineAudioGap();
+      if (error is AudioGap) rethrow;
+      throw const AudioGap('George is temporarily unavailable.');
     }
-    throw const ElevenError('George is temporarily unavailable.');
   }
 
   _CloudClip _get(AudioPlan plan, int group, bool Function() current,
@@ -531,7 +544,7 @@ class CloudAudio {
             .7 * _networkSeconds + .3 * timer.elapsedMilliseconds / 1000;
       }
       clip.waiting = null;
-      clip.selection = store?.selection(plan.id);
+      clip.selection = clip.recovered ? null : store?.selection(plan.id);
       clip.ready = true;
       clip.generating = false;
     }, onError: (Object error) {
