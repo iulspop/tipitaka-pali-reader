@@ -19,6 +19,8 @@ const replay = process.argv.includes("--replay");
 assert(!(slowProbe && (slow || miss)));
 const intercept = slow || miss || slowProbe;
 const live = process.argv.includes("--live");
+const compact=process.argv.includes("--compact");
+if(compact)assert(live && replay && !intercept);
 const server = live
   ? null
   : spawn(
@@ -43,7 +45,7 @@ try {
   const origin = live
     ? "https://tipitaka-pali-reader.polyanova.workers.dev"
     : "http://127.0.0.1:" + port;
-  const url = origin + "/?read=sn22.59";
+  const url = origin + "/?read=sn22.59"+(compact?"&audio=opus":"");
   for (const restart of [false, true]) {
     const offline = restart && !intercept;
     let pending = false;
@@ -127,6 +129,7 @@ try {
         const read = (name) => readFileSync("build/narration/release/" + name);
         const headers = { "Access-Control-Allow-Origin": "*" };
         if (route.request().method() !== "GET") return route.abort();
+        if(compact)return route.continue();
         const key = path.split("/").pop();
         if (path.startsWith("/v2/documents/"))
           return route.fulfill({
@@ -169,6 +172,14 @@ try {
         (await (await caches.open("tpr-packs-v1")).keys()).map(r => r.url));
       assert(keys.some(k => k.includes("audio-plan-9e5095421a81")));
       assert(!keys.some(k => k.includes("audio-download-")));
+      if(compact){
+        const root="build/narration/compact/";
+        const index=JSON.parse(readFileSync(root+"index.json"));
+        const variant=index.alternate["3cf5ee3f03174c33d4b410df366d504f19719fcd9da5936500acf451d2565199"];
+        const first=JSON.parse(readFileSync(root+variant)).entries[0][0];
+        for(const ordinal of [0,2])assert(keys.some(k=>k.endsWith("audio-"+first.opus[ordinal][0])));
+        assert(!keys.some(k=>k.endsWith("audio-"+first.asset)));
+      }
     } else if (!restart) {
       await page.touchscreen.tap(326, 619);
       await page.waitForTimeout(600);

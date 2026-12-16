@@ -44,3 +44,52 @@ node tools/audio/check-script-study.mjs
 ```
 
 The builder uses the frozen local catalogs and private take metadata and PCM blocks. It reuses the local answer key when present. Do not include these files in a reader deployment. Both mobile Chromium and WebKit profiles played all eight focus clips offline, fit the viewport and exported a test score sheet. The Worker suite passed 121 tests, dashboard 14 unit and 14 browser tests. Browser checks verify mechanics only. Pronunciation requires listening review.
+
+## Opt-in web pilot
+
+Append `audio=opus` to the reader query for [SN 1.1](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn1.1&audio=opus) or [SN 22.59](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59&audio=opus). For Daily Chanting, open the library with the flag still set and choose Daily Chanting. Remove the flag and reload for the regular reader. Existing recordings and the provider's generation recipe are unchanged.
+
+Each optional manifest carries one digest and sample count per spoken line in the preferred asset. A line may contain more than one grammatical sentence. Each digest covers the original sample count, two 10 ms PCM edges, signed 24 kHz word positions relative to that cut and a mono Opus stream. Decode at 24 kHz, restore 5 ms exactly at either edge and blend over the next 5 ms. Verify digest and length before use. On an unsupported decoder, corrupt packet or absent variant, use the existing master path. Playback queues only audible lines, using the original text offsets for highlighting. The reader retains up to eight sentence futures in memory, with verified immutable assets in the existing device cache.
+
+The first two-line strategy produced one 1,404 ms gap during SN 1.1 because its third line runs for 9.28 seconds. The revised reader measures the first packet's download and decode cost per second of audio, then compares the next two estimated arrivals with their playback deadlines. It waits up to five seconds for the predicted deficit while already requesting subsequent speech. Later lookahead is two or three audible lines based on observed transfer time, playback rate and buffered duration.
+
+### Local results on 16 December
+
+The offline package audit decoded all 520 packets in mobile Chromium and WebKit profiles at the correct sample lengths and checked 4,834 word starts and both original edge ranges. The three manifests reduced preferred audio bodies from 123,533,723 to 22,723,940 bytes (81.61%). This counts repeated references and timing data in the packets, excluding manifests, network headers and TLS. Two local builds produced identical manifest digests. These checks do not prove subjective equivalence.
+
+The same 18 emulated fresh-device cases as the baseline each scheduled five audible lines with no muted audio downloads, fallback or writes. These measurements cover 72 transitions at 1×. They are browser scheduling measurements, not physical playback or complete sessions.
+
+| Shared downstream | Runs | Startup range | Median | Payload at startup | Gaps |
+|---|---:|---:|---:|---:|---:|
+| 128 kbps | 9 | 5.14–7.28 s | 6.44 s | 61,269–104,800 B | 0 |
+| 256 kbps | 9 | 1.74–4.09 s | 3.30 s | 36,296–104,800 B | 0 |
+
+A persistent mobile WebKit profile replayed cached bilingual SN 22.59 after reloading in 175 ms with one selector request. After another reload with networking disabled before pressing Play, it scheduled in 88 ms with zero requests. Ephemeral WebKit did not preserve the cache reliably across navigation. This check assumes the reader page has loaded already.
+
+### Reproduction and rollback
+
+Use the frozen migration snapshot, catalog groups, timing maps, FFmpeg with libopus, and the local Flutter web build. No paid synthesis is involved.
+
+```sh
+node tools/audio/build-compact.mjs
+node tools/audio/check-compact.mjs
+python3 tools/audio/publish.py --compact
+SENTENCES=5 node tools/audio/check-slow.mjs --local --compact
+FIXTURE=sn22_59 PAIR=1 SENTENCES=3 node tools/audio/check-slow.mjs --local --compact --repeat
+```
+
+Only publish after checking that each source digest still identifies a public preferred manifest. The pilot release is `76334ccc5f466ef300b281953b910585441f9f6d8d7801f9a712ed157f323e74`. All 512 distinct objects passed remote readback. For subsequent releases, save the prior `v2/opus-current` before running `python3 tools/audio/publish.py --compact --upload --activate RELEASE_DIGEST`. The optional lookup is keyed by the current master manifest digest. Any published change disables its previous variant. To disable the pilot globally, replace only `v2/opus-current` with an empty JSON object and check that the plain and flagged selector responses agree. Retain immutable assets and `v2/current`. Existing sessions may retain their current selection until refresh. Explicit downloads, native playback and incremental generation still use the existing PCM path.
+
+### Deployment checks
+
+Cloudflare routed 100% of requests to audio `a2d4f603-f8ae-48f7-a229-9bbf4eec210e` and reader `0ea70945-1bf2-465f-acc6-88373c0d19ec`. Only the query flag opts into compressed playback. The three live alternate manifests matched the local bytes, the regular selectors retained their original digests, and the live JavaScript and service worker matched the build. For code rollback the preceding reader was `2289c9b3-609a-4097-bae3-5bbd44ddb7ac` and audio was `4280a93f-40f5-4fdb-a24e-b5d81def7297`.
+
+A first unthrottled SN 22.59 check saw the first asset requested but no Web Audio event for its initial Pāḷi line. The original probe could not detect playback via the HTML media element. The revised probe observes both APIs and checks the actual sample lengths in order. A complete rerun scheduled the expected three opening lines in all nine combinations of document and language in 331–984 ms with zero measured gaps. All nine used Web Audio. The first discrepancy remains unexplained. The regular SN 22.59 control passed in all three modes. A fresh mobile WebKit process launched offline using the service worker, then scheduled the expected 1.80 and 6.04 second Pāḷi clips in 139 ms with no narration requests and no master in the device cache.
+
+```sh
+SENTENCES=3 node tools/audio/check-slow.mjs --compact --live
+node tools/audio/check-offline-start.mjs --webkit --live --replay --compact
+node tools/audio/check-buffer.mjs --live
+```
+
+The Flutter reader suite passed 240 tests including FFmpeg, and the audio suite passed 121 tests. The ledger stayed at 30 attempts and 23,870 reported credits during the playback pilot. The throttled tests use intercepted audio GETs. The live checks use real GETs without network shaping. No physical phone was tested.

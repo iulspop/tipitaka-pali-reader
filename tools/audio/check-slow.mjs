@@ -11,11 +11,20 @@ const { webkit, devices } = createRequire(
   new URL("../narration-admin/package.json", import.meta.url),
 )("@playwright/test");
 const root = "build/narration/";
+const live = process.argv.includes("--live");
+const repeat = process.argv.includes("--repeat");
+const compact = process.argv.includes("--compact");
+if (live) assert(compact && !process.argv.includes("--outage"));
+const study = compact
+  ? JSON.parse(readFileSync(root + "compact/index.json"))
+  : null;
 const documents = JSON.parse(
   readFileSync(root + "release/index.json"),
 ).documents;
 function read(hash) {
-  const bytes = readFileSync(root + "release/" + hash);
+  const bytes = readFileSync(
+    root + (study?.objects[hash] ? "compact/" : "release/") + hash,
+  );
   assert.equal(createHash("sha256").update(bytes).digest("hex"), hash);
   return bytes;
 }
@@ -24,14 +33,43 @@ const browser = await webkit.launch({
 });
 async function check(name, routeId, kbps, languages) {
   const { id } = JSON.parse(readFileSync(root + name + ".json"));
-  const manifest = documents[id],
+  const manifest = study?.alternate[documents[id]] ?? documents[id],
     entries = JSON.parse(read(manifest)).entries;
-  const page = await browser.newPage({
+  const lines = JSON.parse(
+    readFileSync(root + "catalog-maps/" + id + ".json"),
+  ).lines;
+  const ordinals = new Map();
+  const wanted = [];
+  if (compact)
+    for (const [i, row] of entries.entries()) {
+      if (!row.length) break;
+      const group = lines.filter((l) => l[0] === i);
+      for (const [j, [digest, samples]] of row[0].opus.entries()) {
+        const lang = group[j][2] === "pi" ? "pali" : "en";
+        ordinals.set(digest, { i, lang });
+        if (languages.includes(lang)) wanted.push({ digest, samples });
+      }
+    }
+  const options = {
     ...devices["iPhone 13"],
     viewport: { width: 369, height: 654 },
     deviceScaleFactor: 1,
     serviceWorkers: "block",
-  });
+  };
+  // Ephemeral WebKit can discard CacheStorage on navigation.
+  const persistent = repeat
+    ? await webkit.launchPersistentContext("", {
+        ...options,
+        executablePath: process.env.WEBKIT_PATH,
+      })
+    : null;
+  const page = persistent
+    ? persistent.pages()[0]
+    : await browser.newPage(options);
+  if (process.env.DEBUG_LINK) {
+    page.on("pageerror", (e) => console.warn(e.message));
+    page.on("console", (m) => console.warn(m.text().slice(0, 160)));
+  }
   const link = new SlowLink(kbps, {
     outage: process.argv.includes("--outage") ? [3000, 8000] : [],
   });
@@ -54,7 +92,9 @@ async function check(name, routeId, kbps, languages) {
         return route.continue();
       }
       const key = url.pathname.split("/").at(-1);
-      const index = entries.findIndex((row) => row[0]?.asset === key);
+      const index =
+        ordinals.get(key)?.i ??
+        entries.findIndex((row) => row[0]?.asset === key);
       if (
         !start ||
         req.method() !== "GET" ||
@@ -67,12 +107,20 @@ async function check(name, routeId, kbps, languages) {
       }
       const body =
         key === id ? Buffer.from(JSON.stringify({ manifest })) : read(key);
+      if (ordinals.has(key) && !languages.includes(ordinals.get(key).lang))
+        blocked.push("muted");
+      if (compact && index >= 0 && !ordinals.has(key)) blocked.push("master");
       advance();
-      const job = link.add(body.length);
+      if (process.env.DEBUG_LINK)
+        console.warn(Math.round(link.time), key.slice(0, 7), body.length);
+
       bodies.push({
         kind: key === id ? "selector" : key === manifest ? "manifest" : index,
         bytes: body.length,
+        digest: key,
       });
+      if (live) return route.continue();
+      const job = link.add(body.length);
       while (!closed && job.left > 0) {
         await sleep(20);
         advance();
@@ -89,6 +137,26 @@ async function check(name, routeId, kbps, languages) {
     await probe(page, languages);
     await page.addInitScript(() => {
       window.deviceCalls = [];
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function (...args) {
+        if (this.src.startsWith("data:audio/wav;base64,")) {
+          const d = (atob(this.src.split(",")[1]).length - 44) / 48000;
+          if (d > 0.05) {
+            this.volume = 0;
+            this.addEventListener(
+              "playing",
+              () =>
+                window.starts.push({
+                  media: true,
+                  scheduledAt: performance.now(),
+                  d,
+                }),
+              { once: true },
+            );
+          }
+        }
+        return play.apply(this, args);
+      };
       const speak = speechSynthesis.speak.bind(speechSynthesis);
       speechSynthesis.speak = (u) => {
         window.deviceCalls.push(performance.now());
@@ -132,7 +200,9 @@ async function check(name, routeId, kbps, languages) {
         );
       });
     await page.goto(
-      "https://tipitaka-pali-reader.polyanova.workers.dev/?read=" + routeId,
+      "https://tipitaka-pali-reader.polyanova.workers.dev/?read=" +
+        routeId +
+        (compact ? "&audio=opus" : ""),
     );
     await sleep(5000);
     const before = await page.evaluate(() => performance.now());
@@ -148,18 +218,42 @@ async function check(name, routeId, kbps, languages) {
         if (e.name !== "TimeoutError") throw e;
       });
     advance();
+    const startupBytes = Math.round(link.bytes);
+    const target = Number(process.env.SENTENCES || 1);
+    if (compact && target > 1) {
+      const deadline = performance.now() + 90000;
+      while (
+        performance.now() < deadline &&
+        !(await page.evaluate(
+          (n) => window.starts.length >= n || window.deviceCalls.length,
+          target,
+        ))
+      )
+        await sleep(100);
+    }
     const { starts, deviceCalls } = await page.evaluate(() => ({
       starts: window.starts,
       deviceCalls: window.deviceCalls,
     }));
+    const gaps = starts
+      .slice(1)
+      .map(({ t }, i) =>
+        t == null || starts[i].media
+          ? null
+          : Math.round(1000 * (t - starts[i].t - starts[i].d)),
+      );
     console.log(
       JSON.stringify({
         name,
-        kbps,
+        kbps: live ? null : kbps,
         languages,
         bodies,
+        startupBytes: live ? null : startupBytes,
+        media: starts.filter((s) => s.media).map((s) => s.d),
+        scheduled: starts.length,
+        gaps,
         blocked,
-        bytes: Math.round(link.bytes),
+        bytes: live ? null : Math.round(link.bytes),
         firstScheduledMs: starts.length
           ? Math.round(starts[0].scheduledAt - before)
           : null,
@@ -168,14 +262,69 @@ async function check(name, routeId, kbps, languages) {
           : null,
       }),
     );
-    assert.deepEqual(blocked, []);
     assert(
       bodies.some((b) => b.kind === 0),
       "Opening audio was not requested",
     );
+    if (repeat) {
+      assert(compact);
+      for (const offline of [false, true]) {
+        await page.reload();
+        await sleep(4000);
+        if (offline) await page.context().setOffline(true);
+        const saved = await page.evaluate(async () =>
+          (await (await caches.open("tpr-packs-v1")).keys()).map((r) =>
+            r.url.split("audio-").at(-1),
+          ),
+        );
+        assert(
+          saved.includes(wanted[0].digest),
+          JSON.stringify(
+            saved.filter((key) => !key.includes("/")).slice(0, 10),
+          ),
+        );
+        bodies.length = 0;
+        const tap = await page.evaluate(() => performance.now());
+        await page.touchscreen.tap(280, 575);
+        await page.waitForFunction(() => window.starts.length > 0, null, {
+          timeout: 6000,
+        });
+        const resumed = await page.evaluate(() => window.starts[0]);
+        assert(
+          bodies.every(
+            (b) =>
+              !offline &&
+              (b.kind === "selector" ||
+                (!saved.includes(b.digest) && ordinals.has(b.digest))),
+          ),
+          "Refetched cached recording or attempted offline request " +
+            JSON.stringify(bodies),
+        );
+        console.log(
+          JSON.stringify({
+            name,
+            languages,
+            offline,
+            requests: bodies.length,
+            newlyRequested: bodies.map((b) => b.kind),
+            firstScheduledMs: Math.round(resumed.scheduledAt - tap),
+          }),
+        );
+      }
+    }
+    assert.deepEqual(blocked, []);
+    if (compact) {
+      assert(starts.length >= target, "George failed to start");
+      assert.deepEqual(
+        starts.map((a) => Math.round(a.d * 24000)),
+        wanted.slice(0, starts.length).map((w) => w.samples),
+      );
+      assert.equal(deviceCalls.length, 0);
+    }
   } finally {
     closed = true;
-    await page.close();
+    if (persistent) await persistent.close();
+    else await page.close();
   }
 }
 try {
@@ -185,8 +334,12 @@ try {
     ["daily", ""],
   ]) {
     if (process.env.FIXTURE && process.env.FIXTURE !== name) continue;
+    if (process.env.PAIR) {
+      await check(name, id, 128, ["pali", "en"]);
+      continue;
+    }
     await Promise.all(
-      [128, 256].flatMap((rate) =>
+      (live ? [128] : [128, 256]).flatMap((rate) =>
         [["pali"], ["en"], ["pali", "en"]].map((langs) =>
           check(name, id, rate, langs),
         ),
