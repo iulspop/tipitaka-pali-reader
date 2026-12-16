@@ -32,16 +32,22 @@ for (const [name, id] of Object.entries({
   report.natural = batches(groups, "stable", new Set(map.sections)).map(
     (x) => x.text.length,
   );
+  const release = JSON.parse(fs.readFileSync(dir + "/release/index.json"));
+  const manifest = JSON.parse(
+    fs.readFileSync(dir + "/release/" + release.documents[id]),
+  );
   const audio = [];
   for (let i = 0; i < 2; i++) {
+    const digest = manifest.entries[i][0].asset;
     const start = performance.now();
     const response = await fetch(
-      "https://tpr-audio.polyanova.workers.dev/v1/" + id + "/" + i + "?check=1",
-      { method: "POST", redirect: "error", signal: AbortSignal.timeout(45000) },
+      "https://tpr-audio.polyanova.workers.dev/v2/assets/" + digest,
+      { method: "GET", redirect: "error", signal: AbortSignal.timeout(45000) },
     );
     assert.equal(response.status, 200);
     const buf = Buffer.from(await response.arrayBuffer());
     const ms = Math.round(performance.now() - start);
+    assert.equal(createHash("sha256").update(buf).digest("hex"), digest);
     const header = 4 + buf.readUInt32BE();
     const times = JSON.parse(buf.subarray(4, header));
     const pcm = buf.subarray(header);

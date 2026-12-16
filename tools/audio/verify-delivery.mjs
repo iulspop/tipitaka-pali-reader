@@ -1,12 +1,12 @@
-// Read only. Compare live V2 to V1 with no ability to trigger a paid miss.
+// Read only. Compare immutable GETs to the local V1 migration snapshot.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 const root = "https://tpr-audio.polyanova.workers.dev";
 const index = JSON.parse(fs.readFileSync("build/narration/release/index.json"));
-async function get(path, method = "GET") {
+async function get(path) {
   const r = await fetch(root + path, {
-    method,
+    method: "GET",
     redirect: "error",
     signal: AbortSignal.timeout(20000),
   });
@@ -29,7 +29,7 @@ for (const id of Object.keys(index.documents)) {
   const data = await asset(entry.asset);
   const times = JSON.parse(await asset(entry.timing));
   assert(times.passages.length > 0);
-  const legacy = await get("/v1/" + id + "/" + i + "?check=1", "POST");
+  const legacy = fs.readFileSync("build/narration/release/" + entry.asset);
   assert(data.equals(legacy), "V1 response mismatch " + id);
   console.log(id, i, data.length, times.seconds);
 }
