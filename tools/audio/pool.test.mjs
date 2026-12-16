@@ -215,3 +215,45 @@ test("lost release messages survive restart without reissuing a provider claim",
   assert.equal(sent.length, 1);
   assert.equal(next.status().releases.pending, 0);
 });
+
+test("the reserved slot finds foreground work behind an older prefetch", (t) => {
+  const { pool: p } = fixture(t);
+  p.configure({ capacity: 2, enabled: true, budget: null });
+  p.enter(demand("playing", 0), 0);
+  p.enter(demand("next", 2), 0);
+  const [ticket] = p.offer(0);
+  p.claim(ticket, 1);
+  p.enter(demand("listener"), 7000);
+  assert.equal(p.offer(7000)[0]?.job, "listener");
+});
+
+test("a 1000-listener burst shares popular work and never exceeds five claims", (t) => {
+  const { pool: p, restart } = fixture(t);
+  p.configure({ capacity: 5, enabled: true, budget: null });
+  for (let i = 0; i < 1000; i++)
+    p.enter(
+      { ...demand(i < 500 ? "popular" : "other" + i), owner: "network" + i },
+      0,
+    );
+  assert.equal(p.status(0).counts[0].n, 501);
+  let current = p;
+  for (let i = 0; i < 3; i++) {
+    const now = i * 10000 + 1;
+    const tickets = current.offer(now);
+    assert.equal(tickets.length, 5);
+    for (const ticket of tickets) {
+      assert.ok(current.claim(ticket, now));
+      assert.equal(current.claim(ticket, now), null);
+    }
+    current = restart();
+    assert.equal(current.offer(now + 1).length, 0);
+    for (const ticket of tickets) current.finish(ticket, now + 9999);
+  }
+  current.expire(30001);
+  assert.equal(current.offer(30001).length, 0);
+  assert.equal(current.status(30001).usage.attempts, 15);
+  assert.equal(
+    current.status(30001).attempts.filter((a) => a.job === "popular").length,
+    1,
+  );
+});

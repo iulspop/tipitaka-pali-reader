@@ -209,13 +209,17 @@ export class CapacityPool {
     // fresh start. The finite window ages out even under constant demand.
     const { stressed } = this.pressure(now, slots);
     const boost = stressed ? 30000 : 5000;
+    // Sort deferrable prefetch last *before* LIMIT so an older speculative
+    // request cannot hide the listener eligible for the reserved slot.
+    const deferAfter = slots > 1 ? now - (stressed ? 30000 : 10000) : now;
     // Aging prevents repeated new starts starving an older request.
     for (const row of this.q(
       `SELECT job,priority,created FROM jobs WHERE state='waiting' AND ready<=? AND expires>? AND chars<=?
-     ORDER BY created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
+     ORDER BY (priority=2 AND created>?), created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
       now,
       now,
       Number.isFinite(remaining) ? remaining : 10000,
+      deferAfter,
       boost,
       boost + 5000,
       free,
@@ -224,7 +228,7 @@ export class CapacityPool {
         row.priority === 2 &&
         slots > 1 &&
         free === 1 &&
-        now - row.created < (stressed ? 30000 : 10000)
+        row.created > deferAfter
       )
         continue;
       const token = crypto.randomUUID();
