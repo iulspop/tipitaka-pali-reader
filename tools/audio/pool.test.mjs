@@ -1443,3 +1443,39 @@ test("shared joins recheck live budget, intent freshness and claim deadlines aft
   q.expire(690506);
   assert.equal(q.enter(start, 690507).state, "uncertain");
 });
+
+test("private benchmarks cannot supply missing public wait samples or mask stalls", (t) => {
+  const { pool: p } = fixture(t);
+  const add = (job, ms, duration) =>
+    p.q(
+      "INSERT INTO ledger(token,job,started,ended,state,chars,duration) VALUES(?,?,0,?,'done',50,?)",
+      job,
+      job,
+      ms,
+      duration,
+    );
+  for (let i = 0; i < 30; i++) add("private/trials/george-1/" + i, 5000, 200);
+  p.enter(demand("running"), 30000);
+  assert(p.claim(p.offer(30000)[0], 30000));
+  p.enter(demand("pending"), 31000);
+  assert.equal(p.progress("pending", 31000).seconds, null);
+  for (let i = 0; i < 3; i++) add("takes/" + i, 10000, 10);
+  assert.equal(p.progress("pending", 32000).seconds, 8);
+  for (let i = 0; i < 5; i++)
+    p.measure({ network: "test", values: [60000, 0, 1, 2, 5, 0, 0, 0] }, 32000);
+  const pressure = p.pressure(32000, 1);
+  assert.equal(pressure.speed, 1);
+  assert.equal(pressure.samples, 3);
+  assert.deepEqual(pressure.reasons, ["demand"]);
+  p.measure(
+    { network: "test", values: [60000, 60000, 1, 2, 5, 2, 5000, 0] },
+    33000,
+  );
+  assert.deepEqual(p.pressure(47000, 1).reasons, ["age", "demand", "stalls"]);
+  assert.deepEqual(p.pressure(47000, 2).reasons, []);
+  const stale = p.pressure(86400001, 1);
+  assert.equal(stale.speed, null);
+  assert.equal(stale.ms, null);
+  assert.equal(stale.samples, 0);
+  assert.deepEqual(stale.reasons, []);
+});

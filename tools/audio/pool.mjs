@@ -21,6 +21,11 @@ const overlappingJobs = `SELECT job FROM job_passages WHERE fp IN (
     OR (state='done' AND token IN (SELECT token FROM releases))
   )
 )`;
+// Private benchmarks have different lengths and delivery methods. They
+// consume real credits but must not set playback priorities or wait times.
+const recentRecordings = `SELECT chars, duration, ended-started ms FROM ledger
+  WHERE state='done' AND chars>0 AND ended>started AND started>=?
+  AND job NOT GLOB 'private/*' ORDER BY started DESC LIMIT 30`;
 const priorities = ["stall", "start", "prefetch"];
 const heartbeat = 30000,
   lease = 660000,
@@ -214,22 +219,32 @@ export class CapacityPool {
   }
   pressure(now, slots, includeOffers = false) {
     const stats = this.totals(now, 5);
-    const rate = this
-      .q(`SELECT sum(duration)*1000.0/nullif(sum(ended-started),0) speed,
-      avg(ended-started) ms,count(*) samples FROM (SELECT duration,ended,started FROM ledger
-      WHERE state='done' AND duration>0 ORDER BY started DESC LIMIT 30)`)[0];
+    const rate = this.q(
+      `SELECT sum(duration)*1000.0/nullif(sum(ms),0) speed,
+       avg(ms) ms,count(*) samples FROM (${recentRecordings}) WHERE duration>0`,
+      now - day,
+    )[0];
     const backlog = this.q(
       `SELECT count(*) n,min(created) oldest FROM jobs WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND expires>?`,
       now,
     )[0];
     const speed = rate.samples >= 3 ? rate.speed : null;
     const demand = (stats.played - stats.reused) / 300000;
-    const stressed =
-      backlog.n >= slots &&
-      (now - backlog.oldest > 15000 ||
-        (speed > 0 && demand >= speed * slots * 0.8) ||
-        (stats.transitions >= 20 && stats.stalls / stats.transitions > 0.05));
-    return { stressed, speed, ms: rate.ms, demand };
+    const reasons = [];
+    if (backlog.n >= slots) {
+      if (now - backlog.oldest > 15000) reasons.push("age");
+      if (speed > 0 && demand >= speed * slots * 0.8) reasons.push("demand");
+      if (stats.transitions >= 20 && stats.stalls / stats.transitions > 0.05)
+        reasons.push("stalls");
+    }
+    return {
+      stressed: reasons.length > 0,
+      reasons,
+      speed,
+      samples: rate.samples,
+      ms: rate.samples >= 3 ? rate.ms : null,
+      demand,
+    };
   }
   get config() {
     return this.q(
@@ -484,7 +499,7 @@ export class CapacityPool {
   projectWaits(now, { slots, remaining }, waits) {
     const recent = this.q(
       `SELECT count(*) n,sum(ms)*1.0/sum(chars) cost FROM
-      (SELECT chars,ended-started ms FROM ledger WHERE state='done' AND chars>0 AND ended>started AND started>=? ORDER BY started DESC LIMIT 30)`,
+      (${recentRecordings})`,
       now - day,
     )[0];
     if (recent.n < 3) return;
