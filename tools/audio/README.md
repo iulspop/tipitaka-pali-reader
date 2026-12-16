@@ -78,6 +78,7 @@ platforms. An explicitly empty Dart define retains the earlier voice menu.
 
 - A miss joins a shared job for the requested batch. Short texts use one performance. Longer inputs grow progressively toward 4,500 units. No automatic full-volume chain runs.
 - The account Durable Object controls concurrency, optional budget and expiring offers. Reconcile uncertain charges before retrying. Keep the migration and binding through deployments.
+- A timeout or expired paid lease holds every known passage fingerprint in that input across editions. A listener requesting a different passage can still receive a narrower batch. A confirmed unbilled decision releases the hold. Confirming billing preserves it. Verify provider evidence and look for a recoverable master before taking action. Do not change an edition or voice recipe to retry an uncertain purchase.
 - Playback uses time-based buffering and offers device fallback. Export fails explicitly if the requested voice cannot be delivered.
 - The Worker publishes the timing manifest only after storing all PCM blocks.
   There is no automatic eviction of obsolete takes, previews or orphan blocks.
