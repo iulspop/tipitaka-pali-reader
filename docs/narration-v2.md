@@ -956,3 +956,17 @@ The first live sample contained 12 completed recordings. With 20% of listeners f
 Leave the pilot at one effective slot. At verification there were eight new-start admissions, p95 four seconds, no expired starts, no backlog and no opt-in playback sample in the current dashboard window. This is insufficient evidence for widening.
 
 Dashboard commit `e5a7a7a` reached 100% on version `1c6f1321-b425-4d4f-9108-6ddb06be6b2b`. Type checking, 14 Vitest tests, 12 Playwright tests, build and dry run passed. The live unauthenticated page returned 401. Authenticated Chrome verified both batch scenarios without writes or page overflow at 375 px. For rollback restore only dashboard version `3fe72330-2a7b-4755-b759-c68354c4e224`.
+
+### Which measurements affect admission
+
+The scheduler uses up to 30 completed recordings started in the last 24 hours. It excludes private benchmark jobs before applying the sample limit. Those jobs still count for billing. Admission forecasts need three valid jobs with character counts and elapsed time. Generation speed and the adaptive ageing threshold need three samples with audio durations. With fewer samples, speed remains unknown and the scheduler uses its existing conservative ageing fallback.
+
+The dashboard now lists the causes of queue pressure. With at least as many waiting jobs as slots, any of these triggers protective scheduling.
+
+- The oldest queued job has waited over 15 seconds.
+- Reported listening time minus reused listening time over five minutes reaches 80% of estimated synthesis capacity.
+- More than 5% of at least 20 reported transitions stalled over five minutes.
+
+Playback reports are opt-in. A quiet dashboard alone cannot establish low demand. The live status matched a separate ledger calculation across 12 recordings at 3.94× real time and 59.8 seconds mean elapsed time. Benchmark inclusion previously reduced the mean to 45.0 seconds. The pilot remains at one slot with a ceiling of five.
+
+Audio `4098824` and admin `8ced506` reached 100% on versions `bcc27b13-cf45-4347-baf1-5a5299fdf904` and `60aa627b-4da7-4fb9-ac4f-b5a6948a1c09`. All 104 Worker, 14 Vitest and 13 Playwright tests passed, along with type checking, builds and dry runs. Authenticated Chrome verified the live sample count and no page overflow at 375 px. A muted mobile WebKit sample of SN 22.59 scheduled Pāḷi, English and both at 373, 297 and 396 ms with no measured gaps or writes. For rollback restore audio `1ee5c2d4-dccb-45b9-9ad9-1ee7975b0c06` and admin `1c6f1321-b425-4d4f-9108-6ddb06be6b2b`. Neither change requires a data migration.
