@@ -19,15 +19,26 @@ const repeat = process.argv.includes("--repeat");
 const compact = process.argv.includes("--compact");
 if (skip) assert(compact && !live && !repeat && process.env.PAIR);
 if (live) assert(compact && !process.argv.includes("--outage"));
-const study = compact
-  ? JSON.parse(readFileSync(root + "compact/index.json"))
+const revised = process.env.CUT_RATE;
+if (revised) assert(!live && compact && process.argv.includes("--local"));
+const candidate = revised
+  ? JSON.parse(readFileSync(root + "splits/candidates.json"))[
+      process.env.CITATION
+    ]
   : null;
+if (revised) assert(candidate?.rates[revised]);
+const study =
+  compact && !revised
+    ? JSON.parse(readFileSync(root + "compact/index.json"))
+    : null;
 const documents = JSON.parse(
   readFileSync(root + "release/index.json"),
 ).documents;
 function read(hash) {
   const bytes = readFileSync(
-    root + (study?.objects[hash] ? "compact/" : "release/") + hash,
+    root +
+      (revised ? "splits/" : study?.objects[hash] ? "compact/" : "release/") +
+      hash,
   );
   assert.equal(createHash("sha256").update(bytes).digest("hex"), hash);
   return bytes;
@@ -37,13 +48,17 @@ const browser = await webkit.launch({
 });
 async function check(name, routeId, kbps, languages) {
   const id =
-    process.env.LIVE_PLAN ?? JSON.parse(readFileSync(root + name + ".json")).id;
+    candidate?.id ??
+    process.env.LIVE_PLAN ??
+    JSON.parse(readFileSync(root + name + ".json")).id;
   assert.match(id, /^[a-f0-9]{64}$/);
   const base = "https://tpr-audio.polyanova.workers.dev/v2/";
   const manifest = live
     ? (await (await fetch(base + "documents/" + id + "?audio=opus")).json())
         .manifest
-    : (study?.alternate[documents[id]] ?? documents[id]);
+    : (candidate?.rates[revised] ??
+      study?.alternate[documents[id]] ??
+      documents[id]);
   assert.match(manifest, /^[a-f0-9]{64}$/);
   const snapshot = live
     ? Buffer.from(
@@ -492,7 +507,9 @@ async function check(name, routeId, kbps, languages) {
   }
 }
 try {
-  if (process.env.LIVE_PLAN) {
+  if (revised) {
+    await check(process.env.CITATION, process.env.CITATION, 128, ["en"]);
+  } else if (process.env.LIVE_PLAN) {
     assert(live && /^sn[0-9]+\.[0-9]+$/.test(process.env.CITATION));
     await check(process.env.CITATION, process.env.CITATION, 128, ["en"]);
   } else

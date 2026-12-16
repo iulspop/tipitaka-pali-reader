@@ -178,3 +178,42 @@ node tools/audio/check-offline-start.mjs --live --replay --compact --webkit
 The deployment audit found 450 groups missing compressed variants across 53 of 56 published documents. Delivery-only queue jobs converted those groups using the current timing release. After the queue drained, all 555 populated groups had Opus variants. Their master hashes matched the ordinary API, and 2,798 packet entries matched the number of expected lines, totaling 312,441,600 samples. This measures published coverage only. Provider attempts remained at 68.
 
 The first three English lines of SN 1.7, SN 1.8 and SN 1.9 played from the deployed compressed variants without a PCM fetch. SN 22.59 replayed the first two Pāḷi clips in a new offline WebKit process without network reads. The explicit PCM control passed a separate intercepted receipt replay. No sentence cuts were changed.
+
+### Native delivery and bilingual join review, 16 December
+
+The native reader now requests the same Opus packets as the web reader. The bundled libopus decoder accepts complete 20 ms mono frames, removes pre-skip and terminal padding using the 48 kHz granule clock, and outputs 24 kHz samples. The existing reader restores packet edges and uses the signed word offsets. Unsupported streams or platforms retain PCM recovery. Native users need an updated app. There was no store release.
+
+The unsigned macOS debug build succeeded. The packaged arm64 library decoded synthetic Worker and FFmpeg streams and all 250 private comparison packets. The web build passed separately. The iOS simulator build could not run because Xcode lacks the iOS 26.2 platform. Android, Windows and Linux have not been run here. The native change can be reverted independently at revision 9ec96e2.
+
+#### What caused the leaks
+
+The old within-group splitter searches for a quiet 20 ms window. At group joins the master exporter instead uses the midpoint of newline timestamps. In SN 1.7, 1.8 and 1.9 the beginning of the next Pāḷi line was already present in the tail of the first English group. Encoding that slice more accurately cannot remove the leak.
+
+The private candidate builder joins contiguous PCM ranges only when the take and input hashes match. It searches 5 ms frames within 300 ms of the old boundary for sustained quiet with a peak limit. It prefers up to 80 ms clearance on both sides, checks word timing constraints and moves the splice close to zero. If evidence is insufficient it keeps the old cut. It redistributes existing samples without deleting pauses, reconstructs each word's original absolute position and verifies sample identity before encoding. Thresholds are tuned on clean George masters. Breaths, background noise and continuous speech remain listening risks. The production preview and published selections are unchanged.
+
+| First group join | Shift | Original 20 ms RMS | Revised 20 ms RMS |
+|---|---:|---:|---:|
+| SN 1.7 | −121 ms | −30 dBFS | −88 dBFS |
+| SN 1.8 | −109 ms | −38 dBFS | −87 dBFS |
+| SN 1.9 | −121 ms | −30 dBFS | −87 dBFS |
+
+#### Bitrate study
+
+The comparison covers 50 lines and 198.72 seconds across these three recordings. Sizes include the packet edges and word offsets. They exclude HTTP headers, manifests and any prefetched lines skipped by the listener. Savings are relative to the same revised cuts at 64 kbps. The last column is a single mobile WebKit simulation of six English lines of SN 1.8 at 128 kbps, with no scheduled gaps in the three runs. Timing and size do not establish perceived quality.
+
+| Target kbps | MB per listening hour | Savings | First scheduled audio |
+|---:|---:|---:|---:|
+| 64 | 30.41 | — | 3.485 s |
+| 48 | 21.62 | 29% | — |
+| 40 | 18.22 | 40% | 1.428 s |
+| 32 | 14.84 | 51% | 1.319 s |
+| 24 | 11.42 | 62% | — |
+
+Run from the repository root with the private catalog index and maps. The comparison script fetches only published assets and writes local files under build/narration/splits. The listening page runs locally, including shuffle and reveal, without serving private recordings. Both Chrome and WebKit passed all 24 join excerpts and five codec buttons. Use the first English join and Pāḷi onset for each document before evaluating compression separately. Keep 64 kbps as the default until listening review.
+
+```sh
+node tools/audio/compare-cuts.mjs
+node tools/audio/check-cuts.mjs
+CUT_RATE=40 CITATION=sn1.8 SENTENCES=6 node tools/audio/check-slow.mjs --local --compact
+TPR_TEST_LIBOPUS="$PWD/build/macos/Build/Products/Debug/tipitaka_pali_reader.app/Contents/Frameworks/opus.framework/opus" flutter test --no-pub --dart-define=TPR_TEST_CUTS=true test/reader/opus_native_test.dart
+```

@@ -41,7 +41,9 @@ function page(sequence, flags, granule, packets) {
 function unavailable() {
   throw Error("Unexpected libopus system call");
 }
-export function createEncoder(module) {
+export function createEncoder(module, bitrate = 64000) {
+  if (![24000, 32000, 40000, 48000, 64000].includes(bitrate))
+    throw new RangeError("Invalid Opus bitrate");
   const w = new WebAssembly.Instance(module, {
     env: { emscripten_notify_memory_growth() {} },
     wasi_snapshot_preview1: {
@@ -69,7 +71,7 @@ export function createEncoder(module) {
       throw RangeError("Invalid sentence length");
     if (
       w.opus_encoder_init(ptr, 24000, 1, 2049) !== 0 ||
-      w.opus_encoder_ctl_set(ptr, 4002, 64000) !== 0
+      w.opus_encoder_ctl_set(ptr, 4002, bitrate) !== 0
     )
       throw Error("Opus initialization failed");
     const delay = w.opus_encoder_ctl_get(ptr, 4027);

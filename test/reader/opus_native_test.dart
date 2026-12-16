@@ -1,9 +1,13 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tipitaka_pali/reader/opus_native.dart';
+import 'package:tipitaka_pali/reader/compact_audio.dart';
+import 'package:tipitaka_pali/reader/eleven.dart';
+import 'package:crypto/crypto.dart';
 
 void main() {
   test('reject malformed streams before entering the decoder', () async {
@@ -66,4 +70,40 @@ fs.writeFileSync(process.argv[2],encode(fs.readFileSync(process.argv[1])));
           throwsFormatException);
     }
   }, skip: path == null);
+  test('native libopus decodes the revised private candidate packets',
+      () async {
+    final lib = DynamicLibrary.open(path!);
+    const root = 'build/narration/splits/';
+    final docs =
+        jsonDecode(File('${root}candidates.json').readAsStringSync()) as Map;
+    Uint8List read(String key) {
+      final data = File(root + key).readAsBytesSync();
+      expect(sha256.convert(data).toString(), key);
+      return data;
+    }
+
+    var count = 0;
+    for (final doc in docs.values) {
+      final lines = jsonDecode(
+          File('build/narration/catalog-maps/${doc['id']}.json')
+              .readAsStringSync())['lines'] as List;
+      for (final digest in (doc['rates'] as Map).values) {
+        final rows = jsonDecode(utf8.decode(read(digest)))['entries'] as List;
+        var i = 0;
+        for (final row in rows) {
+          for (final packet in row.first['opus']) {
+            final words = (lines[i++][4] as List).length;
+            final batch = GeorgeBatch([(0, 'word ' * words)]);
+            final result = await decodeSentence(
+                batch, 0, read(packet[0]), packet[1],
+                decoder: (b) => decodeNativeSentence(b, lib));
+            expect(result.pcm.bytes.length, packet[1] * 2);
+            count++;
+          }
+        }
+        expect(i, lines.length);
+      }
+    }
+    expect(count, greaterThan(0));
+  }, skip: path == null || !const bool.fromEnvironment('TPR_TEST_CUTS'));
 }

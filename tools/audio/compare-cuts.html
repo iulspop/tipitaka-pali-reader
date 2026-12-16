@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>TPR · Narration listening room</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      background: #191612;
+      color: #fff3db;
+      font: 16px/1.55 system-ui;
+    }
+    body {
+      max-width: 740px;
+      margin: 4vh auto;
+      padding: 20px;
+    }
+    h1,
+    h2 {
+      font: italic 2rem Georgia;
+      color: #ffca81;
+      margin: 0.45em 0;
+    }
+    h1 {
+      font-size: clamp(2.4rem, 7vw, 4rem);
+    }
+    p,
+    small {
+      color: #d4c6ae;
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      background: #332b22;
+      border: 1px solid #705e46;
+      padding: 9px 16px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    button:hover,
+    button[aria-pressed="true"] {
+      background: #694223;
+      border-color: #ffca81;
+    }
+    button[aria-pressed="true"] {
+      color: #ffca81;
+    }
+    section {
+      border-top: 1px solid #635039;
+      padding: 16px 0;
+      margin-top: 24px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin: 12px 0;
+    }
+    strong {
+      min-width: 7em;
+    }
+    label {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    footer {
+      position: sticky;
+      bottom: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 0;
+      background: #191612;
+      border-top: 1px solid #635039;
+    }
+  </style>
+  <small>TIPIṬAKA PĀḶI READER　/　PRIVATE LISTENING</small>
+  <h1>Where the voices meet</h1>
+  <p>
+    Listen for a trace of Pāḷi at the end of an English line. Then check whether
+    the first consonant of the Pāḷi line survives. Both versions use the same
+    uncompressed performance.
+  </p>
+  <section>
+    <div class="row">
+      <select id="book" aria-label="Discourse"></select
+      ><select id="join" aria-label="Transition">
+        <option value="1">First join</option>
+        <option value="2">Second join</option>
+      </select>
+    </div>
+    <div id="pairs"></div>
+  </section>
+  <section>
+    <h2>How much detail remains?</h2>
+    <p>
+      Each button plays the same Pāḷi and English passage from SN 1.8. Listen on
+      headphones for consonants, breath and the trailing room sound. The
+      reference is the current 64 kbps setting.
+    </p>
+    <div id="rates" class="row"></div>
+    <button id="reveal">Reveal bitrates</button>
+  </section>
+  <footer>
+    <span id="status" role="status">Ready</span><button id="stop">Stop</button>
+  </footer>
+  <script>
+    const data=/*DATA*/;
+    const el=id=>document.getElementById(id);
+    let context,source,turn=0;
+    function stop(){
+     turn++;
+     if(source){source.onended=null;source.stop();source.disconnect();source=null;}
+     document.querySelectorAll('button[aria-pressed]').forEach(b=>b.setAttribute('aria-pressed','false'));
+     el('status').textContent='Ready';
+    }
+    function bytes(s){return Uint8Array.from(atob(s),x=>x.charCodeAt(0))}
+    function pcm(s){
+     const v=new Int16Array(bytes(s).buffer);
+     return Float32Array.from(v,x=>x/32768)
+    }
+    async function decode({packet,words}){
+     const b=bytes(packet),view=new DataView(b.buffer);
+     const ac=new OfflineAudioContext(1,1,24000);
+     const out=(await ac.decodeAudioData(b.slice(964+4*words).buffer)).getChannelData(0);
+     if(out.length!==view.getUint32(0,true))throw Error('Incorrect sample count');
+     for(let i=0;i<240;i++){
+       const w=i<120?1:(1+Math.cos(Math.PI*(i-120)/119))/2;
+       for(const [at,src] of [[i,i],[out.length-1-i,479-i]]){
+        const original=view.getInt16(4+src*2,true);
+        out[at]=Math.round(out[at]*32768+w*(original-out[at]*32768))/32768;
+       }
+     }
+     return out;
+    }
+    function button(parent,name,load,label){
+     const btn=document.createElement('button');btn.textContent=name;parent.append(btn);
+     btn.onclick=async()=>{
+      stop();const t=turn;
+      try{
+       context??=new AudioContext();
+       await context.resume();
+       const pieces=await load();
+       if(t!==turn)return;
+       const buffer=context.createBuffer(1,pieces.reduce((n,p)=>n+p.length,0),24000);
+       let at=0;
+       for(const part of pieces){buffer.copyToChannel(part,0,at);at+=part.length}
+       source=context.createBufferSource();source.buffer=buffer;source.connect(context.destination);
+       source.onended=()=>{if(turn===t)stop()};source.start();
+       btn.setAttribute('aria-pressed','true');el('status').textContent=label+' · '+btn.textContent;
+      }catch(e){el('status').textContent='Playback failed. Try Chrome.';console.error(e)}
+     };
+     return btn;
+    }
+    function update(){
+     stop();
+     const doc=data.docs[el('book').selectedIndex];
+     el('pairs').replaceChildren();
+     for(const clip of doc.excerpts.filter(c=>c.join===Number(el('join').value))){
+      const row=document.createElement('div');row.className='row';el('pairs').append(row);
+      const label=clip.lang==='pi'?'Pāḷi onset':'English join';
+      row.innerHTML='<strong>'+label+'</strong>';
+      ['Original','Revised'].forEach((name,i)=>button(row,name,()=>[pcm(clip.pair[i])],label));
+     }
+    }
+    for(const d of data.docs)el('book').add(new Option(d.name));
+    el('book').onchange=el('join').onchange=update;el('stop').onclick=stop;update();
+    const order=[0,1,2,3];
+    for(let i=3;i>0;i--){const j=Math.floor(Math.random()*(i+1));[order[i],order[j]]=[order[j],order[i]]}
+    [4,...order].forEach((id,i)=>{
+     const b=button(el('rates'),i===0?'Reference':'ABCD'[i-1],()=>Promise.all(data.docs[1].clips[id].map(decode)),'SN 1.8');
+     b.dataset.rate=data.rates[id];
+    });
+    el('reveal').onclick=()=>{for(const b of el('rates').children)b.textContent=b.dataset.rate+' kbps';el('reveal').hidden=true;};
+  </script>
+</html>
