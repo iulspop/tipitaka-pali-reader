@@ -7,7 +7,7 @@ Flutter stays the sole reader. George Creative records the bilingual performance
 | Stage | Acceptance gate | Evidence so far |
 |---|---|---|
 | Quality | Compare SN 1.1, SN 22.59 and Daily Chanting. Require listening review before replacing a preferred take. | Cached samples and batch plans below |
-| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 masters migrated and 15 plans activated |
+| Catalog | Match every usable legacy recording, validate alignment and PCM, publish immutable assets before a reversible manifest switch. | 146 original masters migrated. The live index now has 19 editions |
 | Synthesis | Route all public synthesis through one persistent scheduler per capacity pool. Identical misses share work. Recover after a crash without blindly retrying uncertain charges. | Single pool live with simulated fault tests |
 | Delivery | Cacheable GET independent of admission. Downloads, resume, adaptive buffering, seek and offline tests across playback modes. | Immutable GET, downloads and buffered playback live. Local resume tested in all three modes |
 | Admission | Protect current listeners. Fair expiring anonymous tickets on misses, wait estimates and device fallback. | Expiring waits and device fallback live. Priority adapts to buffer pressure, age and measured speed |
@@ -76,11 +76,11 @@ On 2026-12-16 UTC the original V1 check query returned cached previews but still
 
 After the SN 22.59 pilot the cached index expanded to 15 plans. The verification script matched one group and its timings per plan. Retain build/narration/before-widen.json as the previous index. Before restoring, check v2/current still matches the release being reversed. Stop if it has since changed. Restore the previous index with a conditional PUT against the checked ETag. Rerun the pilot verification. Paid capacity remains one.
 
-| Live service | Verified version |
+| Live service | Verified version after the deep queue update |
 |---|---|
-| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 8622bf24-d5d4-49b2-ac3f-6ade2fc41ee6 |
-| Audio | 7c664720-fa93-4a4d-8c0b-88b8c98f5d64 |
-| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | 618631a9-baec-44a5-908e-e8760103df10 |
+| [Reader](https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59) | 97c39bf2-6c0d-4c2b-bbcd-1a2098dcbc56 |
+| Audio | ed5e0936-bf47-4067-8031-454dd381ec4e |
+| [Admin](https://tpr-narration-admin.polyanova.workers.dev) | f7183c02-e4ff-4327-8fea-421ad3136932 |
 
 Anonymous page and API requests returned 401. Authenticated requests returned 200. Sign in as admin with the separately provisioned password. Rotate ADMIN_PASSWORD through Wrangler if compromised. Disable generation in the console for unexpected spend, unresolved charges or sustained failures. Already claimed attempts may finish. Check queue age, actual usage against the provider, unknown ledger outcomes and available credits before resuming. Re-enable conservatively and verify delivery independently with the GET script. Keep the daily budget blank for unlimited generation within provider billing settings.
 
@@ -511,3 +511,11 @@ Run `node tools/audio/check-clip.mjs --ffmpeg` with Flutter and FFmpeg on PATH. 
 On macOS with FFmpeg 9.0.2 the old file encoder produced 3.040 s of video and 2.319 s of audio for a roughly 2.5 s reading. The last still inherited extra display time and trimming by audio timestamps lost samples after filtering. The encoder now counts samples before trimming, skips tempo filtering at normal speed and caps the movie at the recording clock. The corrected single-sentence tracks measured 2.520 s and 2.516 s. The bilingual tracks measured 5.960 s and 5.973 s, with decoded audio similarities of 1.000 and 0.998. Highlight changes occurred at 1.12, 3.72 and 5.48 s. The highlight cleared and the movie ended with about half a second of silence.
 
 This checks the production Dart file encoder with desktop FFmpeg on the Mac. It does not exercise Windows or Linux packaging, Android FFmpegKit, hardware codecs or the Android software fallback. The web and Apple encoders do not use this FFmpeg command.
+
+### Deep queue lookup cost
+
+Commit `91a4708` indexes outstanding work by rotating network key and state. When a daily budget is configured, one in-memory UTC-day total serves arrivals and polls until a reservation, completion, reconciliation or day change. An expired lease stays reserved. Each paid claim independently rechecks the ledger. With the default unlimited budget the scheduler skips this sum.
+
+Run `cd tools/audio && node --test pool.test.mjs`. With 10,000 synthetic waiting jobs and 10,000 ledger entries, the initial local SQLite benchmark took 578 ms for 500 polls and 1,560 ms for 500 distinct joins with a saturated slot. The same script after the update took 13 ms and 73 ms. The committed regression also exercises the offer path and asserts one aggregate read across the burst, then forces a stale snapshot and checks that the next claim fails closed. These elapsed times exclude the network, Cloudflare runtime and provider. They do not establish live listener throughput.
+
+All 62 Worker tests passed. Audio version `ed5e0936-bf47-4067-8031-454dd381ec4e` reached 100% with zero queued jobs or pending publications. Authenticated status showed one effective slot, an account ceiling of five and no daily budget. No playback samples justified widening. Public GET checks verified one preferred recording in each of 19 editions. Mobile WebKit emulation replayed SN 22.59 and changed playback via Read from here with generation blocked. To reverse, drain before restoring `051e0ba0-a639-42fe-89f8-147b033dd2eb`. The added SQLite index is compatible with the previous version.
