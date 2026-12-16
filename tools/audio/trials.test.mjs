@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { trials, trialDemand } from "./trials.mjs";
+import { trials, trialDemand, scriptTrials } from "./trials.mjs";
 test("approved private trial inputs are bounded and derived only from frozen editions", () => {
   let total = 0;
   for (const [name, [id, start, end, chars]] of Object.entries(trials)) {
@@ -19,10 +19,37 @@ test("approved private trial inputs are bounded and derived only from frozen edi
 });
 
 import { Miniflare } from "miniflare";
-for (const name of ["crossing-stream", "discourse-stream"])
+const folder = "../../build/narration/pronunciation/";
+test("script trials have fixed input digests, pairing and cost", () => {
+  assert.equal(Object.keys(scriptTrials).length, 7);
+  assert.equal(
+    Object.values(scriptTrials).reduce((sum, c) => sum + c[3], 0),
+    3299,
+  );
+  assert.equal(trialDemand("flood-roman"), null);
+  for (const [name, [doc, start, end, chars, digest]] of Object.entries(
+    scriptTrials,
+  )) {
+    const file = folder + name + ".txt";
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, "utf8");
+    assert.equal(text.length, chars);
+    assert.equal(createHash("sha256").update(text).digest("hex"), digest);
+    const original = JSON.parse(readFileSync("catalog/" + doc))
+      .slice(start, end)
+      .join("\n\n");
+    const english = (t) => t.split("\n\n").filter((_, i) => i % 2);
+    assert.deepEqual(english(text), english(original));
+  }
+});
+for (const name of ["crossing-stream", "discourse-stream", "ceto-kannada"])
   test(
     name + " uses one claim, no public artifacts and no replay",
-    { skip: !existsSync("catalog/" + trialDemand(name).doc) },
+    {
+      skip:
+        (name === "ceto-kannada" && !existsSync(folder + name + ".txt")) ||
+        !existsSync("catalog/" + trialDemand(name).doc),
+    },
     async (t) => {
       let calls = 0;
       const mf = new Miniflare({
@@ -41,6 +68,19 @@ for (const name of ["crossing-stream", "discourse-stream"])
         },
         outboundService: async (req) => {
           calls++;
+          if (name === "ceto-kannada") {
+            const text = (await req.json()).inputs[0].text;
+            assert(text.includes("ಚೇತೋಪದೋಸಹೇತು"));
+            return Response.json({
+              audio_base64: Buffer.alloc(192000, 1).toString("base64"),
+              alignment: {
+                characters: [...text],
+                character_start_times_seconds: [...text].map(
+                  (_, i) => (i * 4) / text.length,
+                ),
+              },
+            });
+          }
           assert(req.url.includes("/stream/with-timestamps"));
           const text = (await req.json()).inputs[0].text;
           return new Response(
@@ -70,6 +110,11 @@ for (const name of ["crossing-stream", "discourse-stream"])
       const bucket = await mf.getR2Bucket("AUDIO");
       const { job, doc } = trialDemand(name);
       await bucket.put("catalog/" + doc, readFileSync("catalog/" + doc));
+      if (trialDemand(name).digest)
+        await bucket.put(
+          "private/script-inputs/" + trialDemand(name).digest,
+          readFileSync(folder + name + ".txt"),
+        );
       const ns = await mf.getDurableObjectNamespace("POOL"),
         stub = ns.get(ns.idFromName("elevenlabs:primary"));
       const send = async () =>
@@ -90,6 +135,7 @@ for (const name of ["crossing-stream", "discourse-stream"])
       assert.equal(result.duration, 4);
       assert.equal(calls, 1);
       if (name === "crossing-stream") assert(await bucket.get(job + "/stream"));
+      else if (name === "ceto-kannada") assert.equal(result.chars, 639);
       else {
         const trace = await (await bucket.get(job + "/trace")).json();
         assert.equal(trace.groups.length, 13);

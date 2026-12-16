@@ -233,7 +233,7 @@ async function consume(env, ticket) {
     const revision = edit
       ? await candidateInput(doc.groups[index], edit)
       : null;
-    const text = revision
+    let text = revision
       ? revision.text
       : length
         ? doc.groups[index].slice(start, start + length)
@@ -241,6 +241,22 @@ async function consume(env, ticket) {
     const trial = ticket.job.startsWith(trialRoot);
     if (trial) {
       const expected = trialDemand(ticket.job.slice(trialRoot.length));
+      if (expected?.digest) {
+        const source = await env.AUDIO.get(
+          "private/script-inputs/" + expected.digest,
+        );
+        if (!source || source.size > 4096) throw Error("Missing study input");
+        const converted = await source.text();
+        const lines = text.split("\n\n"),
+          parts = converted.split("\n\n");
+        if (
+          (await hash(converted)) !== expected.digest ||
+          parts.length !== lines.length ||
+          lines.some((line, i) => i % 2 && parts[i] !== line)
+        )
+          throw Error("Invalid study input");
+        text = converted;
+      }
       if (
         !expected ||
         expected.doc !== claim.doc ||
