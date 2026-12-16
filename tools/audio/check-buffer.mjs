@@ -1,3 +1,4 @@
+import { probe } from "./playback-probe.mjs";
 // Mobile WebKit, real recording bytes, simulated slow GETs or production GETs with --live. Block all writes.
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -100,41 +101,7 @@ async function check(languages) {
     if (group === 1) await sleep(3200);
     return route.fulfill({ headers, body: read(key) });
   });
-  await page.addInitScript(
-    ({ languages, measure }) => {
-      if (measure) localStorage.setItem("flutter.reader.playbackStats", "true");
-      localStorage.setItem("flutter.ttsLanguages", JSON.stringify(languages));
-      localStorage.setItem(
-        "flutter.reader.layout.v1",
-        JSON.stringify(
-          JSON.stringify({
-            mode: "interleaved",
-            language: "",
-            second: "en",
-            category: "",
-            fraction: 0.5,
-          }),
-        ),
-      );
-      window.starts = [];
-      const start = AudioBufferSourceNode.prototype.start;
-      AudioBufferSourceNode.prototype.start = function (t, ...args) {
-        this.disconnect();
-        const gain = this.context.createGain();
-        gain.gain.value = 0;
-        this.connect(gain);
-        gain.connect(this.context.destination);
-        window.starts.push({
-          t,
-          scheduledAt: performance.now(),
-          d: this.buffer.duration,
-          now: this.context.currentTime,
-        });
-        return start.call(this, t, ...args);
-      };
-    },
-    { languages, measure },
-  );
+  await probe(page, languages, measure);
   await page.goto(
     "https://tipitaka-pali-reader.polyanova.workers.dev/?read=sn22.59",
   );
