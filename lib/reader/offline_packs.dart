@@ -16,9 +16,37 @@ class _OfflinePacksState extends State<OfflinePacks> {
   String status = '';
   double fraction = 0;
   bool cancelled = false;
+  late Future<void> maps = widget.corpus.prepareDownloads();
   @override
   Widget build(BuildContext context) {
     final corpus = widget.corpus;
+    final store = corpus.store;
+    return FutureBuilder<void>(
+      future: maps,
+      builder: (context, snapshot) => Column(children: [
+        SwitchListTile(
+          title: const Text('Offline mode'),
+          subtitle: const Text('Use only content stored on this device.'),
+          value: store.offline,
+          onChanged: active != null ? null : (v) {
+            setState(() {
+              store.offline = v;
+              maps = corpus.prepareDownloads();
+            });
+            Prefs.instance.setBool('offline.${store.key}', v);
+          }),
+        if (!store.localOnly)
+          if (snapshot.connectionState != ConnectionState.done)
+            const LinearProgressIndicator()
+          else if (snapshot.hasError)
+            TextButton(onPressed: () => setState(() => maps = corpus.prepareDownloads()),
+                child: const Text('Retry loading download sizes'))
+          else
+            choices(corpus)
+      ]));
+  }
+
+  Widget choices(CloudCorpus corpus) {
     final store = corpus.store;
     Widget choice(String name, Iterable<List> refs) {
       final size = refs.fold<int>(0, (n, r) => n + (r[1] as int));
@@ -58,16 +86,6 @@ class _OfflinePacksState extends State<OfflinePacks> {
     }
 
     return Column(children: [
-      SwitchListTile(
-          title: const Text('Offline mode'),
-          subtitle: const Text('Use only content stored on this device.'),
-          value: store.offline,
-          onChanged: active != null
-              ? null
-              : (v) {
-                  setState(() => store.offline = v);
-                  Prefs.instance.setBool('offline.${store.key}', v);
-                }),
       if (active != null)
         TextButton(
             onPressed: () => cancelled = true,
@@ -81,8 +99,12 @@ class _OfflinePacksState extends State<OfflinePacks> {
       for (final lang in corpus.languages)
         choice(languageName(lang), [
           ...corpus.packs(language: lang, index: true),
-          for (final volume in corpus.volumes.values)
-            for (final block in volume[1]) block[4][lang] as List
+          if (corpus.manifest['translationGroups']?[lang] case final Map group)
+            ...List<List>.from(group['packs'])
+          else
+            for (final volume in corpus.volumes.values)
+              for (final block in volume[1])
+                if (block[4][lang] case final List ref) ref
         ]),
       choice('Entire library', corpus.packs(all: true))
     ]);

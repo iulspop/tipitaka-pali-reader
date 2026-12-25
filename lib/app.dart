@@ -31,6 +31,8 @@ import 'providers/font_provider.dart';
 import 'providers/navigation_provider.dart';
 import 'routes.dart';
 import 'reader/workspace.dart' show pendingReaderLink;
+import 'reader/native_link.dart';
+import 'reader/reading_address.dart';
 import 'services/provider/locale_change_notifier.dart';
 import 'services/provider/script_language_provider.dart';
 import 'services/provider/theme_change_notifier.dart';
@@ -72,6 +74,7 @@ class _AppState extends State<App> with WindowListener {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
 //  AppLinks variables
+  final deliveries = LinkDeliveries();
   late AppLinks _appLinks;
   StreamSubscription<Uri>? _linkSubscription;
 
@@ -85,7 +88,7 @@ class _AppState extends State<App> with WindowListener {
     _initDeepLinks(); // Call the function
     // Check if main() passed us a cold-start link
     if (widget.initialUrl != null &&
-        widget.initialUrl!.startsWith('tpr.pali.tools://')) {
+        readerLink(widget.initialUrl!) != null) {
       Future.delayed(const Duration(milliseconds: 500), () {
         _handleLink(Uri.parse(widget.initialUrl!));
       });
@@ -103,6 +106,7 @@ class _AppState extends State<App> with WindowListener {
       windowManager.removeListener(this);
     }
     _sub?.cancel();
+    _linkSubscription?.cancel();
     super.dispose();
   }
 
@@ -111,35 +115,41 @@ class _AppState extends State<App> with WindowListener {
 
     // Check for Cold Start
     final appLink = await _appLinks.getInitialLink();
+    if (!mounted) return;
     if (appLink != null) {
-      print("Deep Link Received (Cold Start): $appLink"); // Debug Print
       _handleLink(appLink);
     }
 
     // Check for Foreground/Background
     _linkSubscription = _appLinks.uriLinkStream.listen((uri) {
-      print("Deep Link Received (Stream): $uri"); // Debug Print
       _handleLink(uri);
     });
   }
 
   // --- UPDATE YOUR _handleLink FUNCTION ---
-  Future<void> _handleLink(Uri uri) async {
-    // Wait for navigator to be ready if needed
-    if (_navigatorKey.currentContext == null) {
-      await Future.delayed(const Duration(milliseconds: 500));
+  Future<void> _handleLink(Uri input) async {
+    final uri = deliveries.take(input);
+    if (uri == null) return;
+    if (uri.path.startsWith('/read/')) {
+      final address = ReadingAddress.parse(uri);
+      if (address == null || !address.work.published) return;
+      pendingReaderLink.value = (address: address, book: address.work.book, page: 0, excerpt: '');
+      return;
+    }
+    while (mounted && _navigatorKey.currentContext == null) {
+      await WidgetsBinding.instance.endOfFrame;
     }
     final context = _navigatorKey.currentContext;
     if (context == null) return;
 
     // 1. Try Sutta Shortcut First
-    final String? suttaShortcut = uri.queryParameters['sutta'];
+    final String? suttaShortcut = uri.queryParameters['sutta'] ?? uri.queryParameters['read'];
     if (suttaShortcut != null && suttaShortcut.isNotEmpty) {
       final suttaRepo = SuttaRepositoryDatabase(DatabaseHelper());
       final List<Sutta> results = await suttaRepo.getSuttas(suttaShortcut);
 
-      if (results.isNotEmpty) {
-        final sutta = results.first;
+      final sutta = results.where((r) => r.shortcut.toLowerCase() == suttaShortcut.toLowerCase()).singleOrNull;
+      if (sutta != null) {
         final suttaBookmark = Bookmark(
           id: 0,
           bookID: sutta.bookID,
@@ -183,7 +193,7 @@ class _AppState extends State<App> with WindowListener {
     if (encodedText == null || encodedText.isEmpty) return '';
     try {
       // 1. Sanitize: Remove all spaces and existing padding
-      String cleanString = encodedText.replaceAll(RegExp(r'[\s=]+'), '');
+      String cleanString = encodedText.replaceAll(' ', '+').replaceAll('=', '');
 
       // 2. Re-Pad perfectly
       int remainder = cleanString.length % 4;
@@ -193,9 +203,8 @@ class _AppState extends State<App> with WindowListener {
       }
 
       // 3. Decode
-      return utf8.decode(base64.decode(cleanString), allowMalformed: true);
+      return utf8.decode(base64.decode(cleanString));
     } catch (e) {
-      debugPrint("Deep Link: Decode failed ($e). Using raw text.");
       return encodedText; // Fallback to raw text for older links
     }
   }
@@ -204,6 +213,7 @@ class _AppState extends State<App> with WindowListener {
   void _executeOpen(BuildContext context, Bookmark bookmark) {
     if (DatabaseHelper.sentenceDataAvailable) {
       pendingReaderLink.value = (
+        address: null,
         book: bookmark.bookID,
         page: bookmark.pageNumber,
         excerpt: bookmark.selectedText
@@ -438,8 +448,7 @@ class _AppState extends State<App> with WindowListener {
       }
 
       // Navigate if it's a real link
-      if (link != 'focus' && link.startsWith('tpr.pali.tools://')) {
-        debugPrint("Notifier received link: $link");
+      if (link != 'focus' && readerLink(link) != null) {
         _handleLink(Uri.parse(link));
       }
     }

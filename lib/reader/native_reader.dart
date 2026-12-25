@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/material.dart';
 import '../services/database/database_helper.dart';
 import '../services/language_installer.dart';
@@ -8,7 +9,17 @@ import 'session.dart';
 import 'windows.dart';
 import 'workspace.dart' show Workspace, readerAudioUrl;
 
+String publishedQuote(String text) => text;
+bool get hasClipEditor => false;
+bool get canShareWithAssistant => false;
+void shareWithAssistant(Uri? link) {}
+Future<void> openClipEditor(String url, String text, String entry, String citation, Map<String,List<String>>? saved) async {}
+
+String? get initialPaperName => null;
+
 bool get browserHidden => false;
+
+VoidCallback listenForReaderKeys(bool Function(LogicalKeyboardKey key, bool shift) open) => () {};
 
 List<String> get installedReaderLanguages => DatabaseHelper.installedLanguages;
 bool get localSearchReady => DatabaseHelper.sentenceSearchAvailable;
@@ -121,3 +132,26 @@ class _DownloadState extends State<_Download> {
             : Glyph(installed ? 'Check' : 'Download'));
   }
 }
+
+bool get readerChatAvailable => false;
+void showReaderChat(String context, List<int>? clip) {}
+void listenReaderChat(void Function(bool) callback) {}
+
+({String anchor, double progress, bool hold, String? intent, bool dismissed, String? ticket})? readingPreviewCursor() => null;
+void connectHomeSearch(void Function(String, int, int)? search) {}
+
+void finishReadingPreview(bool visible) {}
+
+String? get readingPreviewView => null;
+String? readingSelectionLink(String payload) => null;
+
+String? get browserTrail => null;
+bool saveBrowserTrail(String data) => false;
+String? get browserEntry => null;
+void writeBrowserEntry(String id,String path,bool push) {}
+VoidCallback watchBrowserEntries(bool Function(String) restore,VoidCallback flush)=>(){};
+
+void ownReaderHistory() {}
+
+String? get previewDigest => null;
+void markReaderPosition(double leading) {}

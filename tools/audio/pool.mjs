@@ -1,3 +1,12 @@
+import { initializeWindows, retireWindows, updateWindow, windowReport, demand } from "./adaptive.mjs";
+import { operation } from "../observability/ingest/manual.mjs";
+import {
+  initializeBooks,
+  requestBook,
+  scheduleBook,
+  finishBook,
+  bookReport,
+} from "./completion-queue.mjs";
 import { splitPreview, opusResponse } from "./opus-preview-wire.mjs";
 import { trialRoot, trialDemand } from "./trials.mjs";
 import { reviewDemand } from "./candidate.mjs";
@@ -106,7 +115,36 @@ export class CapacityPool {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
+    this.bookChanged = (id, state) => {
+      this.notifyRecordings();
+      const outcome =
+        state === "blocked"
+          ? "failure"
+          : state === "superseded"
+            ? "cancel"
+            : "success";
+      operation(
+        env,
+        ctx,
+        "audio",
+        "document.completion",
+        null,
+        id,
+      )(outcome, { state:state==="idle"?"partial":state });
+    };
     this.q = (sql, ...args) => ctx.storage.sql.exec(sql, ...args).toArray();
+    initializeBooks(this.q);
+    initializeWindows(this.q);
+    this.q(
+      "CREATE TABLE IF NOT EXISTS legacy_requests(hour INTEGER PRIMARY KEY,n INTEGER)",
+    );
+    this.q(`CREATE TABLE IF NOT EXISTS upgrades(
+      id TEXT PRIMARY KEY, doc TEXT, version TEXT, position INTEGER, hits INTEGER,
+      touched INTEGER, due INTEGER, token TEXT, failures INTEGER DEFAULT 0)`);
+    this.q("CREATE INDEX IF NOT EXISTS upgrade_due ON upgrades(due)");
+    this.q(
+      "CREATE TABLE IF NOT EXISTS upgrade_cost(token TEXT PRIMARY KEY,version TEXT)",
+    );
     this.q(`CREATE TABLE IF NOT EXISTS jobs(
      job TEXT PRIMARY KEY, state TEXT, created INTEGER, expires INTEGER, ready INTEGER,
      priority INTEGER, token TEXT, deadline INTEGER, tries INTEGER DEFAULT 0,
@@ -116,6 +154,10 @@ export class CapacityPool {
     this.q(`CREATE TABLE IF NOT EXISTS ledger(
      token TEXT PRIMARY KEY, job TEXT, started INTEGER, ended INTEGER, state TEXT,
      chars INTEGER, actual INTEGER, duration REAL, request_id TEXT, failure TEXT)`);
+    // Keep the short-lived document association separate from billing history.
+    this.q(`CREATE TABLE IF NOT EXISTS recording_activity(
+      token TEXT PRIMARY KEY, doc TEXT, version TEXT, started INTEGER)`);
+    this.q("CREATE INDEX IF NOT EXISTS activity_started ON recording_activity(started)");
     this.q("CREATE INDEX IF NOT EXISTS ledger_state ON ledger(state,started)");
     this.q("CREATE INDEX IF NOT EXISTS accounting ON ledger(started)");
     this.q(
@@ -180,6 +222,8 @@ export class CapacityPool {
     );
     // A previous version could leave overlapping offers in the queue.
     this.clearHeld(Date.now());
+    if (env?.ADAPTIVE === "1") retireWindows(this.q,Date.now());
+    else this.q("UPDATE books SET state='superseded',due=NULL,token=NULL WHERE state='idle'");
     this.networks = new Map();
     this.q("INSERT OR IGNORE INTO settings VALUES(1,1,NULL,NULL,1,0)");
   }
@@ -236,7 +280,7 @@ export class CapacityPool {
       now - day,
     )[0];
     const backlog = this.q(
-      `SELECT count(*) n,min(created) oldest FROM jobs WHERE ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND expires>?`,
+      `SELECT count(*) n,min(created) oldest FROM jobs WHERE priority<3 AND ${includeOffers ? "state IN ('waiting','offered')" : "state='waiting'"} AND expires>?`,
       now,
     )[0];
     const speed = rate.samples >= 3 ? rate.speed : null;
@@ -377,9 +421,11 @@ export class CapacityPool {
     });
   }
   expire(now) {
+    if (this.env?.ADAPTIVE === "1") retireWindows(this.q,now);
     const minute = Math.floor(now / 60000);
     if (this.admissionMinute !== minute) {
       this.q("DELETE FROM admissions WHERE minute<=?", minute - 1440);
+      this.q("DELETE FROM generated_groups WHERE started<?",now-30*day);
       this.admissionMinute = minute;
     }
     // A worker may have died after being charged. Never infer failure from silence.
@@ -447,11 +493,13 @@ export class CapacityPool {
       };
     if (existing?.state === "running")
       this.refreshDemand(existing, priority, now, 10000);
+    if (existing?.state === "failed" && existing.reason?.includes("quota_exceeded"))
+      return this.pauseStatus(now);
     if (["uncertain", "failed", "running"].includes(existing?.state))
       return { state: existing.state, reason: existing.reason };
     const { enabled, paused, remaining } = this.limits(now);
     if ((!enabled && (!existing || paused)) || remaining < chars)
-      return { state: "paused" };
+      return this.pauseStatus(now);
     if (!existing) {
       if (passages?.length) {
         const held = this.q(
@@ -489,7 +537,7 @@ export class CapacityPool {
         "INSERT INTO jobs(job,state,created,expires,ready,priority,owner,chars,doc,idx) VALUES(?,'waiting',?,?,?,?,?,?,?,?)",
         job,
         now,
-        now + heartbeat,
+        now + (priority === 3 ? day : heartbeat),
         now,
         priority,
         owner,
@@ -533,7 +581,7 @@ export class CapacityPool {
        AND (state='offered' OR job NOT IN (
           ${overlappingJobs}
        ))
-       ORDER BY deferred, created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
+       ORDER BY (priority=3), deferred, created+CASE priority WHEN 0 THEN 0 WHEN 1 THEN ? ELSE ? END, rowid LIMIT ?`,
       deferAfter,
       now,
       now,
@@ -627,12 +675,18 @@ export class CapacityPool {
     if (state === "running") return { state, receipt, seconds: null };
     const limits = this.limits(now);
     if (limits.paused || limits.remaining < row.chars)
-      return { state: "paused" };
+      return this.pauseStatus(now);
     return {
       state,
       receipt,
       seconds: state === "waiting" ? this.estimate(job, now, limits) : null,
     };
+  }
+  pauseStatus(now) {
+    const c = this.config;
+    return c.hold === "credits" && now < c.retryAt
+      ? { state: "paused", reason: "credits" }
+      : { state: "paused" };
   }
   renew({ receipt, priority }, now) {
     const row = this.q(
@@ -643,7 +697,7 @@ export class CapacityPool {
     )[0];
     if (!row || row.state === "failed") {
       const c = this.config;
-      if (c.hold && now < c.retryAt) return { state: "paused" };
+      if (c.hold && now < c.retryAt) return this.pauseStatus(now);
     }
     if (!row || !["running", "offered", "waiting"].includes(row.state))
       return { state: "refresh" };
@@ -660,7 +714,7 @@ export class CapacityPool {
     if (row.expires <= now) return { state: "refresh" };
     const limits = this.limits(now);
     if (limits.paused || limits.remaining < row.chars)
-      return { state: "paused" };
+      return this.pauseStatus(now);
     this.refreshDemand(row, priority, now, 2000);
     return {
       state: row.state,
@@ -697,6 +751,31 @@ export class CapacityPool {
       );
     }
   }
+  // Never displace an interactive request. A submitted provider call keeps
+  // its lease. Recheck at claim because the queue can delay an offer.
+  backgroundBlocked(job = "") {
+    const config = this.config;
+    const slots = Math.min(
+      accountCeiling,
+      config.capacity,
+      config.observed ?? config.capacity,
+    );
+    // Reserve two seats for new starts at our five-call allocation. Smaller
+    // accounts always retain at least one usable background seat while idle.
+    const active = this.q(
+      "SELECT count(*) n FROM jobs WHERE job!=? AND state IN ('running','offered')",
+      job,
+    )[0].n;
+    return (
+      config.hold ||
+      active >= Math.max(1, slots - 2) ||
+      this.q(
+        `SELECT 1 FROM jobs WHERE job!=? AND
+      ((priority<3 AND state='waiting') OR (priority=3 AND state IN ('running','offered'))) LIMIT 1`,
+        job,
+      ).length > 0
+    );
+  }
   offer(now) {
     const { enabled, slots, remaining } = this.limits(now);
     if (!enabled) return [];
@@ -711,6 +790,9 @@ export class CapacityPool {
     while (free > 0) {
       const [row] = this.ranked(now, slots, remaining, 1, "offer");
       if (!row) break;
+      if (row.priority === 3 && this.backgroundBlocked()) break;
+      if(this.env?.ADAPTIVE==="1" && slots>=3 && row.priority===2 &&
+         this.q("SELECT count(*) n FROM jobs WHERE priority>=2 AND state IN ('offered','running')")[0].n>=slots-2) break;
       if (row.priority === 2 && free === 1) {
         // Keep the final seat for a foreground job that would normally win
         // but is between polls. Ageing still lets an older prefetch proceed.
@@ -768,6 +850,7 @@ export class CapacityPool {
     if (
       !enabled ||
       !row.fresh ||
+      (row.priority === 3 && this.backgroundBlocked(job)) ||
       row.chars > remaining ||
       seats <= 0 ||
       (row.priority > 0 && this.displaced(row, now, slots, remaining, seats))
@@ -788,6 +871,43 @@ export class CapacityPool {
       now,
       row.chars,
     );
+    if (
+      typeof row.idx === "string" &&
+      row.idx.startsWith("[") &&
+      row.owner !== "admin" &&
+      !job.startsWith(trialRoot)
+    ) {
+      const generation = JSON.parse(row.idx)?.[6];
+      if (generation === "v1" || generation === "v2") {
+        this.q("DELETE FROM recording_activity WHERE started<?", now - 3600000 - lease);
+        this.q("INSERT INTO recording_activity VALUES(?,?,?,?)", token, row.doc, generation, now);
+        if(this.env?.ADAPTIVE==="1"){
+          const info=JSON.parse(row.idx);
+          const [first,last]=info[9]??info[4]??[info[0],info[0]+1];
+          this.q("INSERT INTO generated_groups VALUES(?,?,?,?,NULL,?)",token,generation+"/"+row.doc,first,last,now);
+        }
+      }
+      if (generation)
+        this.q(
+          "INSERT INTO ready_claims SELECT ? FROM books WHERE id=? AND state='ready'",
+          token,
+          generation + "/" + row.doc,
+        );
+    }
+    if (row.priority === 3) {
+      const purpose = JSON.parse(row.idx)[8];
+      this.q(
+        "INSERT INTO book_cost VALUES(?,?)",
+        token,
+        purpose === "completion" ? "completion" : "upgrade",
+      );
+    }
+    if (row.priority === 3 && JSON.parse(row.idx)[8] !== "completion")
+      this.q(
+        "INSERT INTO upgrade_cost VALUES(?,?)",
+        token,
+        JSON.parse(row.idx)[6],
+      );
     if (row.tries === 0 && row.owner !== "admin") {
       const seconds = Math.max(0, Math.ceil((now - row.created) / 1000));
       this.q(
@@ -844,6 +964,21 @@ export class CapacityPool {
       token,
     )[0];
     if (!row) return false;
+    // Only the owner of a live claim can settle its reservation. A duplicate
+    // queue delivery never generates a second settlement event.
+    const settled = (outcome, charge_state) => {
+      operation(
+        this.env,
+        this.ctx,
+        "audio",
+        "generation.settled",
+        null,
+        job,
+      )(outcome, {
+        retry_count: Math.min(100, Math.max(0, row.tries - 1)),
+        charge_state,
+      });
+    };
     this.forecast = null;
     if (notSubmitted && failure) {
       // The consumer failed before entering the provider. Apply the normal
@@ -861,6 +996,7 @@ export class CapacityPool {
         now + 300000,
         job,
       );
+      settled("failure", "not_submitted");
       return true;
     }
     if (replan) {
@@ -873,6 +1009,7 @@ export class CapacityPool {
         token,
       );
       this.q("DELETE FROM jobs WHERE job=?", job);
+      settled("cancel", "cached");
       return true;
     }
     if (Number.isInteger(maximum) && maximum > 0)
@@ -976,6 +1113,14 @@ export class CapacityPool {
         row.idx,
         now,
       );
+    settled(
+      outcome === "uncertain" ? "unknown" : rejected ? "failure" : "success",
+      outcome === "done"
+        ? actual == null
+          ? "unmeasured"
+          : "reported"
+        : outcome,
+    );
     return true;
   }
   configure({ capacity, budget, enabled }, now = Date.now()) {
@@ -1123,6 +1268,15 @@ export class CapacityPool {
       attempts: this.q("SELECT * FROM ledger ORDER BY started DESC LIMIT 100"),
     };
   }
+  recordingActivity(now) {
+    return this.q(
+      `SELECT a.doc, a.version, a.started, l.ended
+       FROM recording_activity a JOIN ledger l USING(token)
+       WHERE (l.state='running' AND a.started>?) OR (l.state='done' AND l.ended>?)
+       ORDER BY l.ended IS NULL DESC, l.ended DESC LIMIT 500`,
+      now - lease, now - 3600000,
+    );
+  }
   async pump(now) {
     const offers = this.offer(now);
     // Retry lost sends and missed acknowledgements independently of billing.
@@ -1137,6 +1291,60 @@ export class CapacityPool {
       );
       offers.push({ kind: "release", ...row });
     }
+    // Plan one window at a time. A queue redelivery uses the same durable
+    // job key and cannot create another provider claim.
+    let upgradeDue = this.q(
+      "SELECT min(due) due FROM upgrades WHERE failures<4",
+    )[0].due;
+    if (upgradeDue != null && upgradeDue <= now) {
+      const limits = this.limits(now);
+      if (
+        !limits.enabled ||
+        this.config.hold ||
+        this.backgroundBlocked() ||
+        this.q(
+          "SELECT 1 FROM jobs WHERE priority=3 AND state='waiting' LIMIT 1",
+        ).length
+      )
+        upgradeDue = now + 30000;
+      else {
+        const [task] = this.q(
+          "SELECT * FROM upgrades WHERE due<=? AND failures<4 ORDER BY hits DESC,touched DESC LIMIT 1",
+          now,
+        );
+        const token = crypto.randomUUID();
+        this.q(
+          "UPDATE upgrades SET token=?,due=? WHERE id=?",
+          token,
+          now + 120000,
+          task.id,
+        );
+        offers.push({
+          kind: "upgradePlan",
+          doc: task.doc,
+          id: task.id,
+          version: task.version,
+          position: task.position,
+          token,
+        });
+        upgradeDue = Math.max(
+          now + 1500,
+          this.q("SELECT min(due) due FROM upgrades WHERE failures<4")[0].due,
+        );
+      }
+    }
+    const bookDue = scheduleBook(
+      this.q,
+      now,
+      !offers.length &&
+        this.limits(now).enabled &&
+        !this.backgroundBlocked() &&
+        !this.q(
+          "SELECT 1 FROM jobs WHERE priority=3 AND state='waiting' LIMIT 1",
+        ).length,
+      offers,
+      this.env?.ADAPTIVE==="1",
+    );
     const releaseDue = this.q(
       "SELECT min(due) due FROM releases WHERE tries<3",
     )[0].due;
@@ -1150,7 +1358,13 @@ export class CapacityPool {
        )`,
       now + 2000,
     )[0].due;
-    const due = Math.min(next ?? Infinity, releaseDue ?? Infinity);
+    const due = Math.min(
+      next ?? Infinity,
+      releaseDue ?? Infinity,
+      upgradeDue ?? Infinity,
+      bookDue ?? Infinity,
+      this.env?.ADAPTIVE==="1" ? (this.q("SELECT min(expires) d FROM listening_windows WHERE expires>?",now)[0].d??Infinity) : Infinity,
+    );
     if (Number.isFinite(due)) {
       // Keep an earlier wakeup even across eviction. Replacing it on each
       // arrival postpones maintenance for as long as the burst continues.
@@ -1169,8 +1383,39 @@ export class CapacityPool {
   }
   // Best effort only. Eviction or restart just restores normal receipt polling.
   previews = new Map();
+
+  // Only the admin Worker upgrades this internal route. Never put document,
+  // provider or account details on the socket. Reads still require fresh auth.
+  notifyRecordings() {
+    try {
+      for (const socket of this.ctx.getWebSockets?.("recordings") ?? []) {
+        try {
+          if (Date.now() >= socket.deserializeAttachment().until)
+            socket.close(1000, "Renew");
+          else socket.send("change");
+        } catch { /* Disconnected listener. */ }
+      }
+    } catch { /* Monitoring must never interrupt paid work. */ }
+  }
+
+  webSocketMessage(socket, message) {
+    if (message !== "ping" || Date.now() >= socket.deserializeAttachment().until)
+      socket.close(1000, "Renew");
+    else socket.send("pong");
+  }
+
+  webSocketClose(socket) { socket.close(1000); }
+  webSocketError(socket) { socket.close(1011); }
+
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/recordingStream" && request.method === "GET" &&
+        request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const [client, server] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(server, ["recordings"]);
+      server.serializeAttachment({ until: Date.now() + 300000 });
+      return new Response(null, { status: 101, webSocket: client });
+    }
     if (url.pathname === "/preview") {
       const buffer = await request.arrayBuffer();
       const token = request.headers.get("X-Attempt");
@@ -1252,10 +1497,119 @@ export class CapacityPool {
       const shared = this.recentJoin(body, now);
       if (shared) return Response.json(shared);
     }
+    if (op === "/recordingActivity")
+      return Response.json({ rows: this.recordingActivity(now), now,
+        adaptive:this.env?.ADAPTIVE==="1"?{...windowReport(this.q,now),capacity:this.limits(now).slots}:undefined });
     if (op === "/measure") return Response.json(this.measure(body, now));
     this.expire(now);
     let result;
     switch (op) {
+      case "/window": {
+        const stressed=this.pressure(now,this.limits(now).slots).stressed;
+        result=updateWindow(this.q,body,now,stressed);
+        if(result) {
+          retireWindows(this.q,now);
+          this.clearUnclaimed(now,true);
+          this.notifyRecordings();
+        }
+        break;
+      }
+      case "/bookRequest":
+        result = requestBook(this.q, body, now, this.bookChanged);
+        // Only an internal, explicit completion request may outlive playback.
+        // No field in a public window or legacy request can set this flag.
+        if (body.full === true && result.id && !body.observe) {
+          this.q("INSERT OR IGNORE INTO full_requests VALUES(?)",result.id);
+          this.q("UPDATE books SET state='queued',due=? WHERE id=? AND state='idle'",now,result.id);
+        }
+        break;
+      case "/bookStatus": {
+        const book = this.q("SELECT * FROM books WHERE id=?", body.id)[0];
+        return Response.json(
+          book
+            ? {
+                ...book,
+                window:this.env?.ADAPTIVE==="1"?demand(this.q,body.id,now,this.pressure(now,this.limits(now).slots).stressed):undefined,
+                unavailable: !!this.config.hold || !this.limits(now).enabled,
+              }
+            : null,
+        );
+      }
+      case "/bookReport":
+        return Response.json(bookReport(this.q, now));
+      case "/bookFinish":
+        result = finishBook(this.q, body, now, this.bookChanged);
+        if (result && ["ready","superseded"].includes(body.state))
+          this.q("DELETE FROM full_requests WHERE id=?",body.id);
+        break;
+      case "/bookRetry":
+        result =
+          this.q(
+            "UPDATE books SET due=?,state='queued',failures=0,reason=NULL WHERE id=? AND state IN ('blocked','paused') RETURNING id",
+            now,
+            body.id,
+          ).length === 1;
+        if (result) this.bookChanged(body.id, "queued");
+        break;
+      case "/demand": {
+        const { doc, version, position } = body;
+        const hour = Math.floor(now / 3600000);
+        this.q(
+          "INSERT INTO legacy_requests VALUES(?,1) ON CONFLICT(hour) DO UPDATE SET n=n+1",
+          hour,
+        );
+        this.q("DELETE FROM legacy_requests WHERE hour<=?", hour - 24);
+        this.q(
+          `INSERT INTO upgrades(id,doc,version,position,hits,touched,due)
+        VALUES(?,?,?,?,1,?,?) ON CONFLICT(id) DO UPDATE SET
+        hits=hits+1,touched=excluded.touched,
+        failures=CASE WHEN failures>=4 AND due<=excluded.touched THEN 0 ELSE failures END`,
+          version + "/" + doc + "/" + position,
+          doc,
+          version,
+          position,
+          now,
+          now + 1500,
+        );
+        result = true;
+        break;
+      }
+      case "/planned": {
+        if (body.done)
+          this.q(
+            "DELETE FROM upgrades WHERE id=? AND token=?",
+            body.id,
+            body.token,
+          );
+        else
+          this.q(
+            `UPDATE upgrades SET token=NULL,due=?+CASE WHEN ? THEN min(86400000,300000*(1<<failures)) ELSE 30000 END,
+          failures=CASE WHEN ? THEN failures+1 ELSE 0 END WHERE id=? AND token=?`,
+            now,
+            Number(!!body.failed),
+            Number(!!body.failed),
+            body.id,
+            body.token,
+          );
+        result = true;
+        break;
+      }
+      case "/upgrades":
+        return Response.json({
+          listens: this.q(
+            "SELECT coalesce(sum(n),0) n FROM legacy_requests WHERE hour>?",
+            Math.floor(now / 3600000) - 24,
+          )[0].n,
+          queue: this.q(
+            "SELECT version,count(*) pending,sum(failures>=4) failed,sum(hits) demand FROM upgrades GROUP BY version",
+          ),
+          spend: this.q(
+            "SELECT version,state,count(*) attempts,sum(actual) credits,sum(chars) characters FROM upgrade_cost JOIN ledger USING(token) GROUP BY version,state",
+          ),
+          running: this.q(
+            "SELECT count(*) n FROM jobs WHERE priority=3 AND state='running'",
+          )[0].n,
+        });
       case "/trial": {
         const demand = trialDemand(body.name);
         if (!demand || body.confirm !== demand.job)
@@ -1292,6 +1646,7 @@ export class CapacityPool {
       case "/republish":
         return Response.json(await this.republish(body, now));
       case "/published":
+        this.notifyRecordings();
         this.q("DELETE FROM releases WHERE token=?", body.token);
         this.q(
           "DELETE FROM jobs WHERE state='done' AND reason='publishing' AND token=?",
@@ -1314,6 +1669,8 @@ export class CapacityPool {
       default:
         return new Response(null, { status: 404 });
     }
+    if (["/claim", "/finish", "/bookFinish", "/configure", "/reconcile"].includes(op))
+      this.notifyRecordings();
     await this.pump(now);
     if (op === "/enter" && ["waiting", "running"].includes(result.state)) {
       const status = this.progress(body.job, Date.now());

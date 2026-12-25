@@ -5,6 +5,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:web/web.dart' as web;
 
 import 'voice.dart';
+import '../observability/bridge.dart';
 
 ReaderVoice? createLocalVoice(VoicePack pack) => null;
 
@@ -27,13 +28,14 @@ class BrowserSpeech implements SystemSpeech {
     final active = _active;
     if (active == null) return;
     _active = null;
+    observe('device', 'stop');
     active.complete(true);
     _synth.cancel();
   }
 
   @override
   Future<bool> speak(String text, String locale, double speed,
-      void Function(int, int) highlight) async {
+      void Function(int, int) highlight, {String? document}) async {
     stop();
     final done = Completer<bool>();
     try {
@@ -51,6 +53,17 @@ class BrowserSpeech implements SystemSpeech {
               .firstOrNull ??
           candidates.firstOrNull;
       if (voice != null) utterance.voice = voice;
+      if (document != null) {
+        utterance.onstart = ((web.Event _) {
+          if (_active == done) observe('device', 'start', {'document': document});
+        }).toJS;
+        utterance.onpause = ((web.Event _) {
+          if (_active == done) observe('device', 'pause');
+        }).toJS;
+        utterance.onresume = ((web.Event _) {
+          if (_active == done) observe('device', 'start', {'document': document});
+        }).toJS;
+      }
       utterance.onboundary = ((web.SpeechSynthesisEvent event) {
         if (_active != done || event.name == 'sentence') return;
         final start = event.charIndex;
@@ -59,11 +72,13 @@ class BrowserSpeech implements SystemSpeech {
       }).toJS;
       utterance.onend = ((web.Event _) {
         if (_active != done) return;
+        observe('device', 'end');
         _active = null;
         done.complete(true);
       }).toJS;
       utterance.onerror = ((web.SpeechSynthesisErrorEvent event) {
         if (_active != done) return;
+        observe('device', 'end');
         _active = null;
         final message = switch (event.error) {
           'not-allowed' => 'Allow sound in this browser, then press Play.',

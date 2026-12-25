@@ -86,3 +86,133 @@ platforms. An explicitly empty Dart define retains the earlier voice menu.
 - The Worker publishes the timing manifest only after storing all PCM blocks.
   There is no automatic eviction of obsolete takes, previews or orphan blocks.
   Monitor R2 usage and D1 attempts as the catalog grows.
+
+## Progressive narration releases
+
+The version in a URL describes the API. The generation version identifies a
+performance. In `versions.mjs`, v1 is Roman Pāḷi and v2 is Kannada Pāḷi.
+Keep existing recipes immutable and register new ones under fresh IDs.
+Processing and delivery revisions are independent of the generation recipe.
+
+The R2 object `v2/current` carries the active version, previous version, pilot,
+pause state and versioned manifest maps. A pre-release index defaults to v2
+active with v1 fallback and upgrades enabled. **Deploying this Worker can
+start paid upgrades when readers listen.** There is no catalog sweep.
+For a staged rollout, pause upgrades in the updated admin before deploying
+the Worker. Verify the version and pause state after deployment.
+
+1. Review the storage report and recorded editions in the dashboard. The
+   report is read-only. Retirement removes a fallback from resolution and
+   leaves stored objects intact.
+2. To trial a new recipe, leave the existing recipe active and pilot the
+   candidate for up to 20 catalog edition hashes. Resume upgrades when ready.
+   A pilot overrides the target for those editions. Other editions continue
+   to follow the active version.
+3. Monitor pending jobs, failures, provider credits and listener waits.
+   Activate the candidate for general use or end the pilot. Pause stops
+   background upgrades while ordinary uncached playback remains eligible.
+4. Roll back to restore the previous target. Submitted work can still cost
+   credits and finish in its own version. Existing sessions keep their
+   selected takes. Retire an incompatible fallback separately.
+
+The reader selects the target take for each group, fills gaps from compatible
+versions and signals legacy playback via `POST /v2/listened/{edition}/{group}`.
+An edition hash changes when the source changes. Across editions only
+unchanged matching groups can be reused. Opening the library, checking
+availability and downloading recordings do not request upgrades.
+
+Background work shares the five-call limit and uses at most one slot after
+interactive demand. Short single-chapter works up to 4,500 characters are
+planned together. Longer works advance up to 12 groups from the requested
+position within a section. No job preempts a call already in flight.
+
+For offline verification run `node --test rollout.test.mjs pool.test.mjs`
+and `node simulate-upgrade.mjs` from this directory. The integration test
+intercepts provider requests in Miniflare. The simulation disables fetch
+and models five slots, 10,000 arrivals, 20% reuse and 60 seconds of listener
+patience. Its separate legacy scenario tests resolution and counts distinct
+upgrade keys. Simulated calls and credits are estimates only.
+
+## Adaptive generation
+
+The production audio Worker sets `ADAPTIVE=1`. Apply the same setting on
+the CapacityPool binding's Worker. With live recording enabled, playback
+advances a 60, 120, 180, then 300 second lookahead at 0, 30, 120 and
+600 seconds heard. No document length exception applies. Windows use
+group boundaries and estimated times for missing recordings. The reader
+posts group offsets to `/v2/window/{edition}` on progress, at each group
+change or tier change and every 15 seconds while playing. Normal stops
+withdraw the window, lost sessions expire after 60 seconds. Short-lived
+session keys never enter the dashboard. The local playback buffer can
+still request an imminent group independently.
+
+Each version and edition shares its listeners' outstanding ranges.
+The scheduler takes the earliest missing group, batches only contiguous
+demand and rotates documents. Stressed queues trim the horizon to 60s.
+Existing paid attempts finish. Old automatic completion requests become
+idle and older readers retain foreground playback. An internal bookRequest
+with full=true can still authorize persistent completion. The public
+player cannot request it. Publication, version fallback, Opus verification
+and recording retention are independent of the window.
+
+The dashboard's 30-day match counts refer to successful batches with a
+confirmed playback of at least one group in the same edition and version.
+Streaming before settlement, reused clips and offline plays can be missed.
+Unmatched credits are an upper estimate of unused audio.
+
+To pause speculation use Pause background. To restore automatic completion,
+remove ADAPTIVE and redeploy the Worker. Idle documents wait for renewed
+playback. No published objects need to be rebuilt.
+
+## Whole-document completion (compatibility mode)
+
+The passage upgrade behavior above remains the compatibility default until
+the first completion mode is configured. Changing a generation recipe and
+enabling document completion are independent operations.
+
+Use **Recording versions → Whole documents** in the protected dashboard.
+
+1. Deploy the audio Worker, dashboard and web client. With no explicit mode,
+   the old bounded upgrades still work. Keep existing SQLite tables and the
+   CapacityPool export. Do not recreate the object or the queue.
+2. Select **Observe** to count distinct requests and estimate unrecorded
+   characters without starting background completion. Ordinary foreground
+   synthesis remains enabled. Observation does not backfill a library.
+3. Enter catalog IDs into the edition field and use **Pilot documents**.
+   This starts paid work on the next playback of a selected document. Other
+   documents stay in observation. An existing partial recording is eligible.
+4. Check foreground wait times, billing, stalled jobs and the document
+   report. **Enable for all** applies to future requests. Existing observed
+   rows only become jobs on renewed demand. Existing legacy queue tickets
+   are converted as they come due, with the same account and billing guards.
+5. **Pause background** prevents new completion and upgrade submissions.
+   **Pause upgrades** only suspends version replacements. Claimed requests
+   may still finish. Retry blocked documents after correcting the underlying
+   problem. Retry never clears billing holds. A version rollback restores
+   the previous target independently of the completion switch.
+
+An explicit online Play sends POST /v2/completion/{edition}/{group}.
+GET /v2/completion/{edition} reads status without scheduling. The response
+for ready documents names an immutable Opus variant with ordered packet
+hashes, sample counts and timing hashes. The byte count covers packets
+and timing files, excluding the manifest. Offline saving is deferred.
+
+The queue limits new document requests to 30 distinct jobs per rotating
+network key per minute. Repeat requests for the same job join it. The
+account limit remains five. A background batch can start when at most two
+other slots are occupied, leaving two available for foreground arrivals.
+Existing budget, quota and billing holds still apply. The service cannot
+promise a completion time if all capacity is needed for playback.
+
+Local verification from tools/audio uses no provider credentials.
+
+- Run `node --test *.test.mjs` for the Worker, local SQLite and mock provider.
+- Run `node simulate-upgrade.mjs` to compare foreground-only scheduling
+  with a day of continuous demand and one extra unfinished batch per title.
+- Run `node simulate-documents.mjs` with the local catalog and timing maps
+  to check cursor coverage across real reader document boundaries.
+- Run `python3 completion-inventory.py --pointer PATH --assets DIRECTORY --credits-per-character RATE`
+  with a downloaded index, immutable manifest directory and explicit rate.
+  These are source-character estimates before conversion and cross-edition
+  reuse. Complete coverage in this report means all masters exist. The
+  Worker performs separate file and timing checks before marking ready.

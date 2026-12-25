@@ -378,6 +378,27 @@ class DrawFixture extends Fixture {
           : await super.read(p);
 }
 
+class BasketFixture extends DrawFixture {
+  late final volumes = {
+    for (final id in ['Vinaya', 'Abhidhamma'])
+      id: Branch(id, place: Place(id, 1), parent: root.group('$id Piṭaka')),
+  };
+  @override
+  Map<String, Branch> get books => {...super.books, ...volumes};
+  @override
+  Future<List<Branch>> tree(String id) async =>
+      volumes.containsKey(id) ? [volumes[id]!] : await super.tree(id);
+  @override
+  Future<List<Passage>> read(Place p,
+          {String language = '',
+          bool variants = false,
+          int count = 100,
+          bool before = false}) async =>
+      volumes.containsKey(p.book)
+          ? [Passage(p, '${p.book} preview')]
+          : await super.read(p);
+}
+
 class PagedFixture extends Fixture {
   @override
   Future<List<Passage>> read(Place p,
@@ -476,7 +497,20 @@ class LibraryFixture extends Fixture {
       [Passage(p, 'Kathañca pana, bhikkhave')];
 }
 
+class RetryDictionary extends Fixture {
+  final attempts = <String>[];
+  @override
+  Future<List<Entry>> lookup(String word) async {
+    attempts.add(word);
+    if (attempts.length == 1) throw StateError('Dictionary shard unavailable');
+    return super.lookup(word);
+  }
+}
+
 class Fixture implements Corpus {
+  @override
+  String activityDocument(Place place) => place.key;
+
   @override
   final translatedTitles = <String, Map<String, String>>{
     'en': {'M-i:280:1': 'Foundations of Mindfulness'},
@@ -678,12 +712,14 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  for (final languages in const [
+  for (final saved in const <List<String>?>[
+    null,
     ['pali'],
     ['en'],
     ['pali', 'en']
   ]) {
-    testWidgets('George queues the next audible sentence for $languages',
+    final languages = saved ?? const ['pali', 'en'];
+    testWidgets('George queues the next audible sentence for ${saved ?? "default"}',
         (t) async {
       mockPlayback(t);
       final installed = DatabaseHelper.installedLanguages;
@@ -695,7 +731,7 @@ void main() {
         ..companionLanguage = 'en';
       await session.flush();
       session.dispose();
-      Prefs.ttsLanguages = languages;
+      if (saved != null) Prefs.ttsLanguages = saved;
       final (rows, _, _) = await narrationRows(
           ListeningFixture(), const Place('M-i', 313), 'en', false, () => true);
       final text = AudioPlan(rows).groups.single.text;
@@ -726,19 +762,22 @@ void main() {
       expect(Prefs.instance.containsKey(key), isFalse);
       await Prefs.instance.setStringList(
           key, [AudioPlan(rows).id, rows.last.place.key, languages.last]);
-      final last = audio.played.last;
-      audio.played.clear();
-      for (final finder in [
-        find.byTooltip('More'),
-        find.text('Voice and speed'),
-        find.text('Resume last passage')
-      ]) {
+      for (final finder in [find.byTooltip('More'), find.text('Voice and speed')]) {
         await t.ensureVisible(finder);
         await t.tap(finder);
         await t.pumpAndSettle();
       }
-      expect(audio.played.single.bytes, last.bytes);
-      expect(Prefs.instance.containsKey(key), isFalse);
+      for (final label in [
+        'Resume last passage',
+        'Download available audio',
+        'Record reading clip',
+        'Share playback statistics',
+        'Share reader diagnostics',
+        'Count reader opens by country',
+      ]) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(find.text('Playback mode'), findsOneWidget);
       expect(audio.plays, 0);
       await t.pumpWidget(const SizedBox.shrink());
     });
@@ -836,7 +875,7 @@ void main() {
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       await t.pumpWidget(MaterialApp(
-          home: Workspace(
+          home: Workspace(enableReadingClips: true,
               audioUrl: managed ? 'https://audio.test' : '',
               corpus: ListeningFixture(),
               voiceFactory: (_) => null,
@@ -947,7 +986,7 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     await t.pumpWidget(MaterialApp(
         home:
-            Workspace(corpus: ListeningFixture(), voiceFactory: (_) => null)));
+            Workspace(enableReadingClips: true, corpus: ListeningFixture(), voiceFactory: (_) => null)));
     await t.pumpAndSettle();
     Future<void> tap(Finder finder) async {
       await t.tap(finder);
@@ -1019,7 +1058,7 @@ void main() {
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       await t.pumpWidget(MaterialApp(
-          home: Workspace(
+          home: Workspace(enableReadingClips: true,
               corpus: ListeningFixture(),
               voiceFactory: (pack) => voices[pack])));
       await t.pumpAndSettle();
@@ -1575,6 +1614,14 @@ void main() {
         const Size(582, 56));
 
     await capture(t, boundary, 'player');
+    t.view.physicalSize = const Size(632, 757);
+    await t.pumpAndSettle();
+    final playerRect = t.getRect(find.byKey(const ValueKey('Floating player')));
+    final readingRect = t.getRect(find.byKey(const ValueKey('Reading area')));
+    expect(playerRect.top, greaterThanOrEqualTo(readingRect.bottom));
+    expect(find.byKey(const ValueKey('floating-contents')), findsNothing);
+    t.view.physicalSize = const Size(1440, 900);
+    await t.pumpAndSettle();
     final paliSpeed = find.byKey(const ValueKey('Pāḷi speed'));
     final englishSpeed = find.byKey(const ValueKey('English speed'));
     await tap(find.text('1.0×'));
@@ -2230,6 +2277,8 @@ void main() {
       t.view.physicalSize = const Size(1440, 920);
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
+      // This frame measures the dictionary without the optional bookmarks bar.
+      await Prefs.instance.setBool('reader.bookmarks.bar', false);
       final boundary = GlobalKey();
       await t.pumpWidget(RepaintBoundary(
           key: boundary,
@@ -2370,6 +2419,8 @@ void main() {
       await tap(find.byTooltip(title));
       await inspect(title);
       if (title == 'More') {
+        expect(find.text('Reading layout'), findsNothing);
+        expect(find.text('Appearance'), findsNothing);
         await tap(find.text('Settings'));
         await inspect('Settings');
         await tap(find.text('Chanting'));
@@ -2547,7 +2598,27 @@ void main() {
     expect(restored.language, 'en');
     expect(restored.citation(includeNote: true), contains('Private'));
     expect(restored.citation(), isNot(contains('Private')));
-    expect(restored.citation(), contains('M-i:313:1 · en'));
+    expect(restored.citation(), 'feeling\n\nMN 10');
+  });
+  test('Bilingual highlights restore each source range and legacy marks', () {
+    const a = Place('S-i', 7), b = Place('S-i', 8);
+    final mark = Mark(a, 'SN 1.1', 'me sutaṃ\nThus have I heard.\nAtha',
+        kind: 'Highlight',
+        spans: {
+          '${a.key}/': [5, 13],
+          '${a.key}/en': [0, 18],
+          '${b.key}/': [0, 4],
+        });
+    final restored = Mark.from(jsonDecode(jsonEncode(mark)));
+    expect(restored.excerpt, mark.excerpt);
+    expect(restored.rangeFor(a, ''), (5, 13));
+    expect(restored.rangeFor(a, 'en'), (0, 18));
+    expect(restored.rangeFor(b, ''), (0, 4));
+    expect(restored.rangeFor(b, 'en'), isNull);
+    final legacy = Mark.from(Mark(a, 'SN 1.1', 'heard',
+        kind: 'Note', start: 12, language: 'en').toJson());
+    expect(legacy.rangeFor(a, 'en'), (12, 17));
+    expect(legacy.rangeFor(a, ''), isNull);
   });
   test('tab history, restart, close and restore', () {
     final s = Session(Prefs.instance);
@@ -2857,6 +2928,63 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  test('Textual variants survive stale browser trails and new tabs', () async {
+    final prefs = Prefs.instance;
+    final stale = prefs.getString(Session.key)!;
+    String? trail;
+    Session browser([String? data]) =>
+        Session(prefs, localTrail: data, saveTrail: (value) {
+          trail = value;
+          return true;
+        });
+
+    final first = browser();
+    expect(first.variants, isFalse);
+    first.variants = true;
+    await first.flush();
+    final enabled = trail!;
+    expect(browser(stale).variants, isTrue);
+    expect(browser().variants, isTrue);
+
+    // Leave immediately, before the debounced session write.
+    first.variants = false;
+    expect(browser(enabled).variants, isFalse);
+    await prefs.reload();
+    expect(browser().variants, isFalse);
+    expect(browser(enabled).variants, isFalse);
+    first.dispose();
+  });
+
+  test('Textual variants migrate once from an older session', () async {
+    final prefs = Prefs.instance;
+    final old = jsonDecode(prefs.getString(Session.key)!)..['variants'] = true;
+    await prefs.setString(Session.key, jsonEncode(old));
+    final restored = Session(prefs);
+    expect(restored.variants, isTrue);
+    restored.variants = false;
+    expect(Session(prefs).variants, isFalse);
+    restored.dispose();
+  });
+
+  testWidgets('Appearance saves textual variants when toggled', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1512, 950);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Appearance'));
+    await t.pumpAndSettle();
+    final toggle = find.text('Show textual variants');
+    for (final enabled in [true, false]) {
+      await t.ensureVisible(toggle);
+      await t.tap(toggle);
+      await t.pump();
+      expect(Session(Prefs.instance).variants, enabled);
+      await t.pumpAndSettle();
+    }
+  });
+
   testWidgets(
       'Reading layout remembers the minimap without reloading the reader',
       (t) async {
@@ -2886,6 +3014,13 @@ void main() {
     final rail = find.byKey(const ValueKey('floating-contents'));
     await open();
     expect(rail, findsOneWidget);
+    for (final width in [656.0, 1024.0, 1099.0, 1100.0, 1512.0]) {
+      t.view.physicalSize = Size(width, 950);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Dismiss hint'), findsNothing);
+      expect(rail, width < 1100 ? findsNothing : findsOneWidget,
+          reason: 'Viewport width $width');
+    }
     final reader = find.byType(ScrollablePositionedList).first;
     final state = t.state(reader);
     await toggle();
@@ -2918,10 +3053,15 @@ void main() {
     double height(int index) => t.getSize(rows.at(index)).height - 12;
     final initial = height(0);
     expect(height(1), closeTo(initial * 2, .1));
+    // Reflow with larger type while the minimap is still visible.
+    t.platformDispatcher.textScaleFactorTestValue = 1.25;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpAndSettle();
+    expect(height(0), greaterThan(initial));
+    expect(height(1), closeTo(height(0) * 2, .1));
     t.view.physicalSize = const Size(1000, 900);
     await t.pumpAndSettle();
-    expect(height(0), lessThan(initial));
-    expect(height(1), closeTo(height(0) * 2, .1));
+    expect(find.byKey(const ValueKey('floating-contents')), findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -3226,7 +3366,41 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('New tab draws from all collections before opening a text',
+  testWidgets('Choose for me keeps the selected basket across draws and tabs',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1340, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: BasketFixture())));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('New tab'));
+    await tap(find.text('Choose for me'));
+    t.view.physicalSize = const Size(320, 812);
+    await t.pumpAndSettle();
+    expect(find.text('Tipiṭaka only'), findsNothing);
+    for (final basket in ['Vinaya', 'Abhidhamma']) {
+      await tap(find.byTooltip('Choose for me settings'));
+      await tap(find.text(basket).last);
+      expect(find.text('$basket preview'), findsOneWidget);
+      await tap(find.text('Another text'));
+      expect(find.text('$basket preview'), findsOneWidget);
+      expect(find.text('Tipiṭaka only'), findsNothing);
+    }
+    t.view.physicalSize = const Size(1340, 900);
+    await t.pumpAndSettle();
+    await tap(find.byTooltip('New tab').last);
+    await tap(find.text('Choose for me'));
+    expect(find.text('Abhidhamma preview'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Choose for me defaults to Suttanta and can include the whole library',
       (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1340, 900);
@@ -3255,10 +3429,25 @@ void main() {
     await t.pumpAndSettle();
     await capture(t, boundary, 'new-tab-preview');
     final extra = find.text('Saddanīti preview');
-    final firstExtra = extra.evaluate().isNotEmpty;
+    final menu = find.byTooltip('Choose for me settings');
+    expect(find.text('Tipiṭaka only'), findsNothing);
+    expect(extra, findsNothing);
     await tap(find.text('Another text'));
-    expect(extra, firstExtra ? findsNothing : findsOneWidget);
-    if (firstExtra) await tap(find.text('Another text'));
+    expect(extra, findsNothing);
+    await tap(menu);
+    expect(find.text('Suttanta').hitTestable(), findsOneWidget);
+    await tap(find.text('All three').last);
+    expect(extra, findsNothing);
+    await tap(menu);
+    await tap(find.text('Tipiṭaka only'));
+    expect(extra, findsOneWidget);
+    await tap(menu);
+    expect(find.text('All three'), findsNothing);
+    await tap(find.text('Tipiṭaka only'));
+    expect(Prefs.instance.getString('reader.newTab.basket'), 'all');
+    expect(extra, findsNothing);
+    await tap(menu);
+    await tap(find.text('Tipiṭaka only'));
     expect(extra, findsOneWidget);
     expect(find.text('New tab'), findsOneWidget);
     await tap(find.text('Open text'));
@@ -3275,6 +3464,25 @@ void main() {
     await tap(find.text('Meditation'));
     await tap(find.text('Foundations of mindfulness'));
     expect(find.byType(SelectableText), findsWidgets);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Crowded desktop tabs keep references and the new tab button visible', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1280, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final session = Session(Prefs.instance);
+    for (var i = 1; i <= 12; i++) {
+      session.tabs.add(Document(Location(const Place('M-i', 312), 'SN 1.$i  Example discourse')));
+    }
+    await session.flush();
+    session.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: Fixture())));
+    await t.pumpAndSettle();
+    expect(find.text('SN 1.1').hitTestable(), findsOneWidget);
+    expect(find.text('SN 1.12').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('New tab').hitTestable(), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -3521,20 +3729,251 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  test('Bookmarks preserve legacy collections and nested ordering', () async {
+    const at = Place('M-i', 312);
+    final legacy = Mark(at, 'Saved passage', 'Test', collection: 'Studies').toJson()
+      ..remove('parent');
+    await Prefs.instance.setString(Session.savedKey, jsonEncode([legacy]));
+    final session = Session(Prefs.instance);
+    final folder = session.folders.single;
+    expect(session.childrenOf(folder.id).single.title, 'Saved passage');
+    final child = session.addFolder('Nested', folder.id);
+    session.moveEntry(folder, child.id);
+    expect(folder.parent, '');
+    final mark = Mark(at, 'Whole', '', document: true);
+    session.saved.add(mark);
+    session.moveEntry(mark, '', before: folder);
+    session.dispose();
+    final next = Session(Prefs.instance);
+    expect(next.childrenOf('').map((m) => m.title), ['Whole', 'Studies']);
+    expect((next.childrenOf('').first as Mark).document, isTrue);
+    expect(next.childrenOf(folder.id).map((m) => m.title), ['Saved passage', 'Nested']);
+    next.dispose();
+  });
+
+  testWidgets('Bookmarks bar stays compact when empty', (t) async {
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    final bar = find.byKey(const ValueKey('Bookmarks bar'));
+    expect(t.getSize(bar).height, 48);
+    expect(find.descendant(of: bar, matching: find.byType(IconButton)), findsOneWidget);
+    expect(find.text('Bookmarks'), findsNothing);
+    await t.tap(bar, buttons: kSecondaryMouseButton);
+    await t.pumpAndSettle();
+    expect(find.text('New folder'), findsOneWidget);
+    await t.tapAt(const Offset(2, 2));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Manage bookmarks'));
+    await t.pumpAndSettle();
+    expect(find.text('Bookmarks'), findsOneWidget);
+    expect(t.getSize(find.byKey(const ValueKey('Personal panel'))).height, 296);
+    expect(find.text('Search bookmarks and notes'), findsNothing);
+    final setting = find.widgetWithText(SwitchListTile, 'Show bookmarks bar');
+    expect(t.widget<SwitchListTile>(setting).value, isTrue);
+    await t.tap(setting);
+    await t.pumpAndSettle();
+    expect(t.widget<SwitchListTile>(setting).value, isFalse);
+    expect(bar, findsNothing);
+    expect(Prefs.instance.getBool('reader.bookmarks.bar'), isFalse);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('More').last);
+    await t.pumpAndSettle();
+    expect(find.text('Show bookmarks bar'), findsNothing);
+    await t.tap(find.text('Bookmarks'));
+    await t.pumpAndSettle();
+    expect(t.widget<SwitchListTile>(setting).value, isFalse);
+    await t.tap(setting);
+    await t.pumpAndSettle();
+    expect(bar, findsOneWidget);
+    expect(Prefs.instance.getBool('reader.bookmarks.bar'), isTrue);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Highlight removal offers Undo and times out after five seconds',
+      (t) async {
+    final session = Session(Prefs.instance);
+    session.saved.add(Mark(const Place('M-i', 313), 'MN 10', 'Kathañca',
+        kind: 'Note', note: 'Remember this'));
+    session.markChanged();
+    session.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: ListeningFixture())));
+    await t.pumpAndSettle();
+
+    Future<void> remove() async {
+      await t.tap(find.text('Note'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Remove highlight'));
+      await t.pumpAndSettle();
+      expect(find.text('Highlight removed'), findsOneWidget);
+      expect(find.text('Note'), findsNothing);
+    }
+
+    await remove();
+    await t.pump(const Duration(seconds: 3));
+    await t.tap(find.text('Undo'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Remember this'), findsOneWidget);
+    await remove();
+    await t.pump(const Duration(seconds: 4));
+    expect(find.text('Undo'), findsOneWidget);
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(find.text('Highlight removed'), findsNothing);
+    expect(find.text('Undo'), findsNothing);
+    expect(find.text('Note'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Bookmarks bar shows compact references without repeating titles', (t) async {
+    final session = Session(Prefs.instance);
+    session.saved.addAll([
+      Mark(const Place('annya_chant_daily', 1), 'Daily Chanting', ''),
+      Mark(session.current.place, 'MN 10  Satipaṭṭhānasutta', '')..order = 1,
+      Mark(session.current.place, 'My passage', 'Text')..order = 2,
+    ]);
+    session.markChanged();
+    session.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    final bar = find.byKey(const ValueKey('Bookmarks bar'));
+    expect(t.getSize(bar).height, 48);
+    expect(find.descendant(of: bar, matching: find.text('DC')), findsOneWidget);
+    expect(find.descendant(of: bar, matching: find.text('MN 10')), findsNWidgets(2));
+    expect(find.descendant(of: bar, matching: find.text('Satipaṭṭhānasutta')), findsOneWidget);
+    expect(find.descendant(of: bar, matching: find.text('My passage')), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Bookmarks bar toggles, reorders and edits entries', (t) async {
+    final s = Session(Prefs.instance);
+    for (final name in ['First saved', 'Second saved']) {
+      final mark = Mark(s.current.place, name, 'Text');
+      s.saved.add(mark);
+      s.moveEntry(mark, '');
+    }
+    s.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    final bar = find.byKey(const ValueKey('Bookmarks bar'));
+    expect(bar, findsOneWidget);
+    for (final visible in [false,true]) {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyB);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      expect(bar,visible?findsOneWidget:findsNothing);
+      expect(Prefs.instance.getBool('reader.bookmarks.bar'),visible);
+    }
+    final first=find.text('First saved'), second=find.text('Second saved');
+    await t.drag(second,t.getCenter(first)-t.getCenter(second));
+    await t.pumpAndSettle();
+    expect(t.getCenter(second).dx,lessThan(t.getCenter(first).dx));
+    await t.tap(first,buttons:kSecondaryMouseButton);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Rename'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextFormField),'Edited');
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(find.text('Edited'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Browser history groups visits and removes individual rows on mobile',(t)async{
+    t.view.devicePixelRatio=1;
+    t.view.physicalSize=const Size(390,820);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final s=Session(Prefs.instance);
+    s.history.add(Location(const Place('M-i',310),'A past visit')..visited=DateTime.now());
+    await s.flush();
+    s.dispose();
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('Bookmarks bar')),findsNothing);
+    await t.tap(find.byTooltip('More').last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('History'));
+    await t.pumpAndSettle();
+    expect(find.text('Today'), findsOneWidget);
+    await t.tap(find.byTooltip('Remove from history'));
+    await t.pumpAndSettle();
+    expect(find.text('A past visit'),findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Bookmarks on mobile save a passage in a new folder', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 820);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    Future<void> tap(Finder target) async {
+      await t.tap(target.last);
+      await t.pumpAndSettle();
+    }
+    await tap(find.byTooltip('More'));
+    await tap(find.text('Bookmarks'));
+    expect(find.text('Show bookmarks bar'), findsNothing);
+    await tap(find.byTooltip('New folder'));
+    await t.enterText(find.byType(TextFormField), 'Chants');
+    await tap(find.text('Save'));
+    await tap(find.text('Chants'));
+    await tap(find.byTooltip('Add bookmark'));
+    await tap(find.text('Passage'));
+    await t.enterText(find.byType(TextFormField), 'Resume here');
+    await tap(find.text('Save'));
+    final restored = Session(Prefs.instance);
+    final mark = restored.childrenOf(restored.folders.single.id).single as Mark;
+    expect(mark.document, isFalse);
+    expect(mark.excerpt, isNotEmpty);
+    expect(mark.title, 'Resume here');
+    restored.dispose();
+    await t.longPress(find.text('Resume here'));
+    await t.pumpAndSettle();
+    expect(find.text('Move to folder'), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Document find accepts Ctrl+F on a narrow desktop', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(520, 800);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
+    await t.pumpAndSettle();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pumpAndSettle();
+    final field = find.byKey(const ValueKey('document-find'));
+    expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
-      'Document find shares the title popup, searches headings and passages, clears and closes',
+      'Document find highlights each occurrence, wraps and closes',
       (t) async {
     await t.pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
     await t.pumpAndSettle();
     await findShortcut(t);
     final field = find.byKey(const ValueKey('document-find'));
-    expect(t.getCenter(find.byKey(const ValueKey('document-find-panel'))),
-        t.getCenter(find.byType(Workspace)));
+    expect(find.byKey(const ValueKey('document-find-panel')), findsNothing);
+    expect(t.getCenter(field).dx, greaterThan(400));
     expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
-    expect(find.text('01'), findsOneWidget);
-    await t.enterText(field, 'vedananupassana');
+    await t.enterText(field, 'a');
     await t.pumpAndSettle();
-    expect(find.text('Section'), findsOneWidget);
+    expect(find.text('1 of 6'), findsOneWidget);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pumpAndSettle();
+    expect(find.text('6 of 6'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(find.text('1 of 6'), findsOneWidget);
     await findShortcut(t);
     expect(field, findsOneWidget);
     expect(
@@ -3542,14 +3981,14 @@ void main() {
             .widget<TextField>(field)
             .controller!
             .selection
-            .textInside('vedananupassana'),
-        'vedananupassana');
+            .textInside('a'),
+        'a');
     await t.enterText(field, 'kathanca');
     await t.pumpAndSettle();
-    expect(find.text('1 match'), findsOneWidget);
-    await t.tap(find.byTooltip('Clear search'));
+    expect(find.text('1 of 1'), findsOneWidget);
+    await t.enterText(field, '');
     await t.pumpAndSettle();
-    expect(find.text('01'), findsOneWidget);
+    expect(find.text('1 of 1'), findsNothing);
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
     expect(field, findsNothing);
@@ -3567,8 +4006,8 @@ void main() {
     final field = find.byKey(const ValueKey('document-find'));
     await t.enterText(field, 'Passage 309');
     await t.pumpAndSettle();
-    expect(find.text('1 match'), findsOneWidget);
-    await t.testTextInput.receiveAction(TextInputAction.search);
+    expect(find.text('1 of 1'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
     expect(field, findsNothing);
     expect(
@@ -3586,15 +4025,15 @@ void main() {
     final field = find.byKey(const ValueKey('document-find'));
     await t.enterText(field, 'ITI 23');
     await t.pumpAndSettle();
-    expect(find.text('No matches in this document.'), findsOneWidget);
+    expect(find.text('0 of 0'), findsOneWidget);
     await t.enterText(field, 'ITI 22');
     await t.pumpAndSettle();
-    expect(find.text('2 matches'), findsOneWidget);
-    await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    expect(find.text('1 of 2'), findsOneWidget);
+
     await t.pumpAndSettle();
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pumpAndSettle();
-    expect(field, findsNothing);
+    expect(find.text('2 of 2'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
@@ -3616,7 +4055,7 @@ void main() {
       await t.enterText(field, query);
       await t.pumpAndSettle();
       expect(
-          find.textContaining(RegExp(r'^[0-9]+ match(es)?$')), findsOneWidget);
+          find.textContaining(RegExp(r'^1 of [0-9]+$')), findsOneWidget);
     }
     await t.pumpWidget(const SizedBox.shrink());
   });
@@ -3643,7 +4082,8 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('Close library'));
     await t.pumpAndSettle();
-    await findShortcut(t);
+    await t.tap(find.text(heading.label, findRichText: true).last);
+    await t.pumpAndSettle();
     final panel = find.byKey(const ValueKey('document-find-panel'));
     Finder text(String label) =>
         find.descendant(of: panel, matching: find.text(label));
@@ -4023,6 +4463,11 @@ void main() {
     t.view.physicalSize = const Size(1440, 810);
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
+    final session = Session(Prefs.instance);
+    session.history.add(
+        Location(const Place('annya_chant_daily', 1), 'Daily Chanting'));
+    await session.flush();
+    session.dispose();
     final boundary = GlobalKey();
     await t.pumpWidget(RepaintBoundary(
         key: boundary, child: MaterialApp(home: Workspace(corpus: Fixture()))));
@@ -4037,6 +4482,10 @@ void main() {
     await t.pumpAndSettle();
     expect(t.getRect(find.byType(TextField).last), field);
     expect(find.text('Recently opened'), findsOneWidget);
+    expect(find.text('annya_chant_daily'), findsNothing);
+    expect(find.text('DC'), findsOneWidget);
+    expect(t.getTopRight(find.text('DC')).dx + 16,
+        lessThanOrEqualTo(t.getTopLeft(find.text('Daily Chanting')).dx));
     expect(find.byType(Discovery), findsNothing);
     if (const bool.fromEnvironment('TPR_CAPTURE')) {
       await t.runAsync(() async {
@@ -4268,6 +4717,68 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Library right-click opens a text without replacing the first tab',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 1000);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await Prefs.instance.setBool('reader.library.simplify', false);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LibraryFixture())));
+    await t.pumpAndSettle();
+    Future<void> rightClick(String label) async {
+      await t.tap(find.text(label),
+          kind: ui.PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await t.pumpAndSettle();
+    }
+
+    final action = find.text('Open in new tab');
+    await rightClick('Another collection');
+    expect(action, findsNothing);
+    await rightClick('MN 11');
+    expect(action, findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(action, findsNothing);
+    await rightClick('Cūḷasīhanādasutta');
+    await t.tap(action);
+    await t.pumpAndSettle();
+    await t.pump(const Duration(milliseconds: 400));
+    final saved = Session(Prefs.instance);
+    addTearDown(saved.dispose);
+    expect(saved.tabs, hasLength(2));
+    expect(saved.tabs.first.current.place.para, 312);
+    expect(saved.selected, 1);
+    expect(saved.current.place.para, 340);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Library right-click keeps the source of a nested commentary',
+      (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(1440, 900);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(home: Workspace(corpus: LinkedFixture())));
+    await t.pumpAndSettle();
+    final link = find.widgetWithText(ListTile, 'Aṭṭhakathā');
+    await t.tap(link,
+        kind: ui.PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+    await t.pumpAndSettle();
+    expect(t.widget<ListTile>(link).selected, isFalse);
+    await t.tap(find.text('Open in new tab'));
+    await t.pumpAndSettle();
+    expect(t.widget<ListTile>(link).selected, isTrue);
+    await t.pump(const Duration(milliseconds: 400));
+    final saved = Session(Prefs.instance);
+    addTearDown(saved.dispose);
+    expect(saved.tabs, hasLength(2));
+    expect(saved.tabs.first.current.place.book, 'M-i');
+    expect(saved.current.place.book, 'comm');
+    expect(saved.current.librarySource?.book, 'M-i');
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Library hover spans the chevron, citation and title', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1440, 900);
@@ -4485,7 +4996,7 @@ void main() {
       t.view.physicalSize = Size(width.toDouble(), 740);
       addTearDown(t.view.resetPhysicalSize);
       addTearDown(t.view.resetDevicePixelRatio);
-      final s = Session(Prefs.instance)..hint = false;
+      final s = Session(Prefs.instance);
       final installed = DatabaseHelper.installedLanguages;
       DatabaseHelper.installedLanguages = ['en'];
       addTearDown(() => DatabaseHelper.installedLanguages = installed);
@@ -4504,6 +5015,8 @@ void main() {
       await t.tap(find.text('Aa'));
       await t.pumpAndSettle();
       expect(find.text('Appearance'), findsOneWidget);
+      expect(find.text('Reading layout'), width < 600 ? findsOneWidget : findsNothing);
+      if (width >= 1100) expect(find.byTooltip('Reading layout'), findsOneWidget);
       await t.tap(find.text('Typeface'));
       await t.pumpAndSettle();
       await t.ensureVisible(find.text('Literata'));
@@ -4514,6 +5027,33 @@ void main() {
       await t.tap(find.byTooltip('Close').last);
       await t.pumpAndSettle();
       await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  for (final width in [390, 1340]) {
+    testWidgets('dictionary retry after an unavailable shard at $width', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width.toDouble(), 844);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final source = RetryDictionary();
+      await t.pumpWidget(MaterialApp(home: Workspace(corpus: source)));
+      await t.pumpAndSettle();
+      final editable = t
+          .state<EditableTextState>(find.byType(EditableText).first)
+          .renderEditable;
+      final offset = editable.text!.toPlainText().indexOf('Kathañca');
+      final box = editable.getBoxesForSelection(TextSelection(
+          baseOffset: offset, extentOffset: offset + 8)).first;
+      await t.tapAt(editable.localToGlobal(box.toRect().center));
+      await t.pumpAndSettle();
+      expect(find.text('No entry found'), findsNothing);
+      final error = find.textContaining('Dictionary unavailable');
+      expect(error, findsOneWidget);
+      await t.tap(width == 390 ? error : find.text('Retry'));
+      await t.pumpAndSettle();
+      expect(error, findsNothing);
+      expect(source.attempts, ['Kathañca', 'Kathañca']);
+      expect(find.text('and how?'), findsOneWidget);
     });
   }
   for (final width in [320, 390, 768, 1340]) {
@@ -4580,7 +5120,7 @@ void main() {
         final surface = find.byKey(const ValueKey('Dictionary margin'));
         final address = find.byTooltip('Reading layout');
         expect(t.getTopLeft(surface).dy - t.getBottomLeft(address).dy,
-            closeTo(9, 2));
+            closeTo(9 + 48, 2)); // Address inset plus the bookmarks bar.
         expect(t.getSize(surface).width, 334);
         expect(t.getBottomRight(surface).dx, 1340);
         expect(find.text('DICTIONARY'), findsOneWidget);

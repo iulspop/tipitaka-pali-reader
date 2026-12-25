@@ -71,7 +71,8 @@ abstract interface class VoiceAudio {
 
 class ElevenError implements Exception {
   final String message;
-  const ElevenError(this.message);
+  final String code;
+  const ElevenError(this.message, {this.code = 'unavailable'});
 }
 
 /// Schedule a known successor without waiting for the previous end event.

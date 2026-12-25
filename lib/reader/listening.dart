@@ -168,43 +168,9 @@ Future<(List<Passage>, Branch?, Branch)> narrationRows(Corpus corpus, Place at,
 }
 
 extension _Listening on _WorkspaceState {
-  String get _speechLanguage =>
-      loc.language.isNotEmpty ? loc.language : loc.companionLanguage;
-  String? get _resumeKey {
-    final key = section?.libraryEntry.place?.key;
-    return key == null ? null : 'reader.resume.$key';
-  }
-
-  bool get _hasResume =>
-      _resumeKey != null && Prefs.instance.containsKey(_resumeKey!);
-
-  Future<void> _resumeReading() async {
-    final key = _resumeKey;
-    if (key == null || lines.isEmpty || !cloudGeorge) return;
-    final saved = Prefs.instance.getStringList(key);
-    if (saved == null || saved.length != 3) return;
-    pause();
-    final id = speechId;
-    try {
-      final target = await _loadTrack(loc.place, id);
-      if (!mounted || id != speechId || key != _resumeKey) return;
-      final index = target.index[saved[1]];
-      if (index == null || target.audioPlan.id != saved[0]) {
-        unawaited(Prefs.instance.remove(key));
-        message('This edition changed. Choose a new starting passage.');
-        return;
-      }
-      playbackLanguage = null;
-      await _moveTo(target, index, id, alignment: .25);
-      if (!mounted || id != speechId) return;
-      player = true;
-      spokenPart = math.max(0, spokenLanguages.indexOf(saved[2]));
-      offset = end = 0;
-      unawaited(play());
-    } catch (_) {
-      if (mounted && id == speechId) message('Could not resume this passage.');
-    }
-  }
+  String get _speechLanguage => loc.language == 'en' ||
+      (loc.related.isEmpty && (loc.companionLanguage == 'en' || activeSecondary == 'en'))
+      ? 'en' : '';
 
   int get _position => speaking < lines.length
       ? track?.index[lines[speaking].place.key] ?? 0
@@ -228,9 +194,29 @@ extension _Listening on _WorkspaceState {
         final range = await DocumentRange.resolve(corpus, row.place);
         if (!mounted || id != speechId) return;
         documentRange = range;
+        partialDocument = false;
+        windowAlignment = 0;
         exhausted[(false, false)] = target.rows.last.place.key;
       }
-      if (loc.layout != Layout.single) await loadPair(target.rows, revision);
+      // Keep the display in the requested languages across document changes.
+      var display = target.rows;
+      final source = corpus;
+      if (source is CloudCorpus && !isChantingBook(row.place.book)) {
+        final primary = loc.language.isEmpty ? loc.companionLanguage : loc.language;
+        if (primary.isNotEmpty && primary != 'en') {
+          final translated = await source.translationFor(target.rows, primary);
+          display = [for (final r in target.rows)
+            Passage(r.place,r.pali,heading:r.heading,translation:translated[r.place.key] ?? '')];
+        }
+        if (activeSecondary.isNotEmpty) {
+          final extra = await source.translationFor(display,activeSecondary);
+          for (final r in display) {
+            additionalText[r] = extra[r.place.key];
+          }
+        }
+      }
+      if (!mounted || speechId != id) return;
+      if (loc.layout != Layout.single) await loadPair(display, revision);
       if (!mounted || speechId != id) return;
       if (changingDocument) {
         final chapter = await corpus.at(row.place);
@@ -247,7 +233,7 @@ extension _Listening on _WorkspaceState {
         section = chapter;
         s.changed(notify: false);
       }
-      lines = target.rows;
+      lines = display;
       identifyOpening(section);
       prependAnchor[false] = index + 1;
       i = index;
@@ -318,12 +304,13 @@ extension _Listening on _WorkspaceState {
     final target = track;
     if (target == null || target.rows.isEmpty) return;
     final resume = playing;
+    _closeListeningWindow('seek');
     pause();
     final id = speechId;
     try {
       await _moveTo(target, index.clamp(0, target.rows.length - 1), id,
           alignment: alignment);
-      if (mounted && id == speechId && resume) play();
+      if (mounted && id == speechId && resume) play(automaticResume: true);
     } catch (_) {
       if (mounted && id == speechId) message('Could not load that passage.');
     }
@@ -343,7 +330,7 @@ extension _Listening on _WorkspaceState {
       if (primary != null) Prefs.ttsPaliSpeed = s.speed = primary;
       if (secondary != null) Prefs.ttsSpeed = secondary;
       s.changed();
-      if (playing && before != _rate) play();
+      if (playing && before != _rate) play(automaticResume: true);
     }
 
     return StatefulBuilder(builder: (context, change) {

@@ -34,17 +34,19 @@ class _Store extends NarrationStore {
   final calls = <int>[];
   final downloads = <int>[];
   @override
-  Future<(String, int)?> sentence(String plan, int group, int ordinal) async {
+  Future<(String, int)?> sentence(String plan, int group, int ordinal,
+      {PlaybackFetch? playback}) async {
     calls.add(ordinal);
     return (ordinal.toString().padLeft(64, '0'), 24000);
   }
 
   @override
-  Future<Uint8List> packet(
-      String digest, int samples, Completer<void> abort) async {
+  Future<Uint8List> packet(String digest, int samples, Completer<void> abort,
+      {PlaybackFetch? playback}) async {
     final pos = int.parse(digest);
     downloads.add(pos);
-    if (pos == hold) return super.packet(digest, samples, abort);
+    if (pos == hold)
+      return super.packet(digest, samples, abort, playback: playback);
     final packet = ByteData(972);
     packet.setUint32(0, samples, Endian.little);
     packet.setUint32(968, 0x4f676753);

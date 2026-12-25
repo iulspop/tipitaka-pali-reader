@@ -1,3 +1,5 @@
+import { documents, processing } from "./versions.mjs";
+import { activeIndex } from "./kannada.mjs";
 // This module cannot synthesize. It reads only completed masters and
 // publisher-supplied alignment blocks. Failed deliveries can safely replay.
 import { recipe, segment, joinedTiming, joinedSegment } from "./provider.mjs";
@@ -136,8 +138,10 @@ export async function merge(
   for (let attempt = 0; attempt < 5; attempt++) {
     const current = await bucket.get("v2/current");
     check(current && (!expectedEtag || current.etag === expectedEtag));
-    const index = await current.json();
-    const previous = index.documents[id];
+    const index = activeIndex(await current.json());
+    const version = bucket.version ?? "v2";
+    const selected = documents(index, version);
+    const previous = selected[id];
     if (!staged || staged.previous !== previous) {
       const next = await appendEntries(
         bucket,
@@ -150,7 +154,9 @@ export async function merge(
       if (next === previous) return previous;
       staged = { previous, next };
     }
-    index.documents[id] = staged.next;
+    selected[id] = staged.next;
+    if (version === "v1") index.romanDocuments = selected;
+    else if (version !== "v2") (index.generations ??= {})[version] = selected;
     const written = await bucket.put("v2/current", JSON.stringify(index), {
       onlyIf: { etagMatches: current.etag },
     });
@@ -161,7 +167,9 @@ export async function merge(
 }
 
 async function appendEntries(bucket, previous, id, document, count, additions) {
-  const performance = await hash(encode(JSON.stringify(recipe)));
+  const performance = await hash(
+    encode(JSON.stringify(bucket.recipe ?? recipe)),
+  );
   const manifest = previous
     ? await read(bucket, "v2/", previous)
     : {
@@ -169,6 +177,7 @@ async function appendEntries(bucket, previous, id, document, count, additions) {
         document,
         edition: id,
         performance,
+        processing,
         entries: Array.from({ length: count }, () => []),
       };
   check(

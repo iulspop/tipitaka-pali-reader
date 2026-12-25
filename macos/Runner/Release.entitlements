@@ -15,6 +15,7 @@
 	<key>com.apple.developer.associated-domains</key>
     <array>
         <string>applinks:tpr.pali.tools</string>
+        <string>applinks:tipitakapalireader.org</string>
     </array>
 </dict>
 </plist>

@@ -1,3 +1,4 @@
+import { documents, layers, versions } from "./versions.mjs";
 import { catalog, hash } from "./catalog.mjs";
 import { recipe, segment } from "./provider.mjs";
 import { loadMap, timing } from "./publication.mjs";
@@ -7,6 +8,7 @@ import { loadMap, timing } from "./publication.mjs";
 export async function candidateInput(
   source,
   { from = "", to = "", revision, edition, group },
+  generation = recipe,
 ) {
   if (
     !source ||
@@ -51,7 +53,7 @@ export async function candidateInput(
   }
   if (text.length > 4500) throw Error("Selection too long");
   const token = await hash(
-    JSON.stringify([recipe, edition, group, revision, from, to, text]),
+    JSON.stringify([generation, edition, group, revision, from, to, text]),
   );
   return {
     text,
@@ -73,8 +75,10 @@ export async function reviewDemand(
   )
     throw Error("Invalid edition");
   const current = await (await env.AUDIO.get("v2/current")).json();
-  if (current.documents[edition] !== revision || !revision)
-    throw Error("Stale request");
+  const version = layers(current, edition).find(
+    (v) => documents(current, v)[edition] === revision,
+  );
+  if (!version || !revision) throw Error("Stale request");
   const manifest = await (await env.AUDIO.get("v2/" + revision)).json();
   if (
     !manifest.entries[group]?.length ||
@@ -83,11 +87,15 @@ export async function reviewDemand(
     throw Error("Missing recording");
   const doc = await catalog(env, edition);
   const edit = { edition, group, revision, from, to };
-  const { text, job } = await candidateInput(doc.groups[group], edit);
+  const { text, job } = await candidateInput(
+    doc.groups[group],
+    edit,
+    versions[version],
+  );
   return {
     job,
     doc: edition,
-    idx: JSON.stringify([group, 0, 0, edit]),
+    idx: JSON.stringify([group, 0, 0, edit, null, null, version]),
     chars: text.length,
     owner: "admin",
     priority: 2,
@@ -97,7 +105,7 @@ export async function reviewDemand(
 export async function stageCandidate(env, { doc, index, edit, release, job }) {
   const bucket = env.AUDIO;
   const source = (await catalog(env, doc)).groups[index];
-  const input = await candidateInput(source, edit);
+  const input = await candidateInput(source, edit, env.recipe);
   if (input.job !== job || edit.group !== index || edit.edition !== doc)
     throw Error("Invalid revision");
   const take = await (await bucket.get(job)).json();
@@ -149,6 +157,6 @@ export async function stageCandidate(env, { doc, index, edit, release, job }) {
   };
   await bucket.put(
     "private/proposals/" + doc + "/" + index + "/" + entry.asset,
-    JSON.stringify({ entry, edit }),
+    JSON.stringify({ entry, edit, version: env.version }),
   );
 }

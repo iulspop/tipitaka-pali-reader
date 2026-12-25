@@ -5,7 +5,7 @@ import worker from "./worker.mjs";
 export { CapacityPool } from "./worker.mjs";
 export default {
   fetch: worker.fetch,
-  queue(batch, env) {
-    return worker.queue(batch, { ...env, OPUS_MODULE: opus });
+  queue(batch, env, ctx) {
+    return worker.queue(batch, { ...env, OPUS_MODULE: opus }, ctx);
   },
 };

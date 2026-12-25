@@ -8,20 +8,25 @@ class GeorgeBatch {
   final String text;
   GeorgeBatch._(this.text);
 
-  factory GeorgeBatch(Iterable<(int, String)> rows) {
+  factory GeorgeBatch(Iterable<(int, String)> rows,
+      {Map<int, List<int>> displayOffsets = const {}}) {
     final buffer = StringBuffer();
     final lines = <int, (int, List<(int, int, int)>)>{};
     final omit = RegExp(
         r'^\s*\d+\.\s*|\s+(?=\.(?!\.))|\s*\[[^\]]*\]|… pe …|\.\.\.|‘‘ | ’’’| ’’|‘ | ’');
     final word = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true);
     for (final (id, source) in rows) {
+      final offsets = displayOffsets[id];
       final ranges = <(int, int, int)>[];
       final line = StringBuffer();
       var cursor = 0;
       void append(int end) {
         final span = source.substring(cursor, end);
         for (final w in word.allMatches(span)) {
-          ranges.add((line.length + w.start, cursor + w.start, cursor + w.end));
+          final start = cursor + w.start;
+          final end = cursor + w.end;
+          ranges.add((line.length + w.start, offsets?[start] ?? start,
+              offsets == null ? end : offsets[end - 1] + 1));
         }
         line.write(span);
       }
@@ -64,6 +69,9 @@ class GeorgeBatch {
             words: List<(int, int, int)>.unmodifiable(line.value.$2),
           ));
 
+  double estimatedSeconds(int position) =>
+      (_lines[position]!.$2.length / (position.isEven ? 1.75 : 2.3)).clamp(1.0, double.infinity).toDouble();
+
   Iterable<int> get positions => _lines.keys;
   bool contains(int id) => _lines.containsKey(id);
   int get last => _lines.keys.last;
@@ -93,7 +101,10 @@ extension GeorgeNarration on ElevenReader {
 
   Future<int> playGeorge(GeorgeRecording recording, int id, int offset,
       double rate, void Function(int, int) highlight,
-      {required bool continues, Future<SpeechPcm?> Function()? next}) async {
+      {required bool continues, void Function()? progressed,
+      void Function(double)? onPosition,
+      Future<SpeechPcm?> Function()? next,
+      void Function(Uint8List, int, int)? heard}) async {
     final cancel = _cancel ??= Completer<void>();
     final (base, words) = recording.batch._lines[id]!;
     final (left, right) = recording.bounds[id]!;
@@ -107,8 +118,30 @@ extension GeorgeNarration on ElevenReader {
         ? recording.sentence(id)
         : recording.pcm.slice(start, right);
     var index = first;
+    var lastByte = 0;
+    var advanced = false;
+    var lastReport = -1.0;
+    final duration = (right - start) / SpeechPcm.hz;
+    final heartbeat = onPosition == null ? null : (Stopwatch()..start());
     void tick(double time) {
       if (cancel.isCompleted) return;
+      // Sample a stationary media clock too, even if it never recovers.
+      if (onPosition != null &&
+          (time - lastReport >= .5 || heartbeat!.elapsedMilliseconds >= 1000)) {
+        heartbeat!.reset();
+        lastReport = time.clamp(0.0, duration).toDouble();
+        onPosition(lastReport);
+      }
+      if (!advanced && time >= .1) {
+        advanced = true;
+        progressed?.call();
+      }
+      if (heard != null) {
+        final until = ((time * SpeechPcm.hz).floor() * 2)
+            .clamp(lastByte, pcm.bytes.length);
+        heard(pcm.bytes, lastByte, until);
+        lastByte = until;
+      }
       final position = start + time * SpeechPcm.hz;
       while (index < words.length &&
           recording.sample(base + words[index].$1) <= position) {
@@ -125,6 +158,11 @@ extension GeorgeNarration on ElevenReader {
     } else {
       await audio.play(
           'data:audio/wav;base64,${base64Encode(pcm.wav())}', rate, tick);
+    }
+    if (!cancel.isCompleted) {
+      // Account for the tail between the last sampled tick and natural end.
+      if (lastReport < duration) onPosition?.call(duration);
+      heard?.call(pcm.bytes, lastByte, pcm.bytes.length);
     }
     return ((right - start) * 1000 / SpeechPcm.hz / rate).round();
   }

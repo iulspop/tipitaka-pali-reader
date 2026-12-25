@@ -78,6 +78,13 @@ extension _TabKeys on _WorkspaceState {
     }
     final k = HardwareKeyboard.instance;
     final key = event.logicalKey;
+    // The browser listener handles these shortcuts before Flutter.
+    if (kIsWeb && (key == LogicalKeyboardKey.keyF ||
+        key == LogicalKeyboardKey.keyB ||
+        (key == LogicalKeyboardKey.keyT || key == LogicalKeyboardKey.keyW) &&
+            !k.isShiftPressed)) {
+      return KeyEventResult.ignored;
+    }
     final mac = _isMacOS;
     final ctrl = k.isControlPressed && !k.isMetaPressed;
     final command = mac ? k.isMetaPressed && !k.isControlPressed : ctrl;
@@ -93,8 +100,13 @@ extension _TabKeys on _WorkspaceState {
       required bool alt}) {
     final mac = _isMacOS;
     if (!command && !ctrl && !alt) return KeyEventResult.ignored;
+    if ((command || ctrl) && shift && !alt && key == LogicalKeyboardKey.keyB && !phone) {
+      s.toggleBookmarks();
+      return KeyEventResult.handled;
+    }
     final inPopup = paletteOpen || tabSearchOpen;
-    if (command &&
+    // Accept Ctrl+F on Mac keyboards as well as the platform shortcut.
+    if ((command || ctrl) &&
         !shift &&
         !alt &&
         key == LogicalKeyboardKey.keyF &&
@@ -106,7 +118,7 @@ extension _TabKeys on _WorkspaceState {
       if (finder != null) {
         finder.focusSearch();
       } else if (ModalRoute.of(context)?.isCurrent == true) {
-        sections();
+        openFindBar();
       } else {
         return KeyEventResult.ignored;
       }

@@ -17,6 +17,17 @@ enum _VoicePage {
   final double width;
 }
 
+bool get _playbackReportingEnabled {
+  final live = observe('playbackPreference', '');
+  if (live == '0' || live == '1') return live == '1';
+  final saved = live == 'default'
+      ? null
+      : Prefs.instance.getBool('reader.playbackStats');
+  return saved ??
+      (const bool.fromEnvironment('TPR_PLAYBACK_STATS_DEFAULT') &&
+          observe('reportingDefault', '') == '1');
+}
+
 extension _VoiceMenu on _WorkspaceState {
   bool get _guide =>
       isChantingBook(track?.rows.firstOrNull?.place.book ?? loc.place.book);
@@ -96,6 +107,11 @@ extension _VoiceMenu on _WorkspaceState {
                                             page,
                                             stack.length > 1 ? back : null,
                                             () => Navigator.pop(c)),
+                                        if (player && cloudGeorge && !offlineSpeech &&
+                                            track != null && narrationStore != null &&
+                                            (page == _VoicePage.speed || page == _VoicePage.playback))
+                                          _DocumentProgress(narrationStore!, track!.audioPlan.id, completionLabel,
+                                              key: ValueKey(track!.audioPlan.id)),
                                         if (page == _VoicePage.speed)
                                           _speedControls()
                                         else
@@ -129,7 +145,6 @@ extension _VoiceMenu on _WorkspaceState {
             }));
     stopPreview();
     if (start != _VoicePage.speed) eleven.stop();
-    if (record == false && mounted) await _resumeReading();
     if (record == true && mounted && lines.isNotEmpty) {
       if (!player) {
         speaking = lines
@@ -213,6 +228,7 @@ extension _VoiceMenu on _WorkspaceState {
     void select(String label) {
       change(() {
         playbackLanguage = null;
+        study?.useAudioHint = false;
         Prefs.ttsLanguages = [
           if (label == 'Both' || label == 'Pāḷi') TtsPlan.pali,
           if (label != 'Pāḷi') lang
@@ -463,8 +479,7 @@ extension _VoiceMenu on _WorkspaceState {
             refresh();
           });
       return column([
-        if ((lang.isEmpty || lang == 'en') &&
-            (!offlineSpeech || narrationStore != null))
+        if ((lang.isEmpty || lang == 'en') && !offlineSpeech)
           option('George', cloudGeorge, () => choose(true)),
         option('Device voice', !cloudGeorge, () => choose(false)),
         followOption(),
@@ -487,34 +502,7 @@ extension _VoiceMenu on _WorkspaceState {
             }),
         if (!cloudGeorge && languages.contains(TtsPlan.pali))
           link(_VoicePage.fallback, fallback),
-        if (cloudGeorge &&
-            lines.isNotEmpty &&
-            narrationStore != null &&
-            !offlineSpeech)
-          TextButton(
-              onPressed: downloadNarration,
-              child: const Text('Download available audio')),
-        if (cloudGeorge && narrationStore != null)
-          SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: serif('Share playback statistics'),
-              subtitle: const Text(
-                  'Send anonymous timing, buffering and cache totals. Your reading history stays here.'),
-              value: Prefs.instance.getBool('reader.playbackStats') ?? false,
-              onChanged: (value) => change(() {
-                    Prefs.instance.setBool('reader.playbackStats', value);
-                  })),
-        if (cloudGeorge && _hasResume && lines.isNotEmpty)
-          TextButton(
-              onPressed: () {
-                if (eleven.audio is GestureAudio) {
-                  (eleven.audio as GestureAudio).unlock();
-                }
-                Navigator.of(scaffold.currentContext!, rootNavigator: true)
-                    .pop(false);
-              },
-              child: const Text('Resume last passage')),
-        if (cloudGeorge && lines.isNotEmpty) ...[
+        if (widget.enableReadingClips && cloudGeorge && lines.isNotEmpty) ...[
           rule(),
           TextButton(
               onPressed: () =>
@@ -551,7 +539,7 @@ extension _VoiceMenu on _WorkspaceState {
             ])
           else
             link(_VoicePage.eleven, 'Explore'),
-          if (player) ...[
+          if (widget.enableReadingClips && player) ...[
             const SizedBox(height: 8),
             rule(),
             InkWell(
@@ -653,7 +641,7 @@ extension _VoiceMenu on _WorkspaceState {
                   select('Both');
                 },
                 child: const Text('Use George for Pāḷi and English')),
-          if (usesGeorge && lines.isNotEmpty)
+          if (widget.enableReadingClips && usesGeorge && lines.isNotEmpty)
             FilledButton(
                 onPressed: () =>
                     Navigator.of(scaffold.currentContext!, rootNavigator: true)
@@ -768,4 +756,50 @@ class _VoiceShade extends CustomPainter {
   @override
   bool shouldRepaint(_VoiceShade old) =>
       player != old.player || night != old.night;
+}
+
+class _DocumentProgress extends StatefulWidget {
+  final NarrationStore store;
+  final String id;
+  final ValueNotifier<(String, String?)?> label;
+  const _DocumentProgress(this.store, this.id, this.label, {super.key});
+
+  @override
+  State<_DocumentProgress> createState() => _DocumentProgressState();
+}
+
+class _DocumentProgressState extends State<_DocumentProgress> {
+  Timer? timer;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(refresh());
+  }
+
+  Future<void> refresh() async {
+    final value = await widget.store.completion(widget.id);
+    if (!mounted) return;
+    widget.label.value = (widget.id, value);
+    if (value?.startsWith('Ready') != true) {
+      timer = Timer(Duration(seconds: value == null ? 30 : 10), refresh);
+    }
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+      valueListenable: widget.label,
+      builder: (_, label, __) {
+        if (label == null || label.$1 != widget.id || label.$2 == null) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(label.$2!, style: Theme.of(context).textTheme.bodySmall));
+      });
 }

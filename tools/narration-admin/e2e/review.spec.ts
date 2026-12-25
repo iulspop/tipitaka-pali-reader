@@ -102,5 +102,5 @@ test("sample denominators and unknown billing stay distinct", async ({
   await expect(page.getByText("25.0%")).toBeVisible();
   await expect(page.getByText("10.0%")).toBeVisible();
   await expect(page.getByText(/No reported cost/)).toBeVisible();
-  await expect(page.getByRole("alert")).toContainText("Queue under pressure");
+  await expect(page.getByRole("alert", {name: "Generation queue pressure"})).toContainText("Queue under pressure");
 });

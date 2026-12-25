@@ -20,30 +20,99 @@
   <!-- Match Safari's page margins before Flutter restores the reader theme. -->
   <meta name="color-scheme" content="light dark">
   <style>
-    html, body { background-color: #fffdf6; }
+    /* Mirror TprTokens until the first Flutter frame. */
+    :root {
+      color-scheme: light;
+      --page: #fffdf6; --ink: #352a20; --action: #8a4319;
+      --muted: #75462d; --rule: #ded2bd;
+    }
+    :root[data-paper="parchment"] {
+      --page: #f5ebd6; --action: #733517; --rule: #cdb996;
+    }
+    :root[data-paper="night"] {
+      color-scheme: dark;
+      --page: #171512; --ink: #fbf0db; --action: #ffcc87;
+      --muted: #e8cab0; --rule: #5e503f;
+    }
+    :root[data-paper="highContrast"] {
+      --page: #ffffff; --ink: #000; --action: #5b2200;
+      --muted: #000; --rule: #594b39;
+    }
+    html, body { background-color: var(--page); }
+    html, body, #preview, flutter-view { overscroll-behavior-x: none; }
     /* Flutter owns long-press selection and its contextual actions. */
-    flutter-view { -webkit-touch-callout: none; }
+    flutter-view, flutter-view canvas, flutter-view flt-glass-pane,
+    .web-selectable-region-context-menu, flt-text-editing-host textarea[readonly] {
+      -webkit-touch-callout: none !important;
+      -webkit-user-select: none !important;
+      user-select: none !important;
+    }
+    /* Flutter's DOM right-click proxy otherwise creates a second selection. */
+    .web-selectable-region-context-menu { pointer-events: none !important; }
+    flutter-view :is(input,textarea):not([readonly]), flutter-view [contenteditable=true] {
+      -webkit-user-select: text;
+      user-select: text;
+    }
     /* WebKit can place the read-only selection proxy over the native action. */
     body:has(flt-platform-view button[aria-label="Read from here"])
       flt-text-editing-host textarea[readonly].transparentTextEditing {
       pointer-events: none !important;
     }
     @media (prefers-color-scheme: dark) {
-      html, body { background-color: #171512; }
+      :root:not([data-paper]) {
+        color-scheme: dark;
+        --page: #171512; --ink: #fbf0db; --action: #ffcc87;
+        --muted: #e8cab0; --rule: #5e503f;
+      }
     }
   </style>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      // iOS can start history navigation before the first touchmove, even
+      // with overscroll disabled. Flutter handles its own pointer gestures.
+      if (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+        window.addEventListener('touchstart', (event) => {
+          if (!event.cancelable || event.touches.length !== 1) return;
+          const x = event.touches[0].clientX;
+          if (x > 20 && x < window.innerWidth - 20) return;
+          if (window.visualViewport && window.visualViewport.scale > 1) return;
+          const target = event.target;
+          if (!(target instanceof Element) || !target.closest('flutter-view')) return;
+          if (target.closest('input, textarea, select, button, a, [contenteditable]')) return;
+          event.preventDefault();
+        }, { capture: true, passive: false });
+      }
+      try {
+        // SharedPreferences stores the session JSON as a JSON string.
+        const value = JSON.parse(localStorage.getItem('flutter.reader.session.v1'));
+        const mode = (typeof value === 'string' ? JSON.parse(value) : value)?.mode;
+        if (['paper', 'night', 'parchment', 'highContrast'].includes(mode))
+          root.dataset.paper = mode;
+      } catch { /* Storage may be disabled. Follow the device. */ }
+      if (matchMedia('(prefers-contrast: more)').matches)
+        root.dataset.paper = 'highContrast';
+      const theme = document.createElement('meta');
+      theme.name = 'theme-color';
+      theme.content = getComputedStyle(root).getPropertyValue('--page').trim();
+      document.head.appendChild(theme);
+    })();
+  </script>
 
   <!-- iOS meta tags & icons -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Tipiṭaka Pāḷi Reader">
-  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 
-  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png?v=tpr-1">
   <title>Tipiṭaka Pāḷi Reader</title>
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
+  <link rel="stylesheet" href="conversation.css">
+  <script src="conversation.js"></script>
   <script src="reading_clip.js"></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>

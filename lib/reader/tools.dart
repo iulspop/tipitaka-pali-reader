@@ -157,20 +157,47 @@ extension _ReaderTools on _WorkspaceState {
     marginGloss = null;
     if (wide) warmGlosses([raw]);
     looking = true;
-    lookup = [];
+    lookupFailed = false;
+    final pending = <Entry>[];
+    lookup = pending;
     refresh();
+    var failed = false;
     List<Entry> entries;
+    final source = corpus;
+    final lookupScript = script == Script.roman ? 'roman' : 'other';
+    // Warm means every requested dictionary shard was already decoded in memory.
+    var readiness = source is CloudCorpus ? 'warm' : 'unknown';
+    final elapsed = Stopwatch()..start();
     try {
-      entries = await corpus.lookup(raw);
-      if (wide && mounted && word == raw) {
+      entries = source is CloudCorpus
+          ? await source.lookup(raw, onCold: () => readiness = 'cold')
+          : await source.lookup(raw);
+      elapsed.stop();
+      if (wide && mounted && identical(lookup, pending)) {
         final brief = await glossCache[raw.toLowerCase()];
-        if (mounted && word == raw) marginGloss = brief;
+        if (mounted && identical(lookup, pending)) marginGloss = brief;
       }
+      observe('point', 'dictionary.lookup', {
+        'outcome': 'success',
+        'result_bucket': resultBucket(entries.length),
+        'duration_ms': elapsed.elapsedMilliseconds,
+        'script': lookupScript,
+        'local_readiness': readiness,
+        'lookup_strategy': entries.isEmpty ? 'none'
+            : entries.first.word == raw.toLowerCase() ? 'exact' : 'inflected',
+      });
     } catch (_) {
       entries = [];
-      if (mounted) message('Dictionary unavailable.');
+      observe('point', 'dictionary.lookup', {
+        'outcome': 'failure',
+        'duration_ms': elapsed.elapsedMilliseconds,
+        'script': lookupScript,
+        'local_readiness': readiness,
+      });
+      failed = true;
     }
-    if (!mounted || word != raw) return;
+    if (!mounted || !identical(lookup, pending)) return;
+    lookupFailed = failed;
     looking = false;
     lookup = entries;
     refresh();
@@ -206,14 +233,16 @@ extension _ReaderTools on _WorkspaceState {
       Navigator.of(scaffold.currentContext!).push(MaterialPageRoute(
           builder: (_) => Theme(
               data: p.theme,
-              child: Footnotes(
+              child: selectable(Footnotes(
                   corpus: corpus,
                   word: title,
                   entries: entries,
-                  reference: reference))));
+                  reference: reference)))));
     }
 
-    final gloss = looking ? 'Looking up…' : entry?.gloss ?? 'No entry found';
+    final gloss = lookupFailed
+        ? 'Dictionary unavailable. Tap to retry.'
+        : looking ? 'Looking up…' : entry?.gloss ?? 'No entry found';
     if (!side) {
       return Material(
           color: p.note,
@@ -222,77 +251,218 @@ extension _ReaderTools on _WorkspaceState {
               subtitle:
                   Text(gloss, maxLines: 2, overflow: TextOverflow.ellipsis),
               trailing: Tool('Close', 'Close definition', clearWord),
-              onTap: entry == null ? null : full));
+              onTap: lookupFailed ? () => define(title) : entry == null ? null : full));
     }
     return _DictionaryMargin(
         word: title,
         entries: lookup!,
         brief: marginGloss,
         looking: looking,
+        retry: lookupFailed ? () => define(title) : null,
         close: clearWord,
         inspect: full);
   }
 
+  Future<void> copyPassage(String text, Map<String, Object> fields, {String? confirmation}) async {
+    final op = ReaderOperation('selection.action', {...fields, 'action': 'copy'});
+    try {
+      await Clipboard.setData(ClipboardData(text: publishedQuote(text)));
+      if (mounted && confirmation != null) quoteNotice(confirmation);
+      op.end('success');
+    } catch (error) {
+      final denied = error is PlatformException &&
+          const {'permission_denied', 'NotAllowedError'}.contains(error.code);
+      op.end('failure', {'error_code': denied ? 'denied' : 'other'});
+      if (mounted) message('Could not copy this passage.');
+    }
+  }
+
   void selection(Passage line, String text, int start,
-          {String language = ''}) =>
-      panel(
-          'Selected passage',
-          (c) => Column(children: [
-                Text(text, style: p.style('pair/pali')),
-                for (final kind in ['Highlight', 'Note', 'Bookmark'])
-                  option(
-                      c,
-                      kind,
-                      () => save(kind,
-                          line: line,
-                          text: text,
-                          start: start,
-                          language: language),
-                      icon: kind),
-                option(
-                    c,
-                    'Copy citation',
-                    () => Clipboard.setData(ClipboardData(
-                        text: Mark(line.place, loc.title, text,
-                                language: language)
-                            .citation())),
-                    icon: 'Copy'),
-                option(
-                    c,
-                    'Share passage',
-                    () => share(
-                        Mark(line.place, loc.title, text, language: language)),
-                    icon: 'Share')
-              ]));
-  void share(Mark m) {
-    var include = false;
-    panel(
-        'Share passage',
-        (c) => StatefulBuilder(builder: (c, change) {
-              final citation = m.citation(includeNote: include);
-              return Column(children: [
-                Text(citation),
-                if (m.note.isNotEmpty)
-                  CheckboxListTile(
-                      value: include,
-                      title: const Text('Include my private note'),
-                      onChanged: (v) => change(() => include = v!)),
-                option(c, 'Copy citation',
-                    () => Clipboard.setData(ClipboardData(text: citation)),
-                    icon: 'Copy'),
-                option(c, 'Share', () {
-                  final box = context.findRenderObject() as RenderBox;
-                  SharePlus.instance.share(ShareParams(
-                      text: citation,
-                      sharePositionOrigin:
-                          box.localToGlobal(Offset.zero) & box.size));
-                }, icon: 'Share')
-              ]);
-            }));
+          {String language = '', Map<String, List<int>> spans = const {},
+          Map<String, Object>? fields}) {
+    final details = fields ?? _selectionFields(text, [language], selectionInput);
+    final quote = Mark(line.place,loc.title,text,language:language,start:start,spans:spans);
+    share(quote, fields: details);
+  }
+
+  Future<void> previewClip(Uri link, Mark mark, String entry) async {
+    if (playing) pause();
+    try {
+      // A quote URL can fall back to a single starting anchor when exact
+      // character offsets cannot be represented. Clips operate on whole rows.
+      final selection = entry == 'selection' ||
+              (entry == 'library' && mark.kind != 'Bookmark')
+          ? clipAnchors(mark.place, mark.language, mark.spans.keys)
+          : null;
+      await openClipEditor(link.toString(), mark.quoteText, entry,
+          mark.citation(), selection);
+    } catch (_) {
+      if (mounted) quoteNotice('Clip unavailable. You can still share a quote.');
+    }
+  }
+
+  Uri? quoteLink(Mark m) {
+    final ref = kIsWeb && corpus is CloudCorpus
+        ? (corpus as CloudCorpus).shareReference(m.place)
+        : null;
+    final link = passageLink(m);
+    if (link != null) return markedShareLink(link);
+    return (ref == null ? null : Uri.https(
+        readerShareHost, '/', {'read': ref, 'via': 'share'}));
+  }
+
+  Map<String, Object> markFields(Mark m) => _selectionFields(m.excerpt,
+      m.spans.isEmpty ? [m.language] : m.spans.keys.map((key) => key.split('/').last), null);
+
+  void share(Mark m, {Map<String, Object>? fields,
+      Map<String, Mark> languages = const {}}) {
+    final details = fields ?? markFields(m);
+    panel('Share passage', (c) => PassageActions(
+      mark: m,
+      link: quoteLink(m),
+      languages: {for (final e in languages.entries)
+        e.key: (e.value, quoteLink(e.value))},
+      onCopy: (text) {
+        Navigator.pop(c);
+        copyPassage(text, details, confirmation: 'Copied');
+      },
+      onShare: (text) {
+        Navigator.pop(c);
+        sendQuote(text, details);
+      },
+    ));
+  }
+
+  Future<void> sendQuote(String text, Map<String, Object> fields) async {
+    final op = ReaderOperation('selection.action', {...fields, 'action': 'share'});
+    try {
+      final box = context.findRenderObject() as RenderBox;
+      final result = await SharePlus.instance.share(ShareParams(
+          text: publishedQuote(text), mailToFallbackEnabled: false,
+          sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size));
+      if (mounted && kIsWeb && result.status == ShareResultStatus.unavailable) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text('Sharing unavailable'),
+          action: SnackBarAction(label: 'Copy', onPressed: () =>
+              copyPassage(text, fields, confirmation: 'Copied')),
+        ));
+      }
+      op.end(switch (result.status) {
+        ShareResultStatus.dismissed => 'cancel',
+        ShareResultStatus.success => 'success',
+        ShareResultStatus.unavailable => 'unknown',
+      });
+    } catch (_) {
+      op.end('failure');
+      if (!mounted) return;
+      if (kIsWeb) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: const Text('Sharing unavailable'),
+          action: SnackBarAction(label: 'Copy', onPressed: () =>
+              copyPassage(text, fields, confirmation: 'Copied')),
+        ));
+      } else {
+        message('Could not share this passage.');
+      }
+    }
+  }
+
+  void keepHighlight(Mark quote, Map<String, Object> fields) {
+    final existing = s.saved.where((m) => m.matchesHighlight(quote)).firstOrNull;
+    final mark = existing ?? quote.withNote('');
+    if (existing == null) {
+      s.saved.insert(0, mark);
+      s.moveEntry(mark, '');
+      observe('point', 'selection.action',
+          {...fields, 'action': 'save', 'outcome': 'success'});
+    }
+    if (!mounted) return;
+    quoteNotice(existing == null ? 'Highlight saved' : 'Already highlighted',
+        action: SnackBarAction(label: mark.note.isEmpty ? 'Add note' : 'Edit note',
+            textColor: p.action, onPressed: () => editHighlight(mark)));
+  }
+
+  void quoteNotice(String text, {SnackBarAction? action}) {
+    final messenger = ScaffoldMessenger.of(context)..removeCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+        behavior: SnackBarBehavior.floating,
+        width: math.min(width - 24, action == null ? 260 : 350),
+        backgroundColor: p.note,
+        // Flutter otherwise keeps notices with Undo or Add note open indefinitely.
+        persist: false,
+        duration: Duration(seconds: action == null ? 2 : 5),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: p.rule)),
+        content: Text(text, style: p.style('ui/body', p.ink),
+            textAlign: action == null ? TextAlign.center : TextAlign.left),
+        action: action));
+  }
+
+  void editHighlight(Mark mark) {
+    var draft = mark.note;
+    panel('Private note', (c) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TextFormField(initialValue: draft, autofocus: true,
+          minLines: 2, maxLines: 6, onChanged: (v) => draft = v,
+          style: p.style('ui/body'),
+          decoration: InputDecoration(
+            hintText: 'Add a note…', filled: true, fillColor: p.note,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)))),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(child: Text('Only visible to you', style: p.style('ui/label', p.muted))),
+          FilledButton(onPressed: () {
+            final i = s.saved.indexOf(mark);
+            if (i >= 0) {
+              s.saved[i] = mark.withNote(draft);
+              s.markChanged();
+            }
+            Navigator.pop(c);
+          }, child: const Text('Done')),
+        ]),
+      ]));
+  }
+
+  void openHighlight(Mark mark) {
+    hidePreview();
+    final link = quoteLink(mark);
+    panel(mark.note.isEmpty ? 'Highlight' : 'Private note', (c) => Column(
+      mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (mark.note.isNotEmpty) Text(mark.note, style: p.style('dictionary/note')),
+        Wrap(alignment: WrapAlignment.spaceBetween, children: [
+          TextButton(onPressed: () {
+            Navigator.pop(c);
+            editHighlight(mark);
+          }, child: Text(mark.note.isEmpty ? 'Add note' : 'Edit note')),
+          TextButton(onPressed: () {
+            Navigator.pop(c);
+            if (!s.saved.remove(mark)) return;
+            s.markChanged();
+            quoteNotice('Highlight removed',
+                action: SnackBarAction(label: 'Undo', textColor: p.action,
+                    onPressed: () {
+                      s.saved.insert(0, mark);
+                      s.markChanged();
+                    }));
+          }, child: const Text('Remove highlight')),
+          if (hasClipEditor && link != null)
+            TextButton.icon(onPressed: () {
+              Navigator.pop(c);
+              previewClip(link, mark, 'library');
+            }, icon: const Icon(Icons.movie_outlined, size: 18), label: const Text('Clip')),
+          FilledButton.icon(onPressed: () {
+            Navigator.pop(c);
+            sendQuote(mark.linkedQuote(link), markFields(mark));
+          }, icon: Glyph('Share', size: 18, color: p.page), label: const Text('Share')),
+        ]),
+      ]));
   }
 
   void save(String kind,
-      {Passage? line, String? text, int start = 0, String? language}) {
+      {String parent = '', Mark? replacing, Passage? line, String? text, int start = 0, String? language, Map<String, List<int>> spans = const {}, Map<String, Object>? selectionFields}) {
     final target =
         line ?? lines.where((l) => l.place.key == loc.place.key).firstOrNull;
     if (target == null) return;
@@ -300,8 +470,10 @@ extension _ReaderTools on _WorkspaceState {
         language ?? (target.translation.isNotEmpty ? loc.language : '');
     final excerpt =
         text ?? (edition.isEmpty ? target.pali : target.translation);
-    var title = loc.title, note = '', collection = '';
-    readerMenu(kind, (c) {
+    final root = section?.libraryEntry.place ?? target.place;
+    var document = replacing?.document ?? (kind == 'Bookmark' && line == null);
+    var title = replacing?.title ?? loc.title, note = '';
+    readerMenu(kind, (c) => StatefulBuilder(builder: (c, change) {
       final paper = c.paper;
       InputDecoration field(String hint) => InputDecoration(
           labelText: hint,
@@ -314,9 +486,19 @@ extension _ReaderTools on _WorkspaceState {
               borderRadius: BorderRadius.circular(10),
               borderSide: BorderSide(color: paper.action, width: 1.5)));
       return menuStack([
-        Text('${loc.title}   ·   § ${target.place.para}',
+        if (replacing != null)
+          Text('Choose a new destination in the current text.',style:paper.style('ui/body')),
+        if (kind == 'Bookmark')
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: true, label: Text('Document')),
+              ButtonSegment(value: false, label: Text('Passage')),
+            ],
+            selected: {document},
+            onSelectionChanged: (v) => change(() => document = v.first)),
+        Text(document ? 'Start of ${loc.title}' : '${loc.title}   ·   § ${target.place.para}',
             style: paper.style('ui/label', paper.muted)),
-        Text(excerpt,
+        if (!document) Text(excerpt,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: paper.style('pair/pali')),
@@ -331,10 +513,10 @@ extension _ReaderTools on _WorkspaceState {
               onChanged: (v) => note = v,
               style: paper.style('ui/body'),
               decoration: field('Private note')),
-        TextField(
-            onChanged: (v) => collection = v,
-            style: paper.style('ui/body'),
-            decoration: field('Collection (optional)')),
+        menuRow(c, 'Folder', () async {
+          final id = await pickFolder(c, parent);
+          if (id != null && c.mounted) change(() => parent = id);
+        }, value: s.folderById(parent)?.title ?? 'Bookmarks bar'),
         Row(children: [
           Expanded(
               child: menuAction(c, 'Cancel', () => Navigator.pop(c),
@@ -342,96 +524,56 @@ extension _ReaderTools on _WorkspaceState {
           const SizedBox(width: 8),
           Expanded(
               child: menuAction(c, 'Save', () {
-            s.saved.insert(
-                0,
-                Mark(target.place, title, excerpt,
-                    language: edition,
-                    kind: kind,
-                    note: note,
-                    collection: collection,
-                    start: start));
-            s.markChanged();
+            final mark = Mark(document ? root : target.place,
+                title.trim().isEmpty ? loc.title : title.trim(),
+                document ? '' : excerpt,
+                document: document, language: edition,
+                spans: document ? const {} : spans, kind: kind, note: note, start: document ? 0 : start);
+            if (replacing == null) {
+              s.saved.insert(0, mark);
+              s.moveEntry(mark, parent);
+              if (kind == 'Bookmark') workspaceAction('bookmark_create');
+            } else {
+              final index = s.saved.indexOf(replacing);
+              if (index < 0) return;
+              s.saved[index] = mark..parent = replacing.parent..order = replacing.order;
+              if (parent == replacing.parent) {
+                s.markChanged();
+              } else {
+                s.moveEntry(mark, parent);
+              }
+            }
+            if (selectionFields != null) {
+              observe('point', 'selection.action',
+                  {...selectionFields, 'action': 'save', 'outcome': 'success'});
+            }
             Navigator.pop(c);
             message('Saved');
           }))
         ])
       ]);
-    }, editor: true, anchor: 'Bookmark');
-  }
-
-  void personal(bool saved) {
-    var q = '';
-    panel(
-        saved ? 'Saved' : 'History',
-        (c) => StatefulBuilder(
-            builder: (c, change) => Column(children: [
-                  TextField(
-                      onChanged: (v) => change(() => q = fold(v)),
-                      decoration: const InputDecoration(hintText: 'Search')),
-                  if (saved)
-                    for (final m in s.saved.where((m) => fold(
-                            '${m.collection} ${m.note} ${m.title} ${m.excerpt}')
-                        .contains(q)))
-                      ListTile(
-                          title: Text(m.title),
-                          subtitle: Text(
-                              '${m.kind}  ${m.collection}\n${m.excerpt}\n${m.note}'),
-                          onTap: () {
-                            Navigator.pop(c);
-                            open(m.place, language: m.language);
-                          },
-                          trailing: Tool('Share', 'Share', () => share(m)),
-                          onLongPress: () {
-                            s.saved.remove(m);
-                            s.markChanged();
-                            change(() {});
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                                content: const Text('Removed'),
-                                action: SnackBarAction(
-                                    label: 'Undo',
-                                    onPressed: () {
-                                      s.saved.insert(0, m);
-                                      s.markChanged();
-                                      if (c.mounted) change(() {});
-                                    })));
-                          }),
-                  if (!saved) ...[
-                    for (final h
-                        in s.history.where((h) => fold(h.title).contains(q)))
-                      option(c, h.title, () => s.open(h.copy()),
-                          detail: h.place.key),
-                    option(
-                        c,
-                        'Clear history',
-                        () => panel(
-                            'Clear history? bookmarks will stay',
-                            (ctx) => option(ctx, 'Clear history', () {
-                                  s.history.clear();
-                                  s.changed();
-                                })))
-                  ]
-                ])));
+    }), editor: true, anchor: 'Bookmark');
   }
 
   void voiceSettings() => _voiceMenu(_VoicePage.voices, anchored: false);
 
+  bool canNarrate(String language) =>
+      language == TtsPlan.pali || (language == 'en' && _speechLanguage == 'en');
+
   List<String> get spokenLanguages {
-    if (playbackLanguage case final language?) return [language];
+    final language = playbackLanguage;
+    if (language != null && canNarrate(language)) return [language];
     return preferredLanguages;
   }
 
   List<String> get preferredLanguages {
-    final translation = loc.language.isNotEmpty
-        ? loc.language
-        : loc.related.isEmpty
-            ? loc.companionLanguage
-            : '';
-    final selected = [TtsPlan.pali, if (translation.isNotEmpty) translation]
-        .where(Prefs.ttsLanguages.contains)
-        .toList();
-    return selected.isNotEmpty
-        ? selected
-        : [loc.language.isNotEmpty ? loc.language : TtsPlan.pali];
+    final hint = study?.audioHint?.where(canNarrate).toList();
+    if (hint != null && hint.isNotEmpty) return hint;
+    final saved = Prefs.ttsLanguages;
+    final available = [TtsPlan.pali, if (canNarrate('en')) 'en'];
+    if (saved.isEmpty) return available;
+    final selected = available.where(saved.contains).toList();
+    return selected.isNotEmpty ? selected : [TtsPlan.pali];
   }
 
   Future<void> _warmVoices(
@@ -497,7 +639,15 @@ extension _ReaderTools on _WorkspaceState {
     }
   }
 
+  void _closeListeningWindow(String reason) {
+    final token = cloudAudio.observation?.token;
+    if (token != null && token.isNotEmpty) {
+      observe('stop', token, {'window_end': reason});
+    }
+  }
+
   void pause() {
+    _closeListeningWindow('pause');
     if (eleven.audio case final NowPlaying media) media.playbackState('paused');
     speechId++;
     cloudAudio.cancelPackets();
@@ -507,9 +657,11 @@ extension _ReaderTools on _WorkspaceState {
   }
 
   void stop() {
+    _closeListeningWindow('stop');
     pause();
     if (eleven.audio case final NowPlaying media) media.playbackState('none');
     player = false;
+    recentSpeech = null;
     track = null;
     seekPreview = null;
     offset = end = speaking = spokenPart = 0;
@@ -520,6 +672,7 @@ extension _ReaderTools on _WorkspaceState {
   }
 
   void readFromWord(Passage row, String language, int start) {
+    if (!canNarrate(language)) return;
     final index = lines.indexWhere((r) => r.place.key == row.place.key);
     if (index < 0) return;
     // An explicit choice can override a muted language for this playback
@@ -533,16 +686,42 @@ extension _ReaderTools on _WorkspaceState {
     player = true;
     immersive = false;
     resetFollow();
-    play();
+    play(fromSelection:true);
   }
 
   bool get usesGeorge =>
       spokenLanguages.every((lang) => narratorFor(lang) == Narrator.george);
 
   Future<void> play(
-      {bool Function()? stopAfterSentence,
+      {bool fromSelection = false,
+      bool automaticResume = false,
+      bool Function()? stopAfterSentence,
       Future<void> Function()? beforeNarration}) async {
     if (lines.isEmpty) return;
+    final measurement = cloudGeorge && stopAfterSentence == null && !offlineSpeech
+        ? ReaderOperation('narration.start', {
+            'document': corpus.activityDocument(player && speaking >= 0 && speaking < lines.length ? lines[speaking].place : loc.place),
+            'requested_voice': 'george',
+            // A paused user's Play tap is still an explicit request.
+            'entry_point': fromSelection
+                ? 'selection'
+                : automaticResume ? 'resume' : 'play',
+            if (player && !playing && !fromSelection && !automaticResume)
+              'state': 'paused',
+            if (fromSelection) 'selection_kind': 'word',
+            if (fromSelection && selectionInput != null) 'input_kind': selectionInput!,
+            'language_mode': spokenLanguages.length > 1
+                ? 'interleaved'
+                : spokenLanguages.contains(TtsPlan.pali) ? 'pali' : 'english'
+          })
+        : null;
+    if (fromSelection && measurement == null) {
+      observe('point', 'selection.action', {
+        'action': 'play', 'selection_kind': 'word',
+        if (selectionInput != null) 'input_kind': selectionInput!,
+        'language_mode': activeVoice == TtsPlan.pali ? 'pali' : activeVoice == 'en' ? 'english' : 'other',
+      });
+    }
     if (cloudGeorge && eleven.audio is GestureAudio) {
       (eleven.audio as GestureAudio).unlock();
     }
@@ -562,15 +741,19 @@ extension _ReaderTools on _WorkspaceState {
     if (!player) resetFollow();
     player = playing = true;
     final id = ++speechId;
+    _closeListeningWindow('change');
+    cloudAudio.observation = measurement;
     if (cloudGeorge) {
       cloudAudio.beginPlayback();
     } else {
       cloudAudio.cancelPackets();
     }
+    final reportingEpoch = observe('playbackEpoch', '');
     bool reporting() =>
         mounted &&
         !offlineSpeech &&
-        (Prefs.instance.getBool('reader.playbackStats') ?? false);
+        reportingEpoch == observe('playbackEpoch', '') &&
+        _playbackReportingEnabled;
     final totals = cloudGeorge && stopAfterSentence == null && reporting()
         ? PlaybackTotals(cloudAudio, reporting)
         : null;
@@ -585,6 +768,7 @@ extension _ReaderTools on _WorkspaceState {
         final nextTrack = await _loadTrack(lines[speaking].place, id);
         if (!mounted || speechId != id) return;
         if (!nextTrack.index.containsKey(lines[speaking].place.key)) {
+          measurement?.end('failure', {'error_code': 'missing'});
           stop();
           message('Could not locate this sentence in the current text.');
           return;
@@ -593,11 +777,12 @@ extension _ReaderTools on _WorkspaceState {
         refresh();
       }
 
+
       GeorgeRecording? recording;
       var deviceForSession = false;
       GeorgeBatch? missingBatch;
       var passageHold = false;
-      var warnedGap = false;
+      var warnedGap = false, warnedCredits = false;
       bool heard = false;
       TtsPlan.paliVoiceKey = paliVoice;
       String? previous;
@@ -607,7 +792,10 @@ extension _ReaderTools on _WorkspaceState {
         if (spokenPart >= languages.length) spokenPart = 0;
         final lang = languages[spokenPart];
         final pali = lang == TtsPlan.pali;
-        final text = row.speechText(pali);
+        // A display translation may be Chinese even while English is audible.
+        final audioIndex = track!.index[row.place.key];
+        if (audioIndex == null || !canNarrate(lang)) break;
+        final text = track!.rows[audioIndex].speechText(pali);
         final map = SpeechMap(text,
             start: offset < text.length ? offset : 0, pali: pali);
         if (map.text.trim().isNotEmpty) {
@@ -653,13 +841,17 @@ extension _ReaderTools on _WorkspaceState {
               } on ElevenError catch (error) {
                 if (!mounted || speechId != id) return;
                 if (stopAfterSentence != null) rethrow;
+                measurement?.end('fallback', {'error_code': error.code});
                 totals?.fallback();
                 useDevice = true;
                 recording = null;
                 if (error is AudioGap) {
                   missingBatch = batch;
                   passageHold = error is PassageAudioGap;
-                  if (!warnedGap) {
+                  if (error is CreditAudioGap && !warnedCredits) {
+                    warnedCredits = warnedGap = true;
+                    reportCredits();
+                  } else if (!warnedGap) {
                     message(
                         '${error.message} Using device speech for missing passages.');
                     warnedGap = true;
@@ -743,6 +935,7 @@ extension _ReaderTools on _WorkspaceState {
                   voice: next
                 )
           ];
+          if (useDevice) cloudAudio.endWindow();
           final voice = useDevice ? null : narratorFor(lang);
           if (!managedAudio && voice == null && online.isNotEmpty) {
             unawaited(eleven.prepare(reciting, online));
@@ -750,18 +943,45 @@ extension _ReaderTools on _WorkspaceState {
           bool local = false;
           if (voice == Narrator.george && recording != null) {
             lastNarrator = managedAudio ? 'George' : 'ElevenLabs · George';
-            if (cloudGeorge && stopAfterSentence == null) {
-              final current = track!;
-              final key = 'reader.resume.${current.document.place!.key}';
-              unawaited(Prefs.instance.setStringList(key, [
-                current.audioPlan.id,
-                row.place.key,
-                lang
-              ]).catchError((_) => false));
-            }
             if (stopAfterSentence == null) _nowPlaying(row);
+            final playingRecording = recording;
+            double lastTime = 0;
+            final rolling = cloudGeorge && stopAfterSentence == null && narrationStore != null && !offlineSpeech;
+            if (rolling && cloudAudio.window?.plan != track!.audioPlan) {
+              cloudAudio.endWindow();
+              cloudAudio.window = ListeningWindow(cloudAudio, track!.audioPlan);
+            }
             final playedMs = await eleven.playGeorge(recording, position, start,
                 rate, (a, b) => highlight(a - start, b - start),
+                onPosition: (time) {
+                  if (!mounted || speechId != id) return;
+                  if (rolling && time > lastTime) {
+                    cloudAudio.window?.advance(position, (time-lastTime)/rate, time, playingRecording,
+                      languages.contains(TtsPlan.pali) ? s.speed : null,
+                      languages.contains('en') ? Prefs.ttsSpeed : null,
+                      ending == _Ending.section ? track!.nextLoopBoundary(position) : null);
+                    lastTime = time;
+                  }
+                  if (measurement != null && measurement.token.isNotEmpty) {
+                    observe('progress', measurement.token, {
+                      'position': (time * 1000).round(),
+                      'clip': position,
+                      'document': corpus.activityDocument(row.place),
+                      'rate': rate,
+                    });
+                  }
+                },
+                progressed: () {
+                  if (mounted && speechId == id) {
+                    measurement?.end('success', {
+                      'delivered_voice': 'george',
+                      'cache_layer': cloudAudio.observedCache,
+                      if (cloudAudio.observedCodec != null)
+                        'codec': cloudAudio.observedCodec!,
+                    });
+                  }
+                },
+                heard: kIsWeb ? (recentSpeech ??= RecentSpeech()).append : null,
                 continues: position != recording.batch.last,
                 next: cloudGeorge && stopAfterSentence == null
                     ? () async {
@@ -812,7 +1032,8 @@ extension _ReaderTools on _WorkspaceState {
                   map.text, TtsPlan.voiceFor(lang), rate, (begin, finish) {
                 final range = map.sourceRange(begin, finish);
                 if (range != null) highlight(range.$1, range.$2);
-              });
+              }, document: kIsWeb && stopAfterSentence == null && !offlineSpeech
+                  ? corpus.activityDocument(row.place) : null);
               if (backend == null) unawaited(_warmVoices(id, upcoming));
               local = await current;
               if (!mounted || id != speechId) return;
@@ -856,15 +1077,6 @@ extension _ReaderTools on _WorkspaceState {
               recording?.batch.last == position) {
             return;
           }
-          if (cloudGeorge &&
-              stopAfterSentence == null &&
-              !deviceForSession &&
-              track!.nextAudioPosition(position, languages, _Ending.stop) ==
-                  null) {
-            unawaited(Prefs.instance
-                .remove('reader.resume.${track!.document.place!.key}')
-                .catchError((_) => false));
-          }
           heard = true;
         }
         offset = end = 0;
@@ -872,6 +1084,8 @@ extension _ReaderTools on _WorkspaceState {
           spokenPart = 0;
           final current = track;
           if (current != null && current.index.containsKey(row.place.key)) {
+            final view = study;
+            if (view?.audioHint != null && view?.route.to?.key == row.place.key) break;
             final nextIndex = current.index[row.place.key]! + 1;
             if (ending == _Ending.section) {
               final start = current.loopStart(nextIndex);
@@ -934,78 +1148,130 @@ extension _ReaderTools on _WorkspaceState {
           }
         }
       }
-      if (mounted && speechId == id) stop();
+      if (mounted && speechId == id) {
+        _closeListeningWindow('end');
+        stop();
+      }
     } on SpeechFailure catch (error) {
       if (mounted && speechId == id) {
+        measurement?.end('failure', {'error_code': 'unavailable'});
         pause();
         message(error.message);
       }
     } on ElevenError catch (error) {
       if (mounted && speechId == id) {
         if (stopAfterSentence != null) rethrow;
+        _closeListeningWindow('interrupted');
+        measurement?.end('failure', {'error_code': error.code});
         pause();
         message(error.message);
       }
     } catch (_) {
       if (mounted && speechId == id) {
+        measurement?.end('failure', {'error_code': 'other'});
         stop();
         message(kIsWeb
             ? 'Playback stopped. Try reopening this text.'
             : 'Speech unavailable. Check device voices.');
       }
     } finally {
+      if (measurement != null && measurement.token.isNotEmpty) {
+        observe('stop', measurement.token);
+      }
+      measurement?.end(!mounted || id!=speechId?'cancel':'unknown');
+      if (identical(cloudAudio.observation,measurement)) cloudAudio.observation=null;
+      if (speechId == id) cloudAudio.endWindow();
       totals?.flush();
     }
   }
 
   Widget miniPlayer() {
     void skip(int step) {
+      final resume = playing;
+      _closeListeningWindow('seek');
       speaking = (speaking + step).clamp(0, lines.length - 1);
       offset = end = spokenPart = 0;
-      play();
+      play(automaticResume: resume);
     }
 
+    final speedButton = Tooltip(
+        message: 'Voice and playback',
+        child: TextButton(
+            style: TextButton.styleFrom(
+                minimumSize: const Size(44, 44), padding: EdgeInsets.zero),
+            onPressed: () => _voiceMenu(_VoicePage.playback, anchored: false),
+            child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child:
+                    Text(_label(_rate), style: p.style('ui/body', p.gold)))));
+    final controls = <Widget>[
+      Tool('Previous', 'Previous sentence', () => skip(-1), color: p.inverse),
+      Tool(playing ? 'Pause' : 'Play', playing ? 'Pause' : 'Play',
+          playing ? pause : play,
+          color: p.inverse),
+      Tool('Next', 'Next sentence', () => skip(1), color: p.inverse),
+      locateButton(),
+      kIsWeb ? speedButton : Flexible(child: speedButton),
+      Tool('Stop', 'Stop', stop, color: p.inverse)
+    ];
+    final progress = LinearProgressIndicator(
+      value: lines.isEmpty ? 0 : speaking / lines.length,
+      color: p.gold,
+      backgroundColor: p.tabs,
+      minHeight: kIsWeb ? 3 : null,
+      borderRadius: kIsWeb ? BorderRadius.circular(3) : null,
+    );
+    final address = p.style('ui/address', p.inverse);
     return Container(
-        margin: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-            color: p.bar, borderRadius: BorderRadius.circular(22)),
-        child: Column(children: [
-          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-            Tool('Previous', 'Previous sentence', () => skip(-1),
-                color: p.inverse),
-            Tool(playing ? 'Pause' : 'Play', playing ? 'Pause' : 'Play',
-                playing ? pause : play,
-                color: p.inverse),
-            Tool('Next', 'Next sentence', () => skip(1), color: p.inverse),
-            locateButton(),
-            Flexible(
-                child: Tooltip(
-                    message: 'Voice and playback',
-                    child: TextButton(
-                        style: TextButton.styleFrom(
-                            minimumSize: const Size(44, 44),
-                            padding: EdgeInsets.zero),
-                        onPressed: () =>
-                            _voiceMenu(_VoicePage.playback, anchored: false),
-                        child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(_label(_rate),
-                                style: p.style('ui/body', p.gold)))))),
-            Tool('Stop', 'Stop', stop, color: p.inverse)
-          ]),
-          if (preparingGeorge)
-            georgeWait(p.inverse)
-          else
-            LinearProgressIndicator(
-                value: lines.isEmpty ? 0 : speaking / lines.length,
-                color: p.gold,
-                backgroundColor: p.tabs),
-          TextButton(
-              onPressed: locatePlayback,
-              child: Text(loc.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: p.style('ui/address', p.inverse)))
-        ]));
+      margin: kIsWeb
+          ? const EdgeInsets.fromLTRB(14, 8, 14, 5)
+          : const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.bar,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: kIsWeb
+            ? const [
+                BoxShadow(
+                    blurRadius: 9,
+                    color: Color(0x22000000),
+                    offset: Offset(0, 3))
+              ]
+            : null,
+      ),
+      child: Column(children: [
+        if (kIsWeb)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 3),
+            child: Row(children: [
+              for (final control in controls)
+                Expanded(child: Center(child: control))
+            ]),
+          )
+        else
+          Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: controls),
+        Padding(
+          padding: kIsWeb
+              ? const EdgeInsets.symmetric(horizontal: 18)
+              : EdgeInsets.zero,
+          child: preparingGeorge ? georgeWait(p.inverse) : progress,
+        ),
+        TextButton(
+          onPressed: locatePlayback,
+          style: kIsWeb
+              ? TextButton.styleFrom(
+                  minimumSize: const Size.fromHeight(44),
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                )
+              : null,
+          child: Text(loc.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: kIsWeb ? address.copyWith(fontSize: 16) : address),
+        )
+      ]),
+    );
   }
 }

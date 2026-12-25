@@ -9,7 +9,8 @@ export const recipe = {
   settings: { stability: 0 },
   voice_id: "JBFqnCBsd6RMkjVDRZzb",
   format: "pcm_24000",
-  revision: 1,
+  revision: 2,
+  paliScript: "kannada",
 };
 
 export class NarrationError extends Error {}
@@ -22,6 +23,8 @@ export async function generate(
   alternateSeed,
   streamTrial = false,
   onFrame,
+  positions,
+  generation = recipe,
 ) {
   const began = Date.now();
   if (
@@ -29,7 +32,7 @@ export async function generate(
     (text.length !== 257 || key !== "private/trials/george-1/crossing-stream")
   )
     throw Error("Unsupported stream trial");
-  const { model_id, seed, settings, voice_id, format } = recipe;
+  const { model_id, seed, settings, voice_id, format } = generation;
   const result = await fetch(
     "https://api.elevenlabs.io/v1/text-to-dialogue/" +
       (streamTrial || onFrame ? "stream/" : "") +
@@ -104,8 +107,9 @@ export async function generate(
     }
     return storeStream(env.AUDIO, key, text, capture(), onFrame);
   }
-  if (onFrame) return storeStream(env.AUDIO, key, text, result.body, onFrame);
-  return storeTake(env.AUDIO, key, text, result.body);
+  if (onFrame)
+    return storeStream(env.AUDIO, key, text, result.body, onFrame, positions);
+  return storeTake(env.AUDIO, key, text, result.body, positions);
 }
 
 // Network chunks can split UTF-8 characters or contain multiple records.
@@ -129,7 +133,7 @@ async function* records(body) {
 
 // Alignment may lead PCM by several frames. Only expose timestamps once
 // their samples exist. The complete master still requires final validation.
-export async function storeStream(bucket, key, text, body, onFrame) {
+export async function storeStream(bucket, key, text, body, onFrame, positions) {
   const prefix = key + "/" + crypto.randomUUID();
   const characters = [],
     times = [],
@@ -198,10 +202,20 @@ export async function storeStream(bucket, key, text, body, onFrame) {
       prefix + "/" + Math.floor(size / blockSize),
       block.slice(0, size % blockSize),
     );
-  return finishTake(bucket, key, text, prefix, size, signal, characters, times);
+  return finishTake(
+    bucket,
+    key,
+    text,
+    prefix,
+    size,
+    signal,
+    characters,
+    times,
+    positions,
+  );
 }
 
-export async function storeTake(bucket, key, text, body) {
+export async function storeTake(bucket, key, text, body, positions) {
   const prefix = key + "/" + crypto.randomUUID();
   let metadata = "",
     audio = "",
@@ -245,7 +259,17 @@ export async function storeTake(bucket, key, text, body) {
   const { characters, character_start_times_seconds: times } =
     JSON.parse(metadata).alignment;
   if (state !== "after") throw new NarrationError("incomplete_alignment");
-  return finishTake(bucket, key, text, prefix, size, signal, characters, times);
+  return finishTake(
+    bucket,
+    key,
+    text,
+    prefix,
+    size,
+    signal,
+    characters,
+    times,
+    positions,
+  );
 }
 
 async function finishTake(
@@ -257,6 +281,7 @@ async function finishTake(
   signal,
   characters,
   times,
+  positions,
 ) {
   if (
     !signal ||
@@ -276,7 +301,11 @@ async function finishTake(
   }
   // Use UTF-16 offsets, matching Flutter and JS even for supplementary characters.
   const starts = characters.flatMap((c, i) => Array(c.length).fill(times[i]));
-  const take = { prefix, size, starts };
+  const take = {
+    prefix,
+    size,
+    starts: positions ? positions.map((i) => starts[i]) : starts,
+  };
   await bucket.put(key, JSON.stringify(take));
   return take;
 }
@@ -315,22 +344,26 @@ export function earlyGroups(groups, send, sendPrefix) {
     chunks = [],
     disabled = false;
   return async ({ offset, pcm, starts: delta }) => {
-    if (disabled || index + 1 >= groups.length) return;
-    starts.push(...delta);
+    if (disabled) return;
     const size = offset + pcm.length;
-    if (size - base > 4 * 1024 * 1024) {
+    // A single group can emit prefixes, never a provisional final cut.
+    const canPrefix =
+      sendPrefix &&
+      !index &&
+      nextLine < lines.length &&
+      starts.length + delta.length < groups[0].length &&
+      size <= 1200000;
+    if (
+      (index + 1 >= groups.length && !canPrefix) ||
+      size - base > 4 * 1024 * 1024
+    ) {
       disabled = true;
       chunks = [];
       return;
     }
+    starts.push(...delta);
     chunks.push(pcm);
-    if (
-      sendPrefix &&
-      !index &&
-      starts.length < groups[0].length &&
-      size <= 1200000 &&
-      size >= threshold * 48000
-    ) {
+    if (canPrefix && size >= threshold * 48000) {
       let ready = false;
       while (nextLine < lines.length) {
         const at = lines[nextLine];

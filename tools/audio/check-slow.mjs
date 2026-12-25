@@ -154,7 +154,7 @@ async function check(name, routeId, kbps, languages) {
               ? "/index.html"
               : decodeURIComponent(url.pathname);
           if (file.includes("..")) return route.abort();
-          return route.fulfill({ path: "build/reader-site" + file });
+          return route.fulfill({ path: (process.env.LOCAL_READER || "build/reader-site") + file });
         }
         if (process.argv.includes("--local")) return route.abort();
         return route.continue();

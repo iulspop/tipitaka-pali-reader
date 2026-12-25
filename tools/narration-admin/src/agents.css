@@ -1,0 +1,165 @@
+.agents {
+  --teal: #75c8be;
+  margin-top: 12px;
+}
+.agents section {
+  padding: clamp(16px, 2vw, 30px);
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  margin: 20px 0 0;
+  min-width: 0;
+}
+.agents h2 {
+  font-size: clamp(1.55rem, 2.25vw, 2rem);
+  margin: 0 0 8px;
+  color: var(--gold);
+}
+.agents .agRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+  font-size: 0.9rem;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--edge);
+  text-align: left;
+}
+.agents button.agRow {
+  padding: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.agents button.agRow:is(:hover, [aria-pressed="true"]) {
+  background: #493620;
+}
+.agents .agRow span {
+  color: var(--muted);
+}
+.agents .agRow .fail {
+  color: var(--danger);
+}
+.agents .agRow .pass {
+  color: var(--teal);
+}
+.agents .agNav {
+  padding: 0 0 8px;
+}
+.agNav button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 10px 0;
+  color: var(--muted);
+  min-height: 44px;
+}
+.agNav nav {
+  display: flex;
+  gap: clamp(12px, 3vw, 36px);
+}
+.agNav select {
+  margin-left: 6px;
+  background: var(--raised);
+}
+.agNav button[aria-pressed="true"] {
+  box-shadow: 0 2px var(--gold);
+  background: none;
+  color: var(--gold);
+}
+.agGrid,
+.agSplit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.agSplit,
+.agGrid.checks {
+  grid-template-columns: minmax(0, 2fr) minmax(230px, 1fr);
+}
+.agGrid.checks {
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
+}
+.agSplit > div + div {
+  border-left: 1px solid var(--edge);
+  padding-left: 24px;
+}
+.agSplit svg {
+  width: 100%;
+  align-self: center;
+  overflow: visible;
+}
+.agChart {
+  margin: 12px 0;
+  cursor: pointer;
+}
+.agBlocks {
+  display: flex;
+  gap: 5px;
+  margin-top: 20px;
+}
+.agBlocks i {
+  flex: 1;
+  height: 22px;
+  border-radius: 4px;
+  background: var(--line);
+}
+.agBlocks .pass {
+  background: var(--teal);
+}
+.agBlocks .fail {
+  background: var(--danger);
+}
+.agents progress {
+  accent-color: var(--teal);
+  max-width: 50%;
+  height: 9px;
+  margin: 0 10px;
+}
+.agents details {
+  margin-top: 20px;
+}
+.agents .checks button {
+  margin-top: 8px;
+}
+.agents .checks em {
+  color: var(--gold);
+}
+@media (max-width: 820px) {
+  .agGrid,
+  .agSplit,
+  .agGrid.checks {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .agSplit > div + div {
+    padding: 18px 0 0;
+    border: 0;
+  }
+  .agNav select,
+  .agents button {
+    min-height: 44px;
+  }
+  .agNav nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .agNav select {
+    margin: 0 6px 0 0;
+  }
+  .agents .agRow {
+    gap: 8px;
+  }
+  .agents .agRow span {
+    font-size: 0.82rem;
+  }
+  .agents progress {
+    max-width: 34%;
+  }
+  .agents .checks section:first-child {
+    max-height: 240px;
+    overflow: auto;
+  }
+}

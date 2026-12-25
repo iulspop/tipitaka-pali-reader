@@ -1,0 +1,23 @@
+{
+  "valid": {
+    "/read/mn10?from=p281-1&sel=p281-1:pi:5-9:abc,p281-1:en:0-18:def#p281-1": "mn10",
+    "/read/sn1.1": "sn1.1",
+    "/read/SN56.11/pi/vri#p2474-1": "sn56.11",
+    "/read/annya_chant_daily~1#p770-1": "chanting/daily",
+    "/read/chanting/daily/en/": "chanting/daily",
+    "/read/mn10?script=sinh&primary=en&secondary=de&layout=columns&widths=40,30,30#p313-1": "mn10",
+    "/read/mn10/en?from=p281-1&mark=0-18&src=r42#p281-1": "mn10",
+    "/read/mn10?from=p281-1&to=p283-1&listen=pi,en": "mn10"
+  },
+  "invalid": [
+    "/read/mn10?from=p281-1&sel=p281-1:en:0-5:a,p283-1:en:1-3:b,p282-1:pi:3-5:c",
+    "/read/mn10?from=p281-1&sel=p281-2:en:0-18:def",
+    "/read/mn10?from=p281-1&sel=p281-1:en:19-18:def",
+    "/read/mn99999", "/read/mn10/en/vri", "/read/mn10%2Fen", "/read/chanting%252fdaily",
+    "/read/mn10#p415-1", "/read/mn10?from=p313-1#p281-1",
+    "/read/mn10?from=p313-1&to=p280-1", "/read/mn10?to=p313-1",
+    "/read/mn10?primary=en&primary=de", "/read/mn10?primary=en&secondary=en",
+    "/read/mn10?widths=40,20", "/read/mn10?layout=bogus",
+    "/read/mn10/en?mark=0-18#p281-1", "/read/mn10/en?mark=20-18&src=r42#p281-1"
+  ]
+}

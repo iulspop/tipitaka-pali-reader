@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:web/web.dart' as web;
 import 'eleven.dart';
 import 'clip_audio.dart';
+import '../observability/bridge.dart';
 
 ElevenReader createEleven() => ElevenReader(_BrowserAudio(), http.Client());
 
@@ -152,14 +153,23 @@ class _BrowserAudio
     final current = _current =
         queued != null && queued.clip == clip ? queued : schedule(clip, null);
     unawaited(queueAfter(current, next));
+    final context = _context!;
+    var interrupted = false;
     final timer = Timer.periodic(const Duration(milliseconds: 40), (_) {
-      final elapsed = _context!.currentTime - current.start;
+      if (_current != current) return;
+      final suspended = context.state != 'running';
+      if (suspended != interrupted) {
+        interrupted = suspended;
+        observe('media', suspended ? 'interrupted' : 'playing');
+      }
+      final elapsed = context.currentTime - current.start;
       if (elapsed >= 0) tick(elapsed);
     });
     try {
       await current.done.future;
     } finally {
       timer.cancel();
+      if (interrupted && _current == current) observe('media', 'playing');
       if (_current == current) _current = null;
     }
   }
@@ -235,13 +245,29 @@ class _BrowserAudio
       return;
     }
     final done = _done = Completer<void>();
+    // Programmatic stops clear _done first. Only unexpected media pauses
+    // suspend the listening denominator until actual playback resumes.
+    final paused = _player.onPause.listen((_) {
+      if (identical(_done, done) && _player.paused && !_player.ended) {
+        observe('media', 'interrupted');
+      }
+    });
+    final resumed = _player.onPlaying.listen((_) {
+      if (identical(_done, done)) observe('media', 'playing');
+    });
     final ended = _player.onEnded.listen((_) {
       if (!done.isCompleted) done.complete();
     });
     final error = _player.onError.listen((_) {
       if (!done.isCompleted) {
         done.completeError(
-            const ElevenError('Could not play audio. Try another voice.'));
+            ElevenError('Could not play audio. Try another voice.',
+                code: switch (_player.error?.code) {
+                  1 => 'interrupted',
+                  2 => 'network',
+                  3 => 'decode',
+                  _ => 'unavailable',
+                }));
       }
     });
     final timer = Timer.periodic(
@@ -251,13 +277,26 @@ class _BrowserAudio
       _player.playbackRate = rate;
       unawaited(_player.play().toDart.then<void>((_) {}, onError: (Object e) {
         if (!done.isCompleted) {
-          done.completeError(
-              const ElevenError('Allow audio in this browser and try again.'));
+          var code = 'unavailable';
+          try {
+            code = switch ((e as web.DOMException).name) {
+              'NotAllowedError' => 'denied',
+              'AbortError' => 'interrupted',
+              'NotSupportedError' => 'decode',
+              _ => 'unavailable',
+            };
+          } catch (_) {
+            // A browser can reject play() with a non-DOM error.
+          }
+          done.completeError(ElevenError(
+              'Allow audio in this browser and try again.', code: code));
         }
       }));
       await done.future;
     } finally {
       timer.cancel();
+      unawaited(paused.cancel());
+      unawaited(resumed.cancel());
       unawaited(ended.cancel());
       unawaited(error.cancel());
       if (identical(_done, done)) {

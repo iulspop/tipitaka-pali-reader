@@ -115,7 +115,10 @@ void main() {
           (await c.linkedHeading(const Place('M-i', 313), 'Ps-i'))?.para, 1330);
       final dhp = await c.at((await c.titles('dhp')).first.place);
       expect(dhp.children.where((n) => n.isDocument), hasLength(26));
-      expect((await c.titles('dhp 42')).first.place.key, 'Dhp:110:1');
+      expect((await c.titles('dhp 33-43')).first.place.key, 'Dhp:110:1');
+      final dhp42 = (await c.titles('dhp 42')).first.place;
+      expect(dhp42.book, 'Dhp');
+      expect(source[dhp42.para], startsWith('42. '));
       final kp = (await c.tree('Khp')).where((n) => n.isDocument);
       expect(kp, hasLength(9));
       for (final (i, n) in kp.indexed) {

@@ -13,7 +13,10 @@ const wasm = new WebAssembly.Module(
 const doc = "f".repeat(64);
 const pointer = "private/opus/" + doc;
 const hash = (data) => createHash("sha256").update(data).digest("hex");
-async function fixture() {
+async function fixture({ overlap = false } = {}) {
+  // Hold the first conditional write until both publishers read the same pointer.
+  const barrier = Promise.withResolvers();
+  let arrived = 0;
   const objects = new Map();
   let collisions = 0;
   const bucket = {
@@ -28,6 +31,10 @@ async function fixture() {
     },
     async put(key, data, opts) {
       if (key === pointer) {
+        if (overlap && ++arrived <= 2) {
+          if (arrived === 2) barrier.resolve();
+          await barrier.promise;
+        }
         const prior = objects.get(key);
         if (
           prior
@@ -72,7 +79,7 @@ async function fixture() {
     const master = await put(bucket, { edition: doc, version: 2, entries });
     await bucket.put(
       "v2/current",
-      JSON.stringify({ documents: { [doc]: master } }),
+      JSON.stringify({ paliScript: "kannada", documents: { [doc]: master } }),
     );
     return master;
   }
@@ -100,7 +107,7 @@ async function fixture() {
   };
 }
 test("concurrent Opus additions rebase, preserve PCM, and respect edition rollback", async () => {
-  const f = await fixture();
+  const f = await fixture({ overlap: true });
   await Promise.all([f.run(0), f.run(1)]);
   assert(f.collisions() > 0);
   const variant = await f.lookup();

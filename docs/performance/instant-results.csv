@@ -1,0 +1,17 @@
+engine,variant,run,kbps,latency_ms,available_ms,result_ms,resultBytes,preview_ms,previewBytes,flutter_ms,readyBytes,routeCommit_ms
+chromium,instant,0,8000,80,205.7,274.1,121772,529.6,203359,8768,,
+chromium,base,0,8000,80,7950.2,,,,,,6450915,9352.4
+chromium,base,1,8000,80,7925.8,,,,,,6450915,9342.1
+chromium,instant,1,8000,80,204,259.6,121772,522.3,203359,8468.4,,
+chromium,instant,2,8000,80,204.2,269.4,121772,528.6,203359,8512.1,,
+chromium,base,2,8000,80,8003.2,,,,,,6450915,9458.9
+webkit,instant,0,8000,80,212,354,121747,662,223626,9046,,
+webkit,base,0,8000,80,8201,,,,,,7147747,
+webkit,base,1,8000,80,8203,,,,,,7147747,
+webkit,instant,1,8000,80,214,274,121747,596,233612,8795,,
+webkit,instant,2,8000,80,209,274,121747,586,223682,8789,,
+webkit,base,2,8000,80,8241,,,,,,7147747,
+chromium,instant,0,60000,30,54.4,107.6,121772,260.9,479215,3171.0,,
+chromium,base,0,60000,30,2235.8,,,,,,6777607,3546.3
+chromium,base,1,60000,30,2212.1,,,,,,6450915,3435.7
+chromium,instant,1,60000,30,57.3,111.2,121772,266.5,275304,2946.4,,

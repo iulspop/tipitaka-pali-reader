@@ -1,0 +1,14 @@
+{
+  "name": "tpr-retired-week-staging",
+  "main": "retired.mjs",
+  "compatibility_date": "2026-12-14",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {"enabled":false,"traces":{"enabled":false},"logs":{"enabled":false,"invocation_logs":false}},
+  "vars": {"RETIRE":"0","STAGE":"staging"},
+  "triggers": {"crons":[]},
+  "r2_buckets": [
+    {"binding":"RETIRED","bucket_name":"tpr-unbound-retired-staging"},
+    {"binding":"STATE","bucket_name":"tpr-retirement-state-staging"}
+  ]
+}

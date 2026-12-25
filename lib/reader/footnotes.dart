@@ -1,5 +1,7 @@
 part of 'workspace.dart';
 
+const _bodhiMark = '<svg viewBox="0 0 28 34" xmlns="http://www.w3.org/2000/svg"><path d="M14 33C14 23 2 21 2 10C2 1 10 0 14 6C18 0 26 1 26 10C26 21 14 23 14 33Z"/></svg>';
+
 class BodhiRule extends StatelessWidget {
   const BodhiRule({super.key});
   @override
@@ -12,7 +14,7 @@ class BodhiRule extends StatelessWidget {
           Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: SvgPicture.string(
-                  '<svg viewBox="0 0 28 34" xmlns="http://www.w3.org/2000/svg"><path d="M14 33C14 23 2 21 2 10C2 1 10 0 14 6C18 0 26 1 26 10C26 21 14 23 14 33Z"/></svg>',
+                  _bodhiMark,
                   height: 16,
                   colorFilter:
                       ColorFilter.mode(p('mark/ornament'), BlendMode.srcIn))),

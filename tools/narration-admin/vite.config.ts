@@ -1,3 +1,4 @@
+import { buildSync } from "esbuild";
 import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
@@ -19,7 +20,17 @@ if (existsSync(audit)) {
   }
 }
 export default defineConfig({
-  define: { __TPR_LABELS__: JSON.stringify(labels) },
+  define: {
+    __TPR_SIGNIN__: JSON.stringify(
+      buildSync({
+        entryPoints: ["people/signin.ts"],
+        bundle: true,
+        minify: true,
+        write: false,
+      }).outputFiles[0].text,
+    ),
+    __TPR_LABELS__: JSON.stringify(labels),
+  },
   plugins: [
     cloudflare({ viteEnvironment: { name: "ssr" } }),
     tanstackStart(),

@@ -52,6 +52,7 @@ test(
       active = 0;
     const mf = new Miniflare({
       modules: true,
+      modulesRoot: "..",
       script,
       scriptPath: "burst-entry.mjs",
       compatibilityDate: "2026-07-30",
@@ -215,8 +216,20 @@ test(
       }
     }
     assert.notEqual(urgent, undefined);
+    const stream = await stub.fetch("https://internal/recordingStream", {
+      headers: { Upgrade: "websocket" },
+    });
+    assert.equal(stream.status, 101);
+    const messages = [];
+    stream.webSocket.addEventListener("message", e => messages.push(e.data));
+    stream.webSocket.accept();
+    stream.webSocket.send("ping");
+    await until(() => messages.includes("pong"));
     const original = Promise.all([...first, ...first].map(dispatch));
     await until(() => active === 4 && tickets.length === 1);
+    await until(() => messages.includes("change"));
+    assert.ok(messages.every(m => m === "pong" || m === "change"));
+    stream.webSocket.close(1000);
     const replacement = tickets.shift();
     assert(!first.some((t) => t.job === replacement.job));
     const wave = Promise.all([
@@ -225,7 +238,7 @@ test(
       dispatch(replacement),
     ]);
     await until(() => active === 5);
-    assert.ok(calls.includes("Evaṃ " + urgent + "\n\nThus " + urgent));
+    assert.ok(calls.includes("ಏವಂ " + urgent + "\n\nThus " + urgent));
     // Remaining listeners join the ten existing jobs during saturation.
     const joined = [];
     for (let batch = 0; batch < 19; batch++) {
@@ -398,6 +411,7 @@ test(
     // Let the runtime fire the real alarm. Never claim the resulting offers.
     const mf = new Miniflare({
       modules: true,
+      modulesRoot: "..",
       scriptPath: "alarm-entry.mjs",
       script: `
       import { CapacityPool } from "./pool.mjs";

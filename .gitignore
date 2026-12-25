@@ -156,3 +156,6 @@ tools/extension_packages/*.zip
 
 # Local Cloudflare CLI cache
 .wrangler/
+
+# Private Cloudflare deployment metadata and local release assemblies
+/.tpr-private/

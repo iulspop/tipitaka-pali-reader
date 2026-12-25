@@ -6,12 +6,21 @@ bool isChantingBook(String book) =>
     book == 'annya_iit_chants' ||
     book == 'annya_sbs_chants';
 
+const _splitGuides = bool.fromEnvironment('TPR_SPLIT_GUIDES');
+
 class _Guide {
   final List<int> pages;
   final Map<int, int> aliases = {};
   final Map<int, int> indices = {};
   final List<Passage> rows = [];
   final List<DbRow> headings = [];
+
+  _Guide.outline(String id, List entries) : pages = const [] {
+    for (final row in entries) {
+      headings.add(
+          {'book_id': id, 'para_id': row[0], 'title': row[2], 'level': row[1]});
+    }
+  }
 
   _Guide(String id, List data) : pages = List<int>.from(data[0]) {
     for (final (i, line) in (data[1] as List).indexed) {
@@ -72,8 +81,27 @@ Map<String, _Guide> _decodeGuides(Uint8List bytes) {
   };
 }
 
-Future<Map<String, _Guide>> _loadGuides() async {
-  final bytes = await rootBundle.load('assets/chanting.json.gz');
+Future<Map<String, _Guide>> _loadGuides([String? book]) async {
+  if (_splitGuides && book == null) {
+    // An older edge or service worker may only have the complete bundle.
+    // Keep the library usable while a release propagates.
+    final ByteData bytes;
+    try {
+      bytes = await rootBundle.load('guide-outline.json.gz');
+    } catch (_) {
+      return _loadGuides('assets/chanting');
+    }
+    final payload =
+        bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
+    final directory =
+        jsonDecode(utf8.decode(GZipDecoder().decodeBytes(payload))) as Map;
+    return {
+      for (final entry in directory.entries)
+        entry.key as String: _Guide.outline(entry.key, entry.value)
+    };
+  }
+  final bytes = await rootBundle
+      .load(book == null ? 'assets/chanting.json.gz' : '$book.json.gz');
   return compute(_decodeGuides,
       bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
 }

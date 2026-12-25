@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
 import 'package:tipitaka_pali/reader/cloud_audio.dart';
+import 'package:tipitaka_pali/reader/eleven.dart' show GeorgeRecording;
+import 'package:tipitaka_pali/observability/operation.dart';
 import 'package:tipitaka_pali/reader/corpus.dart';
 import 'package:tipitaka_pali/reader/narration_store.dart';
 import 'package:tipitaka_pali/reader/pack_cache_io.dart';
@@ -40,7 +42,273 @@ class _TrackedStore extends NarrationStore {
   }
 }
 
+class _PlayTrace extends ReaderOperation {
+  _PlayTrace() : super('narration.start');
+  bool enabled = true;
+  final fields = <String, Object>{};
+  @override
+  String get header =>
+      enabled ? '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01' : '';
+
+  @override
+  void annotate(Map<String, Object> values) => fields.addAll(values);
+}
+
 void main() {
+  test('textual variants preserve George catalog groups and displayed offsets', () {
+    final variant = 'Evaṃ [NaN] me sutaṃ [alt].';
+    AudioPlan plan(String text) => AudioPlan([
+          const Passage(Place('M-i', 280), 'Uddeso'),
+          Passage(const Place('M-i', 281), text, translation: 'Thus [note] I heard.'),
+        ]);
+    final shown = plan(variant);
+    final hidden = plan(cleanText(variant));
+    expect(shown.id, hidden.id);
+    expect(shown.index, hidden.index);
+    final words = shown.groups.single.alignment.firstWhere((l) => l.position == 2).words;
+    expect(words.map((w) => variant.substring(w.$2, w.$3)), ['Evaṃ', 'me', 'sutaṃ']);
+    expect(words.map((w) => w.$1),
+        hidden.groups.single.alignment.firstWhere((l) => l.position == 2).words.map((w) => w.$1));
+  });
+
+  test('long variants cannot split an otherwise identical narration batch', () {
+    final text = 'Evaṃ [${'variant ' * 60}] me sutaṃ.';
+    AudioPlan plan(bool variants) => AudioPlan([
+          const Passage(Place('M-i', 280), 'Uddeso'),
+          Passage(const Place('M-i', 281), cleanText(text, variants: variants)),
+          const Passage(Place('M-i', 282), 'Bhikkhave'),
+        ]);
+    final shown = plan(true);
+    final hidden = plan(false);
+    expect(hidden.groups, hasLength(1));
+    expect(shown.catalog, hidden.catalog);
+    expect(shown.index, hidden.index);
+    expect(shown.id, hidden.id);
+  });
+
+  test('Streaming only fetches online without saving an offline copy', () async {
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final digest = sha256.convert(bytes).toString();
+    var offline = false;
+    final client = MockClient((_) async => Response.bytes(bytes, 200));
+    final store = NarrationStore('https://test', client, () => offline,
+        open: null);
+    expect(await store.packet(digest, 0, Completer<void>()), bytes);
+    await store.rememberPlayback('plan', 0, bytes);
+    offline = true;
+    expect(store.packet(digest, 0, Completer<void>()), throwsStateError);
+    expect(await store.group('plan', 0), isNull);
+  });
+
+
+  test('adaptive listening follows audible time and loop boundaries and closes once', () async {
+    final requests = <Map>[];
+    final client = MockClient((r) async {
+      if (!r.url.path.startsWith('/v2/window/')) return Response('',404);
+      requests.add(jsonDecode(r.body) as Map);
+      return Response('',204);
+    });
+    final plan = AudioPlan(List.generate(8,(i)=>Passage(Place('DN',i+1),'Evaṃ.',translation:'Thus.')),boundaries:{0,1,2,3,4,5,6,7});
+    final clip=GeorgeRecording.sentencePacket(plan.groups.first,0,Uint8List(48000),[0]);
+    final audio=CloudAudio('https://test',client);
+    final w=audio.window=ListeningWindow(audio,plan);
+    for(final delta in [0.0,1.0,29.0,90.0,480.0]){
+      w.advance(0,delta,0,clip,0.5,null,6);
+    }
+    audio.cancelPackets();
+    w.close();
+    await Future<void>.delayed(Duration.zero);
+    expect(requests.map((r)=>r['seq']),[1,2,3,4,5]);
+    expect(requests.first['groups'],[[0,0],[1,2],[2,4]]);
+    expect(requests.last['stop'],true);
+    expect(requests.map((r)=>r['session']).toSet().length,1);
+    expect([0,30,120,600].map((s)=>ListeningWindow.horizon(s.toDouble())),[60,120,180,300]);
+  });
+
+  for (final compact in [true, false]) {
+    for (final mode in ['linked', 'revoked', 'other host', 'blocked header', 'mixed']) {
+      test('foreground delivery and local replay compact=$compact, $mode',
+          () async {
+        const endpoint = String.fromEnvironment('TPR_AUDIO_URL',
+            defaultValue: 'https://tpr-audio.polyanova.workers.dev');
+        final dir = await Directory.systemTemp.createTemp();
+        addTearDown(() => dir.delete(recursive: true));
+        final cache = PackCache(dir);
+        final plan = AudioPlan([const Passage(Place('DN', 1), 'Evaṃ.')]);
+        final trace = _PlayTrace();
+        final size = plan.groups.single.text.length;
+        final times =
+            utf8.encode(jsonEncode(List.generate(size, (i) => i * .01)));
+        final packet = ByteData(972)
+          ..setUint32(0, 24000, Endian.little)
+          ..setUint32(968, 0x4f676753);
+        final bytes = compact
+            ? packet.buffer.asUint8List()
+            : Uint8List.fromList([
+                ...(ByteData(4)..setUint32(0, times.length))
+                    .buffer
+                    .asUint8List(),
+                ...times,
+                ...List.filled(480 * size, 1)
+              ]);
+        final digest = sha256.convert(bytes).toString();
+        final manifest = utf8.encode(jsonEncode({
+          'version': 2,
+          'edition': plan.id,
+          'entries': [
+            [
+              {
+                'asset': digest,
+                if (compact)
+                  'opus': [
+                    [digest, 24000]
+                  ],
+              }
+            ]
+          ]
+        }));
+        final id = sha256.convert(manifest).toString();
+        final gap = utf8.encode(jsonEncode({
+          'version': 2,
+          'edition': plan.id,
+          'entries': [[]]
+        }));
+        final gapId = sha256.convert(gap).toString();
+        final headers = <String?>[];
+        final client = MockClient((r) async {
+          if (r.method == 'POST' && r.url.path.startsWith('/v2/listened/')) {
+            return Response('', 204);
+          }
+          final key = r.url.pathSegments.last;
+          if (key == digest) {
+            headers.add(r.headers['traceparent']);
+            if (mode == 'blocked header' && headers.last != null) {
+              throw ClientException('preflight refused');
+            }
+            return Response.bytes(bytes, 200);
+          }
+          expect(r.headers.containsKey('traceparent'), false);
+          if (key == id) {
+            if (mode == 'revoked') trace.enabled = false;
+            return Response.bytes(manifest, 200);
+          }
+          if (key == gapId) return Response.bytes(gap, 200);
+          expect(key, plan.id);
+          expect(r.url.queryParameters['layers'], '1');
+          if (mode == 'mixed') {
+            return Response(jsonEncode({
+              'manifest': gapId,
+              'fallbacks': [id],
+              'scripts': ['kannada', 'roman'],
+            }), 200);
+          }
+          return Response(jsonEncode({'manifest': id, 'scripts': ['kannada']}), 200);
+        });
+        for (final local in [false, true]) {
+          final store = NarrationStore(
+              mode == 'other host' ? 'https://other.invalid' : endpoint,
+              client,
+              () => false,
+              compact: compact,
+              open: () async => cache);
+          final audio = CloudAudio(endpoint, client,
+              store: store, decoder: (_) async => Float32List(24000))
+            ..observation = trace
+            ..beginPlayback();
+          trace.fields.clear();
+          await audio.playFrom(plan, 0, () => true, prefetch: false);
+          expect(audio.observedCache, local ? 'local' : 'hit');
+          expect(trace.fields['cache_layer'], audio.observedCache);
+          expect(trace.fields['freshness'], mode == 'mixed' ? 'legacy' : 'current');
+          expect(trace.fields['script'], mode == 'mixed' ? 'roman' : 'kannada');
+          expect(trace.fields['codec'], compact ? 'opus' : 'pcm');
+          if (mode != 'revoked') expect(trace.fields['decode_ms'], isA<int>());
+          expect(
+              headers,
+              mode == 'blocked header'
+                  ? [trace.header, null]
+                  : [mode == 'linked' || mode == 'mixed' ? trace.header : null]);
+        }
+      });
+    }
+  }
+  test(
+      'document completion uses a foreground request, read-only status and no offline work',
+      () async {
+    var offline = false;
+    final calls = <String>[];
+    final store = NarrationStore('https://test', MockClient((req) async {
+      calls.add('${req.method} ${req.url.path}');
+      return Response(
+          jsonEncode({'state': req.method == 'GET' ? 'ready' : 'queued'}), 200);
+    }), () => offline);
+    expect(await store.completion('guide', start: 12), contains('Preparing upcoming passages'));
+    expect(await store.completion('guide'), contains('Ready'));
+    offline = true;
+    expect(await store.completion('guide', start: 7), isNull);
+    expect(calls, ['POST /v2/completion/guide/12', 'GET /v2/completion/guide']);
+  });
+
+  test("mixed releases adopt current groups on refresh and signal only real legacy playback",
+      () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = PackCache(dir);
+    final data = <String, List<int>>{};
+    String save(List<int> b) {
+      final id = sha256.convert(b).toString();
+      data[id] = b;
+      return id;
+    }
+
+    String manifest(List groups) => save(utf8.encode(
+        jsonEncode({'version': 2, 'edition': 'sn', 'entries': groups})));
+    List row(int n) => [
+          {
+            'asset': save([n])
+          }
+        ];
+    final old = manifest([row(1), row(2)]);
+    var current = manifest([row(3), []]);
+    var signals = 0;
+    final client = MockClient((r) async {
+      if (r.method == 'POST') {
+        expect(r.url.path, '/v2/listened/sn/1');
+        signals++;
+        return Response('', 204);
+      }
+      if (r.url.path.endsWith('/documents/sn'))
+        return Response(
+            jsonEncode({
+              'manifest': current,
+              'scripts': ['kannada', 'roman'],
+              'fallbacks': [old]
+            }),
+            200);
+      return Response.bytes(data[r.url.pathSegments.last]!, 200);
+    });
+    final store = NarrationStore('https://test', client, () => false,
+        open: () async => cache);
+    expect(await store.group('sn', 0), [3]);
+    final selected = PlaybackFetch();
+    expect(await store.group('sn', 1, playback: selected), [2]);
+    expect(selected.source, {'freshness': 'legacy', 'script': 'roman'});
+    expect(signals, 0);
+    await store.listened('sn', 0);
+    await store.listened('sn', 1);
+    await store.listened('sn', 1);
+    expect(signals, 1);
+    current = manifest([row(3), row(4)]);
+    store.refreshAfterWait('sn', store.selection('sn'));
+    final pinned = PlaybackFetch();
+    expect(await store.group('sn', 1, playback: pinned), [4]);
+    expect(pinned.source?['script'], 'kannada');
+    store.refreshOnStart();
+    final updated = PlaybackFetch();
+    expect(await store.group('sn', 1, playback: updated), [4]);
+    expect(updated.source, {'freshness': 'current', 'script': 'kannada'});
+  });
+
   for (final supported in [true, false]) {
     test(
         'offline download verifies Opus and falls back on unsupported decoder ($supported)',

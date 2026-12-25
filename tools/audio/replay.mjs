@@ -39,6 +39,7 @@ const mf = new Miniflare({
   host: "127.0.0.1",
   port: process.argv.includes("--serve") ? 8797 : 0,
   modules: true,
+  modulesRoot: "..",
   scriptPath: "worker.mjs",
   r2Buckets: ["AUDIO"],
   compatibilityDate: "2026-07-30",

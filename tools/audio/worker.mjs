@@ -1,3 +1,24 @@
+import { operation } from '../observability/ingest/manual.mjs';
+import {
+  layers,
+  mode,
+  playbackLayers,
+  documents,
+  select,
+  versionEnv,
+  policy,
+  target,
+  compatible,
+} from "./versions.mjs";
+import {
+  bookAllowed,
+  bookRequest,
+  bookRoute,
+  windowRoute,
+  runBook,
+  authorized,
+} from "./completion.mjs";
+import { kannadaInput, mappedFrames } from "./kannada.mjs";
 import { previewType, previewEncoder } from "./opus-preview-wire.mjs";
 import { longTrial, trialRoot, trialDemand } from "./trials.mjs";
 import { remember, matches, groupKeys, lookupKeys } from "./reuse.mjs";
@@ -12,7 +33,7 @@ import {
 } from "./publication.mjs";
 import { pool, scheduler, streamEnabled, streamLimit } from "./pool.mjs";
 export { CapacityPool } from "./pool.mjs";
-import { publishOpus } from "./opus-publication.mjs";
+import { publishOpus, enqueueOpus } from "./opus-publication.mjs";
 import { batches, splitInput, missingRun } from "./batches.mjs";
 import { deliver, publicAsset } from "./delivery.mjs";
 import {
@@ -24,11 +45,21 @@ import {
   NarrationError,
 } from "./provider.mjs";
 
-export const keyFor = async (text) =>
-  "takes/" + (await hash(JSON.stringify([recipe, text])));
+export const keyFor = async (text, generation = recipe) =>
+  "takes/" + (await hash(JSON.stringify([generation, text])));
 const read = async (env, key) => (await env.AUDIO.get(key))?.json();
 
-function batchFor(doc, index, span) {
+// Adaptive playback requests one group. Its internal line boundaries can still
+// yield playable audio before the whole take has finished.
+function singleGroupPreview(env, batch) {
+  return (
+    env.ADAPTIVE === "1" &&
+    batch.end === batch.start + 1 &&
+    batch.text.includes("\n\n")
+  );
+}
+
+export function batchFor(doc, index, span) {
   if (span) {
     const [start, end] = span;
     if (
@@ -69,7 +100,7 @@ async function resolvePieces(env, group) {
   const recordings = [];
   while (pieces.length) {
     const piece = pieces.shift();
-    const job = await keyFor(piece.text);
+    const job = await keyFor(piece.text, env.recipe);
     const take = await read(env, job);
     if (take) {
       if (
@@ -112,7 +143,7 @@ async function publishedWhileWaiting(
     etag && !passages ? { onlyIf: { etagDoesNotMatch: etag } } : undefined,
   );
   if (!selected?.body) return false;
-  const current = await selected.json();
+  const current = select(await selected.json(), env.version);
   const { start, end } = length
     ? { start: index, end: index + 1 }
     : batchFor(doc, index, span);
@@ -135,10 +166,34 @@ async function publishedWhileWaiting(
   return (await matches(env, current, doc.groups, start, map)).size > 0;
 }
 
-async function consume(env, ticket) {
+async function consumeMeasured(env, ticket, ctx) {
+  if (!["compact", "assemble", "publish"].includes(ticket?.kind))
+    return consume(env, ticket, ctx);
+  const codec = ticket.kind === "compact" ? "opus" : "pcm";
+  const finish = operation(env, ctx, "audio", codec === "opus" ? "audio.encode" : "audio.publish", null, ticket.job);
+  try {
+    const result = await consume(env, ticket, ctx);
+    finish(result ? "success" : "cancel", {
+      codec, artifact_state: result ? "published" : "skipped",
+    });
+    return result;
+  } catch (error) {
+    finish("failure", {codec, artifact_state:"failed"});
+    throw error;
+  }
+}
+
+async function consume(env, ticket, ctx) {
+  if (ticket?.kind === "book") return runBook(env, ticket, serve);
+  if (ticket?.kind === "upgradePlan") return planUpgrade(env, ticket);
+  if (ticket?.kind)
+    env = versionEnv(
+      env,
+      ticket.version ?? (ticket.idx && JSON.parse(ticket.idx)[6]) ?? "v2",
+    );
   // Delivery-only messages must never reach the paid claim path.
   if (ticket?.kind === "compact") {
-    if (env.OPUS_PUBLICATION === "1") await publishOpus(env, ticket);
+    if (env.OPUS_PUBLICATION === "1") return publishOpus(env, ticket);
     return;
   }
   // A replay only has permission to publish existing masters. Never pass
@@ -147,7 +202,8 @@ async function consume(env, ticket) {
     const [index, , length, edit, span] = JSON.parse(ticket.idx);
     const release = await read(env, "private/timings/current");
     if (!release) throw Error("Publication paused");
-    await consume(env, {
+    await consumeMeasured(env, {
+      version: env.version,
       kind: edit ? "stage" : length ? "assemble" : "publish",
       edit,
       span,
@@ -155,7 +211,7 @@ async function consume(env, ticket) {
       release: release.id,
       doc: ticket.doc,
       job: ticket.job,
-    });
+    }, ctx);
     await pool(env)("published", { token: ticket.token });
     return;
   }
@@ -163,7 +219,7 @@ async function consume(env, ticket) {
     const doc = await catalog(env, ticket.doc);
     const { recordings } = await resolvePieces(env, doc.groups[ticket.index]);
     if (recordings)
-      await publishSplit(
+      return publishSplit(
         env.AUDIO,
         ticket.release,
         ticket.doc,
@@ -171,7 +227,15 @@ async function consume(env, ticket) {
         ticket.index,
         recordings,
         (map, added) =>
-          remember(env.DB, ticket.doc, doc.groups, ticket.index, map, added),
+          remember(
+            env.DB,
+            ticket.doc,
+            doc.groups,
+            ticket.index,
+            map,
+            added,
+            env.recipe,
+          ),
       );
     return;
   }
@@ -182,9 +246,9 @@ async function consume(env, ticket) {
   if (ticket?.kind === "publish") {
     const doc = await catalog(env, ticket.doc);
     const batch = batchFor(doc, ticket.index, ticket.span);
-    if ((await keyFor(batch.text)) !== ticket.job)
+    if ((await keyFor(batch.text, env.recipe)) !== ticket.job)
       throw Error("Catalog changed");
-    await publishBatch(
+    const published = await publishBatch(
       env.AUDIO,
       ticket.release,
       ticket.doc,
@@ -192,12 +256,20 @@ async function consume(env, ticket) {
       batch,
       ticket.job,
       (map, added) =>
-        remember(env.DB, ticket.doc, doc.groups, batch.start, map, added),
+        remember(
+          env.DB,
+          ticket.doc,
+          doc.groups,
+          batch.start,
+          map,
+          added,
+          env.recipe,
+        ),
     );
     if (ticket.span) {
       const base = batchFor(doc, ticket.index);
       const selector = await env.AUDIO.get("v2/current");
-      const current = await selector.json();
+      const current = select(await selector.json(), env.version);
       const manifest = await readDigest(
         env.AUDIO,
         "v2/",
@@ -225,35 +297,59 @@ async function consume(env, ticket) {
       );
     }
     if (env.OPUS_PUBLICATION === "1") {
-      // Keep transcoding out of the scheduler lease and publication retry.
-      // An unavailable queue leaves PCM live and can be backfilled later.
-      try {
-        await env.JOBS.send({
-          kind: "compact",
-          doc: ticket.doc,
-          release: ticket.release,
-          start: batch.start,
-          end: batch.end,
-        });
-      } catch {
-        console.warn({ event: "opus_enqueue_failed" });
-      }
+      await enqueueOpus(env, ctx, {
+        version: env.version,
+        kind: "compact",
+        job: ticket.job,
+        doc: ticket.doc,
+        release: ticket.release,
+        start: batch.start,
+        end: batch.end,
+      });
     }
-    return;
+    return published;
   }
   // A retired V1 chain must never resume an entire book.
   if (!ticket?.token || !ticket.job) return;
   const call = pool(env);
   const claim = await call("claim", ticket);
   if (!claim) return;
+  let reportProvider;
   const report = { ...ticket };
   let attempt;
   let submitted = false;
   try {
     const doc = await catalog(env, claim.doc);
     const [index, start, length, edit, span, etag] = JSON.parse(claim.idx);
+    const [, , , , , , version = "v2", background = false] = JSON.parse(
+      claim.idx,
+    );
+    env = versionEnv(env, version);
+    if (!edit && !ticket.job.startsWith(trialRoot)) {
+      const live = await read(env, "v2/current");
+      const purpose = JSON.parse(claim.idx)[8];
+      const outdated =
+        purpose &&
+        (!bookAllowed(live, claim.doc, purpose === "upgrade") ||
+          !(await authorized(
+            env,
+            claim.doc,
+            (await read(env, "private/timings/current"))?.id,
+          )));
+      if (
+        outdated ||
+        target(live, claim.doc) !== version ||
+        (background &&
+          purpose !== "completion" &&
+          (policy(live).paused ||
+            (!purpose && mode(live, claim.doc) !== "legacy")))
+      ) {
+        await call("finish", { ...ticket, replan: true });
+        return;
+      }
+    }
     const revision = edit
-      ? await candidateInput(doc.groups[index], edit)
+      ? await candidateInput(doc.groups[index], edit, env.recipe)
       : null;
     let text = revision
       ? revision.text
@@ -286,7 +382,9 @@ async function consume(env, ticket) {
         expected.chars !== text.length
       )
         throw Error("Invalid trial");
-    } else if ((revision?.job ?? (await keyFor(text))) !== ticket.job)
+    } else if (
+      (revision?.job ?? (await keyFor(text, env.recipe))) !== ticket.job
+    )
       throw Error("Plan changed");
     if (await read(env, ticket.job)) {
       report.cached = true;
@@ -307,10 +405,41 @@ async function consume(env, ticket) {
     ) {
       report.replan = true;
     } else {
+      let input;
+      if (!trial && env.recipe.paliScript === "kannada") {
+        const release = await read(env, "private/timings/current");
+        if (!release) throw Error("Missing narration language map");
+        const range =
+          length || revision
+            ? { start: index, end: index + 1 }
+            : batchFor(doc, index, span);
+        const map = await loadMap(
+          env.AUDIO,
+          release.id,
+          claim.doc,
+          range.start,
+          range.end,
+          { includeVariants: false },
+        );
+        let base = 0;
+        const lines = [];
+        for (const [n, rows] of map.rows.entries()) {
+          for (const [, , lang, offset] of rows) {
+            const at = revision
+              ? revision.positions[offset]
+              : base + offset - (start || 0);
+            if (at <= 0) lines.length = 0;
+            if (at < text.length)
+              lines.push({ language: lang, start: Math.max(0, at) });
+          }
+          base += doc.groups[range.start + n].length + 2;
+        }
+        input = kannadaInput(text, lines);
+      }
       attempt = await env.DB.prepare(
         "INSERT INTO attempts(job, chars) VALUES (?,?) RETURNING id",
       )
-        .bind(ticket.job, text.length)
+        .bind(ticket.job, input?.text.length ?? text.length)
         .first();
       if (
         trial &&
@@ -340,13 +469,17 @@ async function consume(env, ticket) {
       }
       if (
         !trial &&
+        !background &&
         !revision &&
         !length &&
         streamEnabled(env, claim.doc, text.length)
       ) {
         const batch = batchFor(doc, index, span);
         const groups = doc.groups.slice(batch.start, batch.end);
-        if (groups.length > 1 && groups.join("\n\n") === text) {
+        if (
+          (groups.length > 1 || singleGroupPreview(env, batch)) &&
+          groups.join("\n\n") === text
+        ) {
           let compact =
             env.OPUS_PREVIEW === "1"
               ? await previewEncoder(env, claim.doc, batch, groups).catch(
@@ -396,15 +529,19 @@ async function consume(env, ticket) {
       }
       // Once inside generate, a transport failure can hide a real charge.
       submitted = true;
+      reportProvider = operation(env,ctx,"audio","generation.attempt",null,ticket.job);
       const take = await generate(
         env,
         ticket.job,
-        text,
+        input?.text ?? text,
         report,
         revision?.seed,
         ticket.job === trialRoot + "crossing-stream",
-        preview,
+        input && preview ? mappedFrames(input.positions, preview) : preview,
+        input?.positions,
+        env.recipe,
       );
+      reportProvider("success",{script:env.recipe.paliScript==="kannada"?"kannada":"roman"});
       report.duration = take.size / 48000;
       if (trace)
         await env.AUDIO.put(ticket.job + "/trace", JSON.stringify(trace)).catch(
@@ -412,6 +549,7 @@ async function consume(env, ticket) {
         );
     }
   } catch (error) {
+    reportProvider?.("failure",{error_code:"provider"});
     if (!submitted) report.notSubmitted = true;
     report.failure =
       error instanceof NarrationError ? error.message : "transport_or_storage";
@@ -432,10 +570,134 @@ async function consume(env, ticket) {
   await call("finish", report);
 }
 
-async function serve(request, env, ctx) {
+async function signal(env, doc, position, version, root) {
+  if (!env.POOL) return;
+  if (mode(root, doc) !== "legacy") return;
+  if (policy(root).paused) return;
+  await pool(env)("demand", { doc, position, version });
+}
+
+// Only a reader playing a legacy group may request a refresh. GETs, cache
+// checks, downloads and speculative prefetch do not create upgrade demand.
+async function listened(env, doc, position, req) {
+  const root = await read(env, "v2/current");
+  const order = layers(root, doc);
+  if (!root || policy(root).paused) return;
+  for (const version of order) {
+    const key = documents(root, version)[doc];
+    if (!key) continue;
+    const manifest = await readDigest(env.AUDIO, "v2/", key);
+    if (manifest.edition !== doc || manifest.version !== 2) return;
+    if (manifest.entries[position]?.length) {
+      if (mode(root, doc) !== "legacy")
+        return bookRequest(env, root, doc, position, req);
+      if (version !== order[0])
+        await signal(env, doc, position, order[0], root);
+      return;
+    }
+  }
+}
+
+// Small works retain the original one-shot performance. Large chapters
+// progress in bounded windows following actual playback, never a book sweep.
+export function upgradeRange(doc, position, sections) {
+  if (doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500)
+    return [0, doc.groups.length];
+  const end = sections.find((n) => n > position) ?? doc.groups.length;
+  return [position, Math.min(position + 12, end)];
+}
+async function planUpgrade(env, task) {
+  const { doc: id, position, version } = task;
+  const finish = (done, failed = false) => {
+    console.info({
+      event: "narration.upgrade",
+      version,
+      outcome: done ? "complete" : failed ? "backoff" : "pending",
+    });
+    return pool(env)("planned", {
+      id: task.id,
+      token: task.token,
+      done,
+      failed,
+    });
+  };
+  const root = await read(env, "v2/current");
+  if (!root || target(root, id) !== version) return finish(true);
+  if (mode(root, id) !== "legacy") {
+    if (mode(root, id) !== "live" || policy(root).paused) return finish(false);
+    await bookRequest(env, root, id, position);
+    return finish(true);
+  }
+  if (policy(root).paused) return finish(false);
+  const doc = await catalog(env, id);
+  if (!doc?.groups[position]) return finish(true);
+  const release = await read(env, "private/timings/current");
+  const { sections } = await loadMap(
+    env.AUDIO,
+    release.id,
+    id,
+    position,
+    position + 1,
+    { includeVariants: false },
+  );
+  const [start, end] = upgradeRange(doc, position, sections);
+  const current = documents(root, version)[id];
+  const entries = current
+    ? (await readDigest(env.AUDIO, "v2/", current)).entries
+    : [];
+  const order = layers(root, id).slice(1);
+  const recorded = new Set();
+  for (const old of order) {
+    const prior = await readDigest(env.AUDIO, "v2/", documents(root, old)[id]);
+    if (prior.edition !== id || prior.version !== 2) continue;
+    for (let i = start; i < end; i++)
+      if (prior.entries[i]?.length) recorded.add(i);
+  }
+  if (!recorded.has(position)) return finish(true);
+  for (let i = start; i < end; i++) {
+    if (entries[i]?.length) continue;
+    const result = await serve(
+      new Request("https://internal/v1/" + id + "/" + i, { method: "POST" }),
+      env,
+      {},
+      { version, start, end },
+    );
+    if (result.status === 202) return finish(false);
+    if (result.status !== 200) return finish(false, true);
+    await result.body?.cancel();
+  }
+  return finish(true);
+}
+
+async function serve(request, env, ctx, upgrade) {
+  const windowPath = /^\/v2\/window\/([a-f0-9]{64})$/.exec(new URL(request.url).pathname);
+  if (windowPath && request.method === "POST") return windowRoute(request,env,windowPath[1]);
+  const book = /^\/v2\/completion\/([a-f0-9]{64})(?:\/(0|[1-9]\d{0,5}))?$/.exec(
+    new URL(request.url).pathname,
+  );
+  if (book && request.method === (book[2] === undefined ? "GET" : "POST"))
+    return bookRoute(request, env, book[1], book[2]);
+  const heard = /^\/v2\/listened\/([a-f0-9]{64})\/(0|[1-9]\d{0,5})$/.exec(
+    new URL(request.url).pathname,
+  );
+  if (heard && request.method === "POST") {
+    if (env.ADAPTIVE === "1") return new Response(null,{status:204});
+    ctx.waitUntil(
+      listened(env, heard[1], Number(heard[2]), request).catch(() =>
+        console.warn({ event: "upgrade_signal_failed" }),
+      ),
+    );
+    return new Response(null, { status: 204 });
+  }
   const { origin, pathname, searchParams } = new URL(request.url);
   const intent = searchParams.get("intent");
-  const priority = intent === "stall" ? 0 : intent === "prefetch" ? 2 : 1;
+  const priority = upgrade
+    ? 3
+    : intent === "stall"
+      ? 0
+      : intent === "prefetch"
+        ? 2
+        : 1;
   if (pathname === "/v2/wait" && request.method === "POST") {
     // Plain text avoids a browser preflight and keeps handles out of URLs.
     if (!request.body || Number(request.headers.get("content-length")) > 36)
@@ -501,7 +763,30 @@ async function serve(request, env, ctx) {
   // The edition pointer is authoritative even when an old chapter master
   // or split take is still present. A private draft never changes this path.
   const selection = await env.AUDIO.get("v2/current");
-  const current = await selection?.json();
+  const indexRoot = await selection?.json();
+  const version = target(indexRoot, id);
+  if (
+    !upgrade && env.ADAPTIVE !== "1" &&
+    env.POOL &&
+    mode(indexRoot, id) !== "legacy" &&
+    !searchParams.has("check") &&
+    priority < 2
+  )
+    ctx.waitUntil(
+      bookRequest(env, indexRoot, id, index, request).catch(() =>
+        console.warn({ event: "book_request_failed" }),
+      ),
+    );
+  if (
+    upgrade &&
+    (upgrade.version !== version ||
+      (upgrade.purpose
+        ? !bookAllowed(indexRoot, id, upgrade.purpose === "upgrade")
+        : policy(indexRoot).paused))
+  )
+    return new Response(null, { status: 409 });
+  env = versionEnv(env, version);
+  const current = select(indexRoot, version);
   const revision = current?.documents[id];
   const manifest = revision
     ? await readDigest(env.AUDIO, "v2/", revision)
@@ -516,29 +801,81 @@ async function serve(request, env, ctx) {
     // V1 must remain private and mutable even when the GET is immutable.
     return new Response(response.body);
   }
-  if (preferred) return playback(preferred);
+  if (!upgrade && env.ADAPTIVE !== "1" && mode(indexRoot, id) !== "legacy") {
+    const [first] = await playbackLayers(env.AUDIO, indexRoot, id, readDigest);
+    if (first !== version) {
+      const prior = await readDigest(
+        env.AUDIO,
+        "v2/",
+        documents(indexRoot, first)[id],
+      );
+      if (prior.entries[index]?.length)
+        return playback(prior.entries[index][0]);
+    }
+  }
+  if (preferred)
+    return upgrade ? new Response(null, { status: 200 }) : playback(preferred);
+  if (!upgrade) {
+    for (const v of layers(indexRoot, id).slice(1)) {
+      const old = await readDigest(
+        env.AUDIO,
+        "v2/",
+        documents(indexRoot, v)[id],
+      );
+      if (old.edition !== id || old.version !== 2) continue;
+      const take = old.entries[index]?.[0];
+      if (take) {
+        if (!searchParams.has("check") && priority < 2)
+          ctx.waitUntil(
+            signal(env, id, index, version, indexRoot).catch(() => {}),
+          );
+        return playback(take);
+      }
+    }
+  }
   const doc = await catalog(env, id);
   if (!doc?.groups[index]) return new Response(null, { status: 404 });
   const group = doc.groups[index];
   const chapter = doc.chapters.find((c) => c.offsets.has(index));
-  const key = await keyFor(chapter.text);
+  const key = await keyFor(chapter.text, env.recipe);
   const master = await read(env, key);
-  if (master)
+  async function recover(job, span, kind = "publish") {
+    await consume(env, {
+      kind,
+      version,
+      doc: id,
+      index,
+      job,
+      span,
+      release: upgrade.release,
+    });
+    return new Response(null, { status: 200 });
+  }
+  if (master && upgrade?.purpose && chapter.text.length <= 4500) {
+    const first = chapter.offsets.keys().next().value;
+    return recover(key, [first, first + chapter.offsets.size]);
+  }
+  if (master && !upgrade?.purpose)
     return segment(env.AUDIO, master, chapter.offsets.get(index), group.length);
-  const shortKey = await keyFor(group);
+  const shortKey = await keyFor(group, env.recipe);
   const cached = shortKey === key ? null : await read(env, shortKey);
+  if (cached && upgrade?.purpose) return recover(shortKey, [index, index + 1]);
   if (cached) return segment(env.AUDIO, cached, 0, group.length);
   let batch = batchFor(doc, index);
-  let job = await keyFor(batch.text);
+  let job = await keyFor(batch.text, env.recipe);
   if (job !== key && job !== shortKey) {
     const ready = await read(env, job);
+    if (ready && upgrade?.purpose) return recover(job);
     if (ready) return segment(env.AUDIO, ready, batch.offset, group.length);
   }
   let chars = batch.text.length,
     locator = [index];
   // Reuse the assembled public group before looking for individual pieces.
   // Even an oversized group has exactly one language and timing fingerprint.
-  if (manifest && manifest.performance !== (await hash(JSON.stringify(recipe))))
+  if (
+    manifest &&
+    manifest.performance !== (await hash(JSON.stringify(env.recipe)))
+  )
     throw Error("Incompatible edition");
   let sections = [],
     passages;
@@ -553,12 +890,88 @@ async function serve(request, env, ctx) {
       { includeVariants: false },
     );
     sections = map.sections;
-    passages = await groupKeys(doc.groups, batch.start, map);
+    passages = await groupKeys(doc.groups, batch.start, map, env.recipe);
     const found = await lookupKeys(env, current, batch.start, passages);
     for (const [i, take] of found) {
       if (!entries[i]?.length) entries[i] = [take];
     }
-    if (found.has(index)) return playback(found.get(index));
+    if (found.has(index)) {
+      if (upgrade) {
+        const aligned = await loadMap(
+          env.AUDIO,
+          release.id,
+          id,
+          batch.start,
+          batch.end,
+        );
+        await attachMatches(
+          env.AUDIO,
+          id,
+          doc.groups,
+          aligned,
+          batch.start,
+          [[index, found.get(index)]],
+          selection.etag,
+        );
+        return new Response(null, { status: 200 });
+      }
+      return playback(found.get(index));
+    }
+    if (!upgrade) {
+      for (const legacy of compatible(indexRoot, id).slice(1)) {
+        if (!Object.keys(documents(indexRoot, legacy)).length) continue;
+        const reused = await matches(
+          versionEnv(env, legacy),
+          select(indexRoot, legacy),
+          doc.groups,
+          batch.start,
+          map,
+        );
+        if (reused.has(index)) {
+          const take = reused.get(index);
+          if (!searchParams.has("check") && priority < 2) {
+            ctx.waitUntil(
+              (async () => {
+                const aligned = await loadMap(
+                  env.AUDIO,
+                  release.id,
+                  id,
+                  batch.start,
+                  batch.end,
+                );
+                await attachMatches(
+                  versionEnv(env, legacy).AUDIO,
+                  id,
+                  doc.groups,
+                  aligned,
+                  batch.start,
+                  [[index, take]],
+                  selection.etag,
+                );
+                await signal(env, id, index, version, indexRoot);
+              })().catch(() => {}),
+            );
+          }
+          return playback(take);
+        }
+      }
+    }
+  }
+  if (env.ADAPTIVE === "1" && !batch.oversize && (!upgrade || upgrade.rolling)) {
+    // Direct requests cannot silently sweep a chapter. A predictive job
+    // may combine adjacent missing groups inside its leased window only.
+    const [,right] = missingRun(batch,index,entries,sections,false);
+    return admit([index,Math.min(right,upgrade?.end ?? index+1)]);
+  }
+  if (upgrade && !upgrade.purpose && !batch.oversize) {
+    const [left, right] = missingRun(
+      batch,
+      index,
+      entries,
+      sections,
+      doc.chapters.length === 1 && doc.chapters[0].text.length <= 4500,
+    );
+    return admit([Math.max(left, upgrade.start), Math.min(right, upgrade.end)]);
   }
   return admit();
   async function admit(restrictedSpan) {
@@ -574,8 +987,9 @@ async function serve(request, env, ctx) {
           span[1] - batch.start,
         );
         batch = batchFor(doc, index, span);
-        job = await keyFor(batch.text);
+        job = await keyFor(batch.text, env.recipe);
         const ready = await read(env, job);
+        if (ready && upgrade?.purpose) return recover(job, span);
         if (ready) return segment(env.AUDIO, ready, batch.offset, group.length);
         chars = batch.text.length;
         locator = [index, 0, 0, null, span];
@@ -583,6 +997,7 @@ async function serve(request, env, ctx) {
     }
     if (batch.oversize || (await read(env, "splits/" + job))) {
       const { missing, recordings } = await resolvePieces(env, group);
+      if (!missing && upgrade?.purpose) return recover(job, null, "assemble");
       if (!missing) return joinedSegment(env.AUDIO, recordings, group.length);
       passages = passages?.slice(index - batch.start, index - batch.start + 1);
       job = missing.job;
@@ -591,7 +1006,7 @@ async function serve(request, env, ctx) {
     }
     if (searchParams.get("check") === "1")
       return new Response(null, { status: 204 });
-    if (!env.ELEVENLABS_API_KEY || !env.POOL)
+    if (!release || !env.ELEVENLABS_API_KEY || !env.POOL)
       return new Response(null, { status: 503 });
     const owner = await hash(
       env.ELEVENLABS_API_KEY +
@@ -602,7 +1017,11 @@ async function serve(request, env, ctx) {
     );
     // Keep the first five fields compatible with older publication workers.
     locator[5] = selection?.etag ?? null;
-    const streaming = streamEnabled(env, id, chars) && !locator[2];
+    locator[6] = version;
+    locator[7] = Boolean(upgrade);
+    if (upgrade?.purpose) locator[8] = upgrade.purpose;
+    if (upgrade?.rolling) locator[9] = [batch.start,batch.end];
+    const streaming = !upgrade && streamEnabled(env, id, chars) && !locator[2];
     // Local offsets can differ across editions even for an identical passage.
     // Only complete, unsplit batches may receive a cross-edition preview.
     let offset = 0;
@@ -614,6 +1033,7 @@ async function serve(request, env, ctx) {
           return part;
         })
       : undefined;
+    const admission=operation(env,ctx,"audio","audio.admit",request.headers.get("traceparent"),job);
     const status = await pool(env)("enter", {
       job,
       doc: id,
@@ -622,8 +1042,9 @@ async function serve(request, env, ctx) {
       parts,
       chars,
       priority,
-      owner,
+      owner: upgrade ? "upgrade:" + id : owner,
     });
+    admission(status.blocked?"failure":"success",{state:status.blocked?"blocked":["waiting","running","offered"].includes(status.state)?"queued":"pending"});
     if (status.blocked) {
       // The scheduler rejected this entire input before admission. Exclude
       // held neighbours once, then rerun the normal cache and split checks.
@@ -651,7 +1072,9 @@ async function serve(request, env, ctx) {
     if (
       pending &&
       streaming &&
-      (index + 1 < batch.end || (parts && status.state === "waiting"))
+      (index + 1 < batch.end ||
+        singleGroupPreview(env, batch) ||
+        (parts && status.state === "waiting"))
     ) {
       status.part = batch.offset + "-" + group.length;
       // Only chain through groups that can stream in this batch. A waiting
@@ -697,12 +1120,26 @@ async function measure(request, env) {
 export default {
   async fetch(request, env, ctx) {
     let response;
+    const path = new URL(request.url).pathname;
+    const measureRequest = request.method === "OPTIONS" || path === "/v2/metrics" || path.startsWith("/v2/completion/") || path.startsWith("/v2/window/")
+      ? () => {}
+      : operation(env,ctx,"audio",request.method === "GET" && !path.startsWith("/v2/documents/") ? "audio.deliver" : "audio.resolve",request.headers.get("traceparent"));
     try {
       if (
         request.method === "GET" &&
-        new URL(request.url).pathname.startsWith("/v2/")
+        new URL(request.url).pathname.startsWith("/v2/") &&
+        !new URL(request.url).pathname.startsWith("/v2/completion/")
       )
-        return await deliver(request, env, ctx);
+      {
+        // Keep the trace and cache result off the shared immutable response.
+        const evidence = {};
+        response = await deliver(request, env, ctx, evidence);
+        measureRequest(response.ok ? "success" : "failure", {
+          ...evidence,
+          status_class: Math.floor(response.status / 100) + "xx",
+        });
+        return response;
+      }
       response =
         request.method === "OPTIONS"
           ? new Response(null, { status: 204 })
@@ -716,13 +1153,16 @@ export default {
         error instanceof NarrationError ? error.message : "unavailable";
       response = Response.json({ code }, { status: 502 });
     }
+    measureRequest(response.ok?"success":"failure",{status_class:Math.floor(response.status/100)+"xx"});
     response.headers.set("Access-Control-Allow-Origin", "*");
-    response.headers.set("Access-Control-Allow-Headers", "Content-Type");
+    response.headers.set("Access-Control-Allow-Headers", "Content-Type, traceparent");
     response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   },
-  async queue(batch, env) {
-    for (const message of batch.messages) await consume(env, message.body);
+  async queue(batch, env, ctx) {
+    for (const message of batch.messages) {
+      await consumeMeasured(env, message.body, ctx);
+    }
   },
 };

@@ -126,6 +126,82 @@
       background: #563822;
       color: #ffd28e;
     }
+    .named {
+      max-width: 1080px;
+    }
+    .named h1 {
+      margin: 12px 0;
+      font-size: clamp(32px, 5vw, 48px);
+    }
+    .named h3 {
+      font-size: 24px;
+      font-weight: normal;
+      color: #ffd28e;
+    }
+    .named article {
+      padding: 18px;
+      background: #221e19;
+      border: 1px solid #534434;
+      border-radius: 16px;
+      min-width: 0;
+    }
+    .named article.playing {
+      border-color: #ffd28e;
+    }
+    .named article p {
+      font-size: 17px;
+      line-height: 1.65;
+      overflow-wrap: anywhere;
+      margin: 8px 0 14px;
+    }
+    .named blockquote {
+      max-width: 78ch;
+    }
+    .named .quick {
+      margin-top: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .named .quick button {
+      border-radius: 32px;
+      margin: 0;
+      padding: 9px 15px;
+      font-size: 15px;
+    }
+    .named .quick button.playing {
+      color: #221e19;
+      background: #ffd28e;
+    }
+    .named button {
+      font-size: 15px;
+    }
+    .named footer {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .named #count {
+      margin-right: auto;
+    }
+    @media (min-width: 820px) {
+      .named .cards {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0 18px;
+      }
+      .named article {
+        display: flex;
+        flex-direction: column;
+      }
+      .named article p {
+        flex: 1;
+      }
+      .named audio {
+        min-height: 54px;
+      }
+    }
   </style>
   <small>TPR &nbsp; / &nbsp; Private listening study</small>
   <h1>Which reading sounds most natural?</h1>
@@ -170,6 +246,16 @@
       parent.append(node);
       return node;
     }
+    const named = Boolean(data[0].clips[0].label);
+    if (named) {
+      document.body.classList.add("named");
+      document.title = "TPR · George · Pāḷi pronunciation";
+      document.querySelector("body > small").textContent =
+        "TIPIṬAKA PĀḶI READER   /   GEORGE CREATIVE";
+      document.querySelector("h1").textContent = "One voice, four scripts";
+      document.querySelector("body > p").textContent =
+        "Tap a script to hear the same Pāḷi line. Each card shows the exact text George received for that line. Rate each reading Good or Bad and add a note if you like.";
+    }
     data.forEach(({ clips, lines }, i) => {
       const section = el(main, "section");
       el(section, "h2", i ? "2. Crossing the Flood" : "1. Cetopadosahetu");
@@ -177,9 +263,15 @@
       const more = el(section, "details");
       el(more, "summary", "Full passage and translation");
       lines.forEach((line) => el(more, "p", line));
-      clips.forEach(({ src, start, end }, j) => {
-        const card = el(section, "article");
-        el(card, "h3", "Version " + "ABCD"[j]);
+      const quick = named ? el(section, "div") : null;
+      if (quick) quick.className = "quick";
+      const cards = named ? el(section, "div") : section;
+      if (named) cards.className = "cards";
+      clips.forEach(({ src, start, end, label, focusLine }, j) => {
+        const card = el(cards, "article");
+        el(card, "h3", label || "Version " + "ABCD"[j]);
+        if (named) el(card, "p", focusLine);
+        const shortcut = named ? el(quick, "button", "▶  " + label) : null;
         const player = el(card, "audio");
         player.controls = true;
         player.preload = "metadata";
@@ -187,6 +279,12 @@
         player.onplay = () => {
           if (active !== player) active?.pause();
           active = player;
+          card.classList.add("playing");
+          shortcut?.classList.add("playing");
+        };
+        player.onpause = () => {
+          card.classList.remove("playing");
+          shortcut?.classList.remove("playing");
         };
         let stop = null;
         player.ontimeupdate = () => {
@@ -195,8 +293,11 @@
             stop = null;
           }
         };
+        const actions = named ? el(card, "div") : card;
         for (const text of ["Replay focus line", "Play full version"]) {
-          const b = el(card, "button", text);
+          const b = el(actions, "button", text);
+          if (shortcut && text.startsWith("Replay"))
+            shortcut.onclick = () => b.click();
           b.onclick = () => {
             const focus = text.startsWith("Replay");
             stop = focus ? end : null;
@@ -206,7 +307,7 @@
         }
         const ratings = el(card, "div");
         ratings.className = "rating";
-        const id = i + 1 + "ABCD"[j];
+        const id = i + 1 + (label || "ABCD"[j]);
         card.dataset.id = id;
         ratings.setAttribute("role", "radiogroup");
         ratings.setAttribute("aria-label", "Reading " + id);

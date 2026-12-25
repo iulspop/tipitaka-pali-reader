@@ -65,7 +65,25 @@ class _LacquerStripState extends State<_LacquerStrip> {
     super.dispose();
   }
 
-  Widget tab(Document doc, double height) {
+  ButtonStyle tabControl(Color ink) => ButtonStyle(
+        shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.pressed)) {
+            return ink.withValues(alpha: .16);
+          }
+          if (states.contains(WidgetState.focused)) {
+            return ink.withValues(alpha: .12);
+          }
+          if (states.contains(WidgetState.hovered)) {
+            return ink.withValues(alpha: .085);
+          }
+          return Colors.transparent;
+        }),
+      );
+
+  Widget tab(Document doc, double height, double limit) {
     final p = context.paper;
     final active = doc == session.tab;
     final title = doc.current.title;
@@ -73,11 +91,19 @@ class _LacquerStripState extends State<_LacquerStrip> {
     final ref = match?[1];
     final name = match?[2] ?? title;
     final hot = hover == doc;
-    final size = doc.pinned
-        ? 104.0
-        : widget.wide
-            ? (title.length > 24 ? 324.0 : 271.0)
-            : 216.0;
+    final size = math.min(
+        limit,
+        doc.pinned
+            ? 104.0
+            : widget.wide
+                ? (title.length > 24 ? 324.0 : 271.0)
+                : 216.0);
+    final compact = size < 160;
+    final short = ref ??
+        (doc.current.searching || title == 'New tab'
+            ? title
+            : _compactReference('', doc.current.place.book, title));
+    final close = !doc.pinned && (hot || active && size >= 108);
     final text = p
         .style('ui/body', active ? p.ink : p.inverse)
         .copyWith(fontSize: 15, fontWeight: FontWeight.w500, height: 1.25);
@@ -102,25 +128,43 @@ class _LacquerStripState extends State<_LacquerStrip> {
                   hoverColor: Colors.transparent,
                   focusColor: p.gold.withValues(alpha: .22),
                   child: Padding(
-                      padding: const EdgeInsets.only(left: 24, right: 12),
+                      padding: EdgeInsets.only(
+                          left: size < 220 ? 12 : 24, right: 12),
                       child: Row(children: [
-                        if (ref != null && !doc.pinned) ...[
-                          Text(ref,
-                              style: text.copyWith(
-                                  fontSize: 13,
-                                  color: active ? p.action : p.gold)),
-                          const SizedBox(width: 12)
+                        if (ref != null && !compact) ...[
+                          ConstrainedBox(
+                              constraints: BoxConstraints(
+                                  maxWidth: math.min(106, size - 96)),
+                              child: Text(ref,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: text.copyWith(
+                                      fontSize: 13,
+                                      color: active ? p.action : p.gold))),
+                          const SizedBox(width: 8)
                         ],
                         Expanded(
-                            child: Text(doc.pinned ? ref ?? name : name,
-                                style: text,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis)),
-                        if ((active || hot) && !doc.pinned)
-                          SizedBox(
-                              width: 38,
+                            child: compact
+                                ? Center(
+                                    child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(short,
+                                            maxLines: 1,
+                                            style: text.copyWith(
+                                                fontSize: 13,
+                                                color: active
+                                                    ? p.action
+                                                    : p.gold))))
+                                : Text(name,
+                                    style: text,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis)),
+                        if (close)
+                          SizedBox.square(
+                              dimension: size < 108 ? 28 : 38,
                               child: IconButton(
                                   tooltip: 'Close tab',
+                                  style: tabControl(active ? p.ink : p.inverse),
                                   padding: EdgeInsets.zero,
                                   onPressed: () => session.close(doc),
                                   icon: Glyph('Close',
@@ -153,23 +197,19 @@ class _LacquerStripState extends State<_LacquerStrip> {
                         child: Container(
                             width: size,
                             height: height,
-                            padding:
-                                EdgeInsets.only(top: 5, bottom: active ? 0 : 5),
+                            padding: const EdgeInsets.only(top: 5),
                             decoration: BoxDecoration(
                                 border: candidates.isEmpty
                                     ? null
                                     : Border(
                                         left: BorderSide(
                                             color: p.gold, width: 2))),
-                            child: active
-                                ? ClipPath(
-                                    clipper: const _PaperEdge(), child: content)
-                                : ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: content)))))));
+                            child: ClipPath(
+                                clipper: const _PaperEdge(),
+                                child: content)))))));
   }
 
-  Widget group(String name, List<Document> docs, double height) {
+  Widget group(String name, List<Document> docs, double height, double limit) {
     final p = context.paper;
     final folded = session.folded.contains(name);
     return Padding(
@@ -183,21 +223,77 @@ class _LacquerStripState extends State<_LacquerStrip> {
                       color: p.mode == TprMode.night ? p.selected : p.tabs,
                       borderRadius: BorderRadius.circular(8)))),
           Row(children: [
-            TextButton(
-                onPressed: () {
-                  if (!session.folded.remove(name)) session.folded.add(name);
-                  session.changed();
-                },
-                style: TextButton.styleFrom(
-                    foregroundColor: p.gold,
-                    padding: const EdgeInsets.symmetric(horizontal: 10)),
-                child: Text(name, style: p.style('ui/tab', p.gold))),
+            SizedBox(
+                width: _groupLabelWidth,
+                child: TextButton(
+                    onPressed: () {
+                      if (!session.folded.remove(name)) {
+                        session.folded.add(name);
+                      }
+                      session.changed();
+                    },
+                    style: TextButton.styleFrom(
+                        foregroundColor: p.gold,
+                        padding: const EdgeInsets.symmetric(horizontal: 10)),
+                    child: Text(name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: p.style('ui/tab', p.gold)))),
             Container(
                 width: 1, height: 16, color: p.gold.withValues(alpha: .52)),
             for (final doc in docs)
-              if (!folded || doc == session.tab) tab(doc, height)
+              if (!folded || doc == session.tab) tab(doc, height, limit)
           ])
         ]));
+  }
+
+  static const _groupLabelWidth = 96.0;
+
+  Widget strip(double height, double available) {
+    final visible = session.tabs.where((doc) =>
+        doc.group.isEmpty ||
+        !session.folded.contains(doc.group) ||
+        doc == session.tab);
+    final count = visible.length;
+    final pins = visible.where((doc) => doc.pinned).length;
+    final groups =
+        session.tabs.map((doc) => doc.group).where((g) => g.isNotEmpty).toSet();
+    // Leave space for the new-tab button, group labels, margins and dividers.
+    final room = available - 48 - groups.length * (_groupLabelWidth + 17);
+    final share = room / math.max(1, count);
+    final limit = math.max(
+        76.0,
+        share > 104 && count > pins
+            ? (room - 104 * pins) / (count - pins)
+            : share);
+    final sections = <Widget>[];
+    final grouped = <String>{};
+    for (final doc in session.tabs) {
+      if (doc.group.isEmpty) {
+        sections.add(tab(doc, height, limit));
+      } else if (grouped.add(doc.group)) {
+        sections.add(group(
+            doc.group,
+            session.tabs.where((e) => e.group == doc.group).toList(),
+            height,
+            limit));
+      }
+    }
+    return Align(
+        alignment: Alignment.centerLeft,
+        child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              ...sections,
+              SizedBox.square(
+                  dimension: 44,
+                  child: IconButton(
+                      tooltip: readerLabel(context, 'New tab'),
+                      style: tabControl(context.paper.inverse),
+                      padding: EdgeInsets.zero,
+                      onPressed: () => session.search(newTab: true),
+                      icon: Glyph('Add', color: context.paper.inverse)))
+            ])));
   }
 
   @override
@@ -210,16 +306,6 @@ class _LacquerStripState extends State<_LacquerStrip> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _controls.invokeMethod<void>('setStripHeight', height);
       });
-    }
-    final sections = <Widget>[];
-    final grouped = <String>{};
-    for (final doc in session.tabs) {
-      if (doc.group.isEmpty) {
-        sections.add(tab(doc, height));
-      } else if (grouped.add(doc.group)) {
-        sections.add(group(doc.group,
-            session.tabs.where((e) => e.group == doc.group).toList(), height));
-      }
     }
     if (shown != session.tab) {
       shown = session.tab;
@@ -243,26 +329,12 @@ class _LacquerStripState extends State<_LacquerStrip> {
                           tooltip: 'Search tabs',
                           onPressed: widget.findTabs,
                           padding: EdgeInsets.zero,
-                          icon: Container(
-                              width: 28,
-                              height: 28,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: .13),
-                                  borderRadius: BorderRadius.circular(8)),
-                              child: Glyph('Expand',
-                                  color: p.inverse, size: 16)))),
+                          style: tabControl(p.inverse),
+                          icon: Glyph('Expand', color: p.inverse, size: 16))),
                   Expanded(
-                      child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(children: [
-                                ...sections,
-                                Tool('Add', 'New tab',
-                                    () => session.search(newTab: true),
-                                    color: p.inverse)
-                              ])))),
+                      child: LayoutBuilder(
+                          builder: (_, constraints) =>
+                              strip(height, constraints.maxWidth))),
                   if (widget.wide)
                     Padding(
                         padding: const EdgeInsets.only(left: 20, right: 27),

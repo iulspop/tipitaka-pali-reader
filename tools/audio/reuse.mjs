@@ -4,20 +4,28 @@ import { hash } from "./catalog.mjs";
 import { recipe } from "./provider.mjs";
 import { read } from "./publication.mjs";
 
-export const fingerprint = (text, lines) =>
+export const fingerprint = (text, lines, generation = recipe) =>
   hash(
     JSON.stringify([
-      recipe,
+      generation,
       text,
       lines.map(([, , lang, start]) => [lang, start]),
     ]),
   );
 
-export async function remember(db, id, groups, start, map, additions) {
+export async function remember(
+  db,
+  id,
+  groups,
+  start,
+  map,
+  additions,
+  generation = recipe,
+) {
   if (!db) return;
   const rows = await Promise.all(
     additions.map(async ([i, entry]) => [
-      await fingerprint(groups[i], map.rows[i - start]),
+      await fingerprint(groups[i], map.rows[i - start], generation),
       id,
       i,
       entry.asset,
@@ -50,14 +58,21 @@ export async function remember(db, id, groups, start, map, additions) {
   }
 }
 
-export function groupKeys(groups, start, map) {
+export function groupKeys(groups, start, map, generation = recipe) {
   return Promise.all(
-    map.rows.map((lines, n) => fingerprint(groups[start + n], lines)),
+    map.rows.map((lines, n) =>
+      fingerprint(groups[start + n], lines, generation),
+    ),
   );
 }
 
 export async function matches(env, current, groups, start, map) {
-  return lookupKeys(env, current, start, await groupKeys(groups, start, map));
+  return lookupKeys(
+    env,
+    current,
+    start,
+    await groupKeys(groups, start, map, env.recipe),
+  );
 }
 
 export async function lookupKeys(env, current, start, keys) {
@@ -77,7 +92,7 @@ export async function lookupKeys(env, current, start, keys) {
     for (const row of rows) found.set(row.fingerprint, row);
   }
   const sources = new Map();
-  const performance = await hash(JSON.stringify(recipe));
+  const performance = await hash(JSON.stringify(env.recipe ?? recipe));
   for (const [i, key] of keys.entries()) {
     for (const candidate of [key, "alt:" + key]) {
       const row = found.get(candidate);

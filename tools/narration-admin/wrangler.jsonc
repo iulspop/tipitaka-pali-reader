@@ -1,5 +1,7 @@
 {
   "name": "tpr-narration-admin",
+  "workers_dev": true,
+  "routes": [{ "pattern": "admin.tipitakapalireader.org", "custom_domain": true }],
   "main": "src/server.ts",
   "compatibility_date": "2026-09-21",
   "compatibility_flags": ["nodejs_compat"],

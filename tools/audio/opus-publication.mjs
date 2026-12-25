@@ -1,8 +1,23 @@
+import { documents, opusKey, processing, delivery } from "./versions.mjs";
 // A derivative can only be built from a currently selected, public master.
 // Queue and storage retries here never re-enter synthesis or change v2/current.
 import { put, read, loadMap } from "./publication.mjs";
 import { createEncoder } from "./opus-encoder.mjs";
 import { sentencePackets } from "./opus-packets.mjs";
+
+import { operation } from "../observability/ingest/manual.mjs";
+
+// Keep the PCM publication live if scheduling the derivative fails.
+// A successful enqueue has no outcome until the consumer actually encodes it.
+export async function enqueueOpus(env, ctx, ticket) {
+  const finish = operation(env, ctx, "audio", "audio.encode", null, ticket.job);
+  try {
+    await env.JOBS.send(ticket);
+  } catch {
+    finish("failure", { codec: "opus", artifact_state: "skipped", error_code: "unavailable" });
+    console.warn({ event: "opus_enqueue_failed" });
+  }
+}
 
 let encoder;
 export function encoderFor(env) {
@@ -24,9 +39,11 @@ export async function publishOpus(env, { doc, release, start, end }) {
   )
     throw Error("Invalid Opus job");
   const bucket = env.AUDIO;
-  const pointer = "private/opus/" + doc;
-  const current = async () =>
-    (await (await bucket.get("v2/current")).json()).documents[doc];
+  const pointer = opusKey(env.version ?? "v2", doc);
+  const current = async () => {
+    const root = await (await bucket.get("v2/current")).json();
+    return (env.version ? documents(root, env.version) : root.documents)[doc];
+  };
   const master = await current();
   if (!master) return;
   const source = await read(bucket, "v2/", master);
@@ -73,6 +90,14 @@ export async function publishOpus(env, { doc, release, start, end }) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const prior = await bucket.get(pointer);
     const previous = prior && (await prior.json());
+    // Older builds used the unsuffixed Opus pointer for Roman recordings.
+    if (env.version === "v2" && previous && previous.master !== master) {
+      const root = await (await bucket.get("v2/current")).json();
+      if (documents(root, "v1")[doc] === previous.master)
+        await bucket.put(opusKey("v1", doc), JSON.stringify(previous), {
+          onlyIf: { etagDoesNotMatch: "*" },
+        });
+    }
     const selected = await current();
     if (!selected) return;
     const manifest = await read(bucket, "v2/", selected);
@@ -101,12 +126,12 @@ export async function publishOpus(env, { doc, release, start, end }) {
     if (previous?.variant === variant && previous.master === selected) return;
     const result = await bucket.put(
       pointer,
-      JSON.stringify({ master: selected, variant }),
+      JSON.stringify({ master: selected, variant, processing, delivery }),
       {
         onlyIf: prior ? { etagMatches: prior.etag } : { etagDoesNotMatch: "*" },
       },
     );
-    if (result && (await current()) === selected) return;
+    if (result && (await current()) === selected) return true;
   }
   throw Error("Concurrent Opus publication");
 }

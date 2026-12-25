@@ -1,0 +1,16 @@
+{
+  "name": "tpr-web-feedback",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-08-06",
+  "workers_dev": false,
+  "r2_buckets": [
+    { "binding": "REPORTS", "bucket_name": "tpr-private-feedback" },
+  ],
+  "ratelimits": [
+    {
+      "name": "LIMIT",
+      "namespace_id": "18403",
+      "simple": { "limit": 12, "period": 60 },
+    },
+  ],
+}

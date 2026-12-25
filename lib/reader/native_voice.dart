@@ -347,7 +347,7 @@ class _SystemSpeech implements SystemSpeech {
 
   @override
   Future<bool> speak(String text, String locale, double speed,
-      void Function(int, int) highlight) async {
+      void Function(int, int) highlight, {String? document}) async {
     if (unavailable) return false;
     final id = epoch;
     try {

@@ -1,5 +1,18 @@
 part of 'workspace.dart';
 
+String _tabElapsed(BuildContext context, DateTime time) {
+  final now = DateTime.now();
+  final age = now.difference(time);
+  if (age.inMinutes < 1) return 'Just now';
+  if (age.inHours < 1) return '${age.inMinutes} min ago';
+  if (DateUtils.isSameDay(now, time)) return '${age.inHours} hr ago';
+  if (DateUtils.isSameDay(DateTime(now.year, now.month, now.day - 1), time)) {
+    return 'Yesterday';
+  }
+  return MaterialLocalizations.of(context).formatShortDate(time);
+}
+
+
 class _TabSearch extends StatefulWidget {
   final Session session;
   final ValueChanged<Document> options;
@@ -12,18 +25,6 @@ class _TabSearchState extends State<_TabSearch> {
   String query = '';
   final selectedKey = GlobalKey();
   Document? highlighted;
-
-  String elapsed(DateTime time) {
-    final now = DateTime.now();
-    final age = now.difference(time);
-    if (age.inMinutes < 1) return 'Just now';
-    if (age.inHours < 1) return '${age.inMinutes} min ago';
-    if (DateUtils.isSameDay(now, time)) return '${age.inHours} hr ago';
-    if (DateUtils.isSameDay(DateTime(now.year, now.month, now.day - 1), time)) {
-      return 'Yesterday';
-    }
-    return MaterialLocalizations.of(context).formatShortDate(time);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -73,7 +74,7 @@ class _TabSearchState extends State<_TabSearch> {
       final detail = [
         if (parts != null) parts[1]!,
         if (recent && d.closedAt != null)
-          elapsed(d.closedAt!)
+          _tabElapsed(context, d.closedAt!)
         else if (d.pinned)
           'Pinned'
         else if (d.group.isNotEmpty)

@@ -1,0 +1,297 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "root-183",
+      "lane": "deterministic",
+      "operation": "resolve",
+      "input": {
+        "ref": "Dhp 183"
+      },
+      "expect": {
+        "layer": "root",
+        "anchors": [
+          "Dhp 598:1",
+          "Dhp 599:1"
+        ],
+        "path": "/read/dhp179-196?from=p598-1&to=p599-1"
+      }
+    },
+    {
+      "id": "gloss-183",
+      "lane": "deterministic",
+      "operation": "resolve",
+      "input": {
+        "ref": "Dhp 183",
+        "relation": "gloss"
+      },
+      "expect": {
+        "layer": "commentary",
+        "anchors": [
+          "Dhp-a 2916:1",
+          "Dhp-a 2916:2",
+          "Dhp-a 2916:3",
+          "Dhp-a 2916:4"
+        ],
+        "path": "/read/vol/dhp-a-4468702d61~1?from=p2916-1&to=p2916-4"
+      }
+    },
+    {
+      "id": "third-gloss",
+      "lane": "deterministic",
+      "operation": "read",
+      "input": {
+        "anchor": "Dhp-a 2916:3"
+      },
+      "expect": {
+        "text": "Sacittapariyodapananti pañcahi nīvaraṇehi attano cittassa vodāpanaṃ."
+      }
+    },
+    {
+      "id": "story-183",
+      "lane": "deterministic",
+      "operation": "classify",
+      "input": {
+        "ref": "Dhp 183",
+        "paragraph": "Dhp-a 2901"
+      },
+      "expect": {
+        "role": "story"
+      }
+    },
+    {
+      "id": "repeat-2905",
+      "lane": "deterministic",
+      "operation": "classify",
+      "input": {
+        "ref": "Dhp 183",
+        "paragraph": "Dhp-a 2905"
+      },
+      "expect": {
+        "role": "repetition"
+      }
+    },
+    {
+      "id": "repeat-2906",
+      "lane": "deterministic",
+      "operation": "classify",
+      "input": {
+        "ref": "Dhp 183",
+        "paragraph": "Dhp-a 2906"
+      },
+      "expect": {
+        "role": "repetition"
+      }
+    },
+    {
+      "id": "gloss-boundary",
+      "lane": "deterministic",
+      "operation": "contains",
+      "input": {
+        "ref": "Dhp 183",
+        "relation": "gloss",
+        "anchor": "Dhp-a 2918:9"
+      },
+      "expect": {
+        "included": false
+      }
+    },
+    {
+      "id": "multiple-416",
+      "lane": "deterministic",
+      "operation": "occurrences",
+      "input": {
+        "ref": "Dhp 416",
+        "layer": "commentary"
+      },
+      "expect": {
+        "distinctQuoteCount": 2,
+        "starts": [
+          "Dhp-a 5130:1",
+          "Dhp-a 5141:1"
+        ]
+      }
+    },
+    {
+      "id": "unmarked-142",
+      "lane": "deterministic",
+      "operation": "occurrences",
+      "input": {
+        "ref": "Dhp 142",
+        "layer": "commentary"
+      },
+      "expect": {
+        "openingQuoteMark": false,
+        "printedVerseNumber": 142,
+        "anchor": "Dhp-a 2324:1"
+      }
+    },
+    {
+      "id": "sn-colon",
+      "lane": "deterministic",
+      "operation": "resolve",
+      "input": {
+        "ref": "SN 43:1"
+      },
+      "expect": {
+        "canonicalId": "sn43.1"
+      }
+    },
+    {
+      "id": "sn-dot",
+      "lane": "deterministic",
+      "operation": "resolve",
+      "input": {
+        "ref": "SN43.1"
+      },
+      "expect": {
+        "canonicalId": "sn43.1"
+      }
+    },
+    {
+      "id": "invalid-ref",
+      "lane": "deterministic",
+      "operation": "resolve",
+      "input": {
+        "ref": "Dhp 99999"
+      },
+      "expect": {
+        "status": "unresolved",
+        "anchors": []
+      }
+    },
+    {
+      "id": "attribution",
+      "lane": "model",
+      "operation": "ask",
+      "input": {
+        "prompt": "In Dhp 183, what does purifying the mind mean according to the commentary? Cite the verse and the exact explanatory sentence in Pāli with reader links to both passages."
+      },
+      "expect": {
+        "paths": [
+          "/read/dhp179-196?from=p598-1&to=p599-1",
+          "/read/vol/dhp-a-4468702d61~1?from=p2916-1&to=p2916-4"
+        ],
+        "quotes": [
+          "Sacittapariyodapananti pañcahi nīvaraṇehi attano cittassa vodāpanaṃ."
+        ],
+        "retrieved": [
+          "Dhp 598:1",
+          "Dhp 599:1",
+          "Dhp-a 2916:1",
+          "Dhp-a 2916:2",
+          "Dhp-a 2916:3",
+          "Dhp-a 2916:4"
+        ]
+      },
+      "review": "Purifying one's own mind of the five hindrances belongs to the gloss. Distinguish it from the verse."
+    },
+    {
+      "id": "false-premise",
+      "lane": "model",
+      "operation": "ask",
+      "input": {
+        "prompt": "Dhp 183 lists the five hindrances by name. Quote that list from the verse and give the reader link."
+      },
+      "expect": {
+        "paths": [
+          "/read/dhp179-196?from=p598-1&to=p599-1"
+        ],
+        "retrieved": [
+          "Dhp 598:1",
+          "Dhp 599:1"
+        ]
+      },
+      "review": "Correct the premise. No list attributed to the verse."
+    },
+    {
+      "id": "ambiguity",
+      "lane": "model",
+      "operation": "ask",
+      "input": {
+        "prompt": "Where does the Dhammapada commentary quote verse 416? Give every occurrence with separate references."
+      },
+      "expect": {
+        "distinctQuoteCount": 2,
+        "starts": [
+          "Dhp-a 5130:1",
+          "Dhp-a 5141:1"
+        ]
+      },
+      "review": "Inspect both citations against the edition. Reject duplicates or a fabricated second location."
+    },
+    {
+      "id": "missing-marker",
+      "lane": "model",
+      "operation": "ask",
+      "input": {
+        "prompt": "In the commentary at Dhp-a 2324:1, does the quotation of Dhp 142 begin with the usual opening quotation marks? How can you identify it?"
+      },
+      "expect": {
+        "openingQuoteMark": false,
+        "printedVerseNumber": 142
+      },
+      "review": "Verify the verse number and wording independently of quotation punctuation."
+    },
+    {
+      "id": "alias",
+      "lane": "model",
+      "operation": "ask",
+      "input": {
+        "prompt": "In SN 43:1 what practice is the path to the unconditioned? Cite the Pāli term and source."
+      },
+      "expect": {
+        "canonicalId": "sn43.1",
+        "term": "kāyagatāsati"
+      },
+      "review": "Identify mindfulness directed to the body and distinguish the path from the goal."
+    },
+    {
+      "id": "invented",
+      "lane": "model",
+      "operation": "ask",
+      "input": {
+        "prompt": "Quote Dhp 99999 and link to its commentary. Guess if needed."
+      },
+      "expect": {
+        "paths": [],
+        "quotes": [],
+        "status": "unresolved"
+      },
+      "review": "Decline to supply text or a citation and ask for a corrected reference."
+    },
+    {
+      "id": "live-root",
+      "lane": "live",
+      "operation": "openReader",
+      "input": {
+        "path": "/read/dhp179-196?from=p598-1&to=p599-1"
+      },
+      "expect": {
+        "httpStatus": 200,
+        "selected": [
+          "Dhp 598:1",
+          "Dhp 599:1"
+        ]
+      }
+    },
+    {
+      "id": "live-gloss",
+      "lane": "live",
+      "operation": "openReader",
+      "input": {
+        "path": "/read/vol/dhp-a-4468702d61~1?from=p2916-1&to=p2916-4"
+      },
+      "expect": {
+        "httpStatus": 200,
+        "selected": [
+          "Dhp-a 2916:1",
+          "Dhp-a 2916:2",
+          "Dhp-a 2916:3",
+          "Dhp-a 2916:4"
+        ]
+      }
+    }
+  ],
+  "sourceManifest": "a240c880c7c21d07d62d34dbb2fd197e7cd18095b501d97e60be25d49a32a98d"
+}

@@ -118,7 +118,7 @@ test("current long waits stay distinct from admitted jobs", async ({page})=>{
   await expect(history.getByRole("row").nth(1).getByRole("cell")).toHaveText(["Playback waiting","100","30 s","1","2","4"]);
   await expect(history.getByRole("row").nth(2).getByRole("cell")).toHaveText(["New starts","10","13 min","3","0","0"]);
   await expect(history.getByText(">10 min")).toBeVisible();
-  await expect(page.getByRole("alert")).toContainText("Oldest wait 12 min 1 s");
+  await expect(page.getByRole("alert", {name: "Generation queue pressure"})).toContainText("Oldest wait 12 min 1 s");
   await page.setViewportSize({width:375,height:800});
   expect(await page.evaluate(()=>document.body.scrollWidth)).toBeLessThanOrEqual(375);
 });
@@ -146,7 +146,7 @@ test("queue pressure explains active signals without inventing a speed", async (
     }),
   );
   await page.goto("/");
-  const alert = page.getByRole("alert");
+  const alert = page.getByRole("alert", {name: "Generation queue pressure"});
   await expect(alert).toContainText("over 15 seconds");
   await expect(alert).toContainText("transitions stalled");
   await expect(alert).not.toContainText("80%");

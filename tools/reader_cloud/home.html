@@ -1,0 +1,71 @@
+<main id="instant-home" lang="en">
+  <div class="band"><span>New tab</span><b aria-hidden="true">♥</b></div>
+  <header>
+    <a href="/library">Library</a>
+    <form role="search">
+      <input
+        type="search"
+        aria-label="Find a Pāḷi title or reference"
+        placeholder="Find a Pāḷi title or reference"
+        autocapitalize="off"
+        autocomplete="off"
+        spellcheck="false"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="false"
+        aria-controls="home-matches"
+      />
+      <div class="suggestions" hidden>
+        <span role="status"></span>
+        <div role="listbox" id="home-matches" aria-label="Matching texts"></div>
+        <button type="submit">Search all passages</button>
+      </div>
+    </form>
+    <a href="/search">Advanced search</a>
+  </header>
+  <div class="notice" hidden role="status">
+    The reader couldn’t open. <button type="button">Try again</button> ·
+    <a href="/search">Search</a>
+  </div>
+  <section>
+    <div class="heading">
+      <h1>Tipiṭaka</h1>
+      The Three Baskets
+    </div>
+    <div class="rule" aria-hidden="true">♥</div>
+    <nav aria-label="Collections">
+      <div>
+        <h2>Vinaya</h2>
+        <small>Monastic discipline</small>
+        <a href="/library/bupm">The monastic rules</a>
+        <a href="/library/bupj">Offences and procedures</a>
+        <a href="/library/kd">The divisions</a>
+        <a href="/library/pvr">The Appendix</a>
+      </div>
+      <div>
+        <h2>Sutta</h2>
+        <small>Discourses</small>
+        <a href="/library/dn">Long Discourses</a>
+        <a href="/library/mn">Middle-Length Discourses</a>
+        <a href="/library/sn">Connected Discourses</a>
+        <a href="/library/an">Numbered Discourses</a>
+        <a href="/library/dhp">Dhammapada</a>
+      </div>
+      <div>
+        <h2>Abhidhamma</h2>
+        <small>Higher teachings</small>
+        <a href="/library/ds">Enumeration of Phenomena</a>
+        <a href="/library/vb">The Book of Analysis</a>
+        <a href="/library/dt">Elements</a>
+        <a href="/library/pp">Descriptions of Persons</a>
+        <a href="/library/kv">Points of Controversy</a>
+        <a href="/library/ya">Pairs</a>
+        <a href="/library/patth">Conditional Relations</a>
+      </div>
+    </nav>
+    <footer>
+      <a href="/library">Browse the Library →</a
+      ><a href="/read/chanting/daily">Daily Chanting →</a>
+    </footer>
+  </section>
+</main>

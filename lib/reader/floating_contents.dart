@@ -155,6 +155,14 @@ extension _Contents on _WorkspaceState {
       final left = math.min(23.0, margin * .2);
       final top = hasOpeningLink || split ? 68.0 : 12.0;
       if (box.maxHeight < top + 160) return const SizedBox.shrink();
+      // At book scale, shaping every word blocks the first frame. Keep a
+      // passage-level map and reserve individual word boxes for short texts.
+      final coarse = lines.length > 200 ||
+          lines.fold<int>(0, (sum, line) =>
+              sum + line.pali.length + line.translation.length) > 32000;
+      final interleaved = loc.layout == Layout.interleaved;
+      final styles = <(bool, bool), TextStyle>{};
+      final translationStyle = alongsideStyle;
       return Align(
           alignment: Alignment.topLeft,
           child: Padding(
@@ -168,7 +176,7 @@ extension _Contents on _WorkspaceState {
                     margin,
                     s.textSize,
                     s.lineSpacing,
-                    s.chant,
+                    s.centerText,
                     loc.layout,
                     loc.language,
                     loc.companionLanguage,
@@ -184,7 +192,6 @@ extension _Contents on _WorkspaceState {
                         rail,
                         available - margin * 2 - 8,
                         MediaQuery.textScalerOf(context));
-                    final interleaved = loc.layout == Layout.interleaved;
                     for (final row in rows) {
                       final translated =
                           (row.englishProse || loc.language.isNotEmpty) &&
@@ -200,22 +207,26 @@ extension _Contents on _WorkspaceState {
                               ? p.style('ui/label', p.muted)
                               : heading
                                   ? p.style('reader/section-desktop', p.action)
-                                  : passageStyle(row.heading, translated,
-                                      available, interleaved),
+                                  : styles.putIfAbsent((row.heading, translated),
+                                      () => passageStyle(row.heading, translated,
+                                          available, interleaved)),
+                          coarse: coarse,
                           script: translated || heading || note
                               ? Script.roman
                               : script,
                           center: !heading &&
                               !note &&
-                              (s.chant ||
+                              (s.centerText ||
                                   (!wide &&
                                       !split &&
                                       text.trim().endsWith('?'))),
                           heading: row.heading);
                       final second = interleaved ? alongsideText(row) : null;
                       if (second != null) {
-                        preview.add(second, alongsideStyle,
+                        preview.add(second, translationStyle,
+                            coarse: coarse,
                             secondary: true,
+                            center: kIsWeb && s.centerText,
                             script: loc.companionLanguage.isEmpty
                                 ? script
                                 : Script.roman);
@@ -879,26 +890,39 @@ class _MiniLayout {
 
   void add(String raw, TextStyle style,
       {required Script script,
+      required bool coarse,
       bool heading = false,
       bool secondary = false,
       bool center = false}) {
+    final indent = secondary && !center ? _Reading.alongsideInset.left : 0.0;
+    if (secondary) space(_Reading.alongsideInset.top);
+    final maxWidth = math.max(1.0, width - indent);
+    final ink = secondary ? secondaryInk : heading ? headings : primary;
+    if (coarse) {
+      // Estimate line wraps only in the thumbnail. The visible reader still
+      // lays out the original text and seeking still resolves to a real row.
+      final font = scaler.scale(style.fontSize ?? 16);
+      final lineHeight = font * (style.height ?? 1.3);
+      final length = raw.length * font * .5;
+      final lines = math.max(1, (length / maxWidth).ceil());
+      for (var i = 0; i < lines; i++) {
+        final w = math.min(maxWidth, length - i * maxWidth);
+        final left = indent + (center ? (maxWidth - w) / 2 : 0);
+        ink.addRect(Rect.fromLTWH(inset + left * scale,
+            height + lineHeight * scale * .28, w * scale, lineHeight * scale * .44));
+        space(lineHeight);
+      }
+      return;
+    }
     final text = script == Script.roman
         ? raw
         : PaliScript.getScriptOf(script: script, romanText: raw);
-    final indent = secondary ? _Reading.alongsideInset.left : 0.0;
-    if (secondary) space(_Reading.alongsideInset.top);
-    final maxWidth = math.max(1.0, width - indent);
     final painter = TextPainter(
         text: TextSpan(text: text, style: style),
         textDirection: TextDirection.ltr,
         textScaler: scaler,
         textAlign: center ? TextAlign.center : TextAlign.start)
       ..layout(minWidth: maxWidth, maxWidth: maxWidth);
-    final ink = secondary
-        ? secondaryInk
-        : heading
-            ? headings
-            : primary;
     for (final word in words.allMatches(text)) {
       for (final box in painter.getBoxesForSelection(
           TextSelection(baseOffset: word.start, extentOffset: word.end))) {

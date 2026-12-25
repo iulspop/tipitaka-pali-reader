@@ -6,6 +6,28 @@ extension _Reading on _WorkspaceState {
       required String language,
       required bool variants,
       bool reset = false}) async {
+    final rows = await _readPaneRows(place,other,before:before,language:language,variants:variants,reset:reset);
+    final source = corpus;
+    final secondary = activeSecondary;
+    if (!other && secondary.isNotEmpty && rows.isNotEmpty && study?.extra.isNotEmpty != true) {
+      try {
+        final values = source is CloudCorpus
+            ? await source.translationFor(rows, secondary)
+            : {for (final line in await source.read(rows.first.place,
+                language: secondary, count: rows.length))
+                line.place.key: line.translation};
+        for (final row in rows) {
+          additionalText[row] = values[row.place.key];
+        }
+      } catch (_) {
+        // An unavailable optional pack must leave the original pane readable.
+      }
+    }
+    return rows;
+  }
+
+  Future<List<Passage>> _readPaneRows(Place place, bool other,
+      {required bool before, required String language, required bool variants, required bool reset}) async {
     final ticket = revision;
     if (reset) prependAnchor.remove(other);
     if (other && reset && !continuous) {
@@ -24,6 +46,83 @@ extension _Reading on _WorkspaceState {
           : rows.where((r) => range.contains(r.place)).toList();
     }
 
+    final cloud = corpus;
+    // A split pane, cross-book comparison or third layer needs synchronized
+    // rows. Keep the full-document path for these and for explicit selections.
+    final window = kIsWeb && !other && cloud is CloudCorpus &&
+        !isChantingBook(place.book) && loc.layout != Layout.split &&
+        loc.related.isEmpty && activeSecondary.isEmpty &&
+        study?.spans.isNotEmpty != true && study?.route.to == null;
+    bool earlier = false, later = false;
+    final (rows, first) = window
+        ? await cloud.readDocument(place, range, language, variants,
+            () => !mounted || ticket != revision, onWindow: (left, right) {
+              earlier = left;
+              later = right;
+            })
+        : await boundedRows(place, range, language, variants);
+    if (ticket != revision || rows.isEmpty) return [];
+    if (first > 0) prependAnchor[other] = first + 1;
+    if (earlier || later) partialDocument = true;
+    if (!earlier) exhausted[(other, true)] = rows.first.place.key;
+    if (!later) exhausted[(other, false)] = rows.last.place.key;
+    return rows;
+  }
+
+  // Defer distant blocks until after the preview has handed off. The visible
+  // window remains scrollable (including on a failed background download).
+  Future<void> completeWindow(int ticket, Place at) async {
+    final range = documentRange!;
+    final language = loc.language.isEmpty ? loc.companionLanguage : loc.language;
+    bool current() => mounted && revision == ticket && partialDocument;
+    await WidgetsBinding.instance.endOfFrame;
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    if (!current()) return;
+    try {
+      final (full, _) = await boundedRows(at, range, language, s.variants);
+      if (full.isEmpty) return;
+      while (current()) {
+        if (!userScrolling && !player && !extending.contains(false) &&
+            hasActiveSelection?.call() != true && pageFind == null &&
+            readingPreviewCursor() == null && scroll.isAttached) {
+          final first = full.indexWhere((r) => r.place.key == lines.first.place.key);
+          if (first < 0) return;
+          if (first > 0) {
+            final visible = positions.itemPositions.value.where((item) =>
+                item.index > 0 && item.index <= lines.length &&
+                item.itemLeadingEdge >= 0 && item.itemLeadingEdge < 1);
+            if (visible.isEmpty) return;
+            final row = visible.reduce((a, b) => a.index < b.index ? a : b);
+            prependAnchor[false] = first + row.index;
+            windowAlignment = row.itemLeadingEdge;
+          }
+          setState(() => installDocument(full));
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    } catch (_) {
+      // extendPane retries just the requested edge when the reader scrolls.
+    }
+  }
+
+  void installDocument(List<Passage> rows) {
+    partialDocument = false;
+    lines = rows;
+    partners = rows;
+    exhausted[(false, true)] = rows.first.place.key;
+    exhausted[(false, false)] = rows.last.place.key;
+    identifyOpening(section);
+  }
+
+  Future<(List<Passage>,int)> boundedRows(Place place, DocumentRange range,
+      String language, bool variants) async {
+    final ticket = revision;
+    final source = corpus;
+    if (source is CloudCorpus && !isChantingBook(place.book)) {
+      return source.readDocument(place, range, language, variants,
+          () => !mounted || ticket != revision);
+    }
     // Give the lazy list both ends of this document before laying it out.
     // Read outward from the bookmark so aliases resolve through Corpus.read.
     const batchSize = 256;
@@ -54,14 +153,10 @@ extension _Reading on _WorkspaceState {
     }
 
     final forward = await collect(false);
-    if (ticket != revision || forward.isEmpty) return [];
+    if (ticket != revision || forward.isEmpty) return (<Passage>[], 0);
     final preceding = await collect(true);
-    if (ticket != revision) return [];
-    if (preceding.isNotEmpty) prependAnchor[other] = preceding.length + 1;
-    final rows = [...preceding.reversed, ...forward];
-    exhausted[(other, true)] = rows.first.place.key;
-    exhausted[(other, false)] = rows.last.place.key;
-    return rows;
+    if (ticket != revision) return (<Passage>[], 0);
+    return ([...preceding.reversed, ...forward], preceding.length);
   }
 
   Future<void> loadPair(List<Passage> rows, int ticket) async {
@@ -230,23 +325,9 @@ extension _Reading on _WorkspaceState {
       if (!wide &&
           !immersive &&
           !split &&
-          !s.hint &&
           flowTitles.isEmpty &&
           openingDocument == null)
         const BodhiRule(),
-      if (s.hint && !immersive && !wide)
-        Material(
-            color: p.note,
-            child: Row(children: [
-              const SizedBox(width: 16),
-              Expanded(
-                  child: Text('Tap a word for its meaning. Hold to select.',
-                      style: p.style('ui/body'))),
-              Tool('Close', 'Dismiss hint', () {
-                s.hint = false;
-                s.changed();
-              })
-            ])),
       Expanded(child: LayoutBuilder(builder: (context, box) {
         if (!split) return pane(false, box.maxWidth);
         final vertical = box.maxWidth < 684;
@@ -376,6 +457,7 @@ extension _Reading on _WorkspaceState {
         // Remount at the old first sentence, keeping it in view as rows
         // are inserted above it. Row zero provides the top reading inset.
         prependAnchor[other] = more.length + 1;
+        if (!other) windowAlignment = 0;
         if (!other && player) speaking += more.length;
       }
       if (other) {
@@ -455,7 +537,7 @@ extension _Reading on _WorkspaceState {
     final label = p
         .style('reader/section-mobile', p.muted)
         .copyWith(fontSize: 16, height: 1.4);
-    return Padding(
+    final content = Padding(
         padding: EdgeInsets.symmetric(horizontal: edge, vertical: 9),
         child: Align(
             alignment: next ? Alignment.centerRight : Alignment.centerLeft,
@@ -488,13 +570,12 @@ extension _Reading on _WorkspaceState {
                                       overflow: TextOverflow.ellipsis)),
                               if (next) ...[const SizedBox(width: 12), arrow]
                             ])))))));
+    return selectable(content);
   }
 
-  Widget illuminatedTitle(
-      Branch doc, double available, double inset, Passage? row) {
-    final compact = available < 620;
+  (String, String, bool) documentTitles(Branch doc, Passage? row, {bool other = false}) {
     final translated = row?.translation.trim() ?? '';
-    final englishOnly = loc.language.isNotEmpty && translated.isNotEmpty;
+    final englishOnly = (other ? loc.companionLanguage : loc.language).isNotEmpty && translated.isNotEmpty;
     final title = englishOnly ? translated : libraryLabel(doc.label);
     final subtitle = loc.layout != Layout.interleaved
         ? ''
@@ -506,6 +587,31 @@ extension _Reading on _WorkspaceState {
     final roman = englishOnly ||
         script == Script.roman ||
         isChantingBook(doc.place?.book ?? '');
+    return (roman ? title : PaliScript.getScriptOf(script: script, romanText: title), subtitle, roman);
+  }
+
+  List<TextSpan> chantNoteSpans(Passage line, bool other) {
+    final spans = [
+      for (final (piece, bold) in _chantPieces(line.pali, line.chantMarks, 0))
+        TextSpan(text: piece, style: bold ? const TextStyle(fontWeight: FontWeight.bold) : null)
+    ];
+    return pageFind?.paint((line.place.key, other ? 1 : 0), spans) ?? spans;
+  }
+
+  Widget findText(String text, _FindPart part,
+      {Key? key, TextAlign? textAlign, required TextStyle style}) {
+    final find = pageFind;
+    if (find == null || !find.marks.containsKey(part)) {
+      return Text(text, key: key, textAlign: textAlign, style: style);
+    }
+    return Text.rich(TextSpan(children: find.paint(part, [TextSpan(text: text)])),
+        key: key, textAlign: textAlign, style: style);
+  }
+
+  Widget illuminatedTitle(
+      Branch doc, double available, double inset, Passage? row, {Color? highlight}) {
+    final compact = available < 620;
+    final (title, subtitle, roman) = documentTitles(doc, row);
     final titleColor = switch (p.mode) {
       TprMode.night => const Color(0xffebc484),
       TprMode.highContrast => p.action,
@@ -513,12 +619,12 @@ extension _Reading on _WorkspaceState {
     };
     final size = (available * .056).clamp(34.0, 52.0);
     final edge = compact ? 18.0 : 40.0;
-    return Column(children: [
+    final content = Column(children: [
       if (doc.ref.isNotEmpty)
         Text(displayCitation(doc.ref),
             style: p
                 .style('ui/label', p.action)
-                .copyWith(fontSize: 13, letterSpacing: 2.1, height: 1.4)),
+                .copyWith(backgroundColor: highlight,fontSize: 13, letterSpacing: 2.1, height: 1.4)),
       const SizedBox(height: 6),
       Padding(
           padding: EdgeInsets.symmetric(horizontal: edge),
@@ -532,16 +638,13 @@ extension _Reading on _WorkspaceState {
                           maxWidth: (available - edge * 2) *
                               size /
                               (compact ? 25 : 36)),
-                      child: Text(
-                          roman
-                              ? title
-                              : PaliScript.getScriptOf(
-                                  script: script, romanText: title),
+                      child: findText(title, (doc.place!.key, 2),
                           key: const ValueKey('Document title'),
                           textAlign: TextAlign.center,
                           style: p
                               .style('reader/section-desktop', titleColor)
                               .copyWith(
+                                  backgroundColor: highlight,
                                   fontFamily: roman
                                       ? null
                                       : FontUtils.getfontName(script: script),
@@ -550,15 +653,16 @@ extension _Reading on _WorkspaceState {
       if (subtitle.isNotEmpty && subtitle != title)
         Padding(
             padding: EdgeInsets.symmetric(horizontal: edge),
-            child: Text(subtitle,
+            child: findText(subtitle, (doc.place!.key, 3),
                 textAlign: TextAlign.center,
                 style: p
                     .style('reader/desktop', p('text/translation'))
-                    .copyWith(fontSize: compact ? 18 : 23, height: 1.4))),
+                    .copyWith(backgroundColor:highlight,fontSize: compact ? 18 : 23, height: 1.4))),
       SizedBox(height: compact ? 22 : 26),
       leafDivider(inset),
       SizedBox(height: compact ? 30 : 42)
     ]);
+    return selectable(content);
   }
 
   String? get passageFont =>
@@ -576,7 +680,9 @@ extension _Reading on _WorkspaceState {
                 ? 'reader/desktop'
                 : 'reader/mobile';
     return p.style(token, heading ? p.action : p.ink).copyWith(
-        fontFamily: translated ? 'TPR Serif' : passageFont,
+        fontFamily: translated
+            ? ScriptFonts.translationFamily(loc.language) ?? 'TPR Serif'
+            : passageFont,
         fontSize: s.textSize,
         height: s.lineSpacing);
   }
@@ -584,7 +690,10 @@ extension _Reading on _WorkspaceState {
   static const alongsideInset = EdgeInsets.only(left: 15, top: 4);
   TextStyle get alongsideStyle => p
       .style('pair/translation', p('text/translation'))
-      .copyWith(fontSize: s.textSize * 16 / 21, height: s.lineSpacing);
+      .copyWith(fontSize: s.textSize * 16 / 21, height: s.lineSpacing,
+          fontFamily: ScriptFonts.translationFamily(loc.companionLanguage),
+          fontStyle: ScriptFonts.translationFamily(loc.companionLanguage) == null
+              ? FontStyle.italic : FontStyle.normal);
 
   String? alongsideText(Passage line) {
     if (line.englishProse ||
@@ -612,14 +721,17 @@ extension _Reading on _WorkspaceState {
     return (
       next: next,
       count: items.length + (next == null ? 1 : 2),
-      inset: (player && !phone ? 96.0 : 0.0) + (next == null ? 12.0 : 0.0)
+      inset: (player && wide ? 96.0 : 0.0) + (next == null ? 12.0 : 0.0)
     );
   }
 
   Widget pane(bool other, double available) {
     final items = other ? partners : lines;
     if (items.isEmpty) return const Center(child: Text('No linked text here.'));
-    final inset = readingInset(available);
+    final inset = study?.parallel == true && available>=880 ? 24.0 : readingInset(available);
+    // Borrow space from the margin so playback never rewraps the passage.
+    final railShift = kIsWeb && phone ? math.min(4.0, inset) : 0.0;
+    final railInset = phone ? 7.0 + railShift : null;
     final interleaved = !other && loc.layout == Layout.interleaved;
     final paragraphGap = passageGap(interleaved);
     final range = other ? null : documentRange;
@@ -629,7 +741,7 @@ extension _Reading on _WorkspaceState {
     final previous = !other && hasOpeningLink ? range?.previous : null;
     final (:next, :count, inset: bottomInset) = paneEnd(other);
     final indexed = !continuous && count > 100;
-    final content = NotificationListener<ScrollNotification>(
+    Widget content = NotificationListener<ScrollNotification>(
         onNotification: (e) {
           if (e.depth != 0 || e.metrics.axis != Axis.vertical) return false;
           final delta = e is ScrollUpdateNotification
@@ -654,11 +766,15 @@ extension _Reading on _WorkspaceState {
             }
           }
           if (e is! UserScrollNotification) return false;
+          if (kIsWeb && e.direction != ScrollDirection.idle) {
+            passageActivity(other);
+          }
           if (!other) userScrolling = e.direction != ScrollDirection.idle;
           return false;
         },
-        child: GestureDetector(
+        child: Builder(builder: (paneContext) => GestureDetector(
             onTapUp: (tap) {
+              if (kIsWeb && (paneContext.findAncestorStateOfType<_PassageSelectionState>()?.dismissOnTap() ?? false)) return;
               final x = tap.localPosition.dx;
               if (word != null) {
                 clearWord();
@@ -680,20 +796,29 @@ extension _Reading on _WorkspaceState {
                 padding: EdgeInsets.zero,
                 initialScrollIndex: prependAnchor[other] ??
                     (previous == null && opening == null ? 1 : 0),
+                initialAlignment: other ? 0 : windowAlignment,
                 itemCount: count + 1,
                 itemBuilder: (context, i) {
                   // An end anchor of known height lets the scrollbar align
                   // the last page even when it ends with a navigation link.
                   if (i == count) return SizedBox(height: bottomInset);
+                  final expanded = kIsWeb ? _ExpandedSelection.of(context) : null;
+                  Color? highlight(Place at) => expanded?.contains(at) == true
+                      ? Color.alphaBlend(p.action.withValues(alpha:.09), p.selected)
+                      : null;
                   if (i == 0) {
-                    return Column(children: [
+                    // A promoted first line lives in the opening, not the
+                    // zero-height row below it. Restore partial scroll here.
+                    final openingAnchor = !other && opening != null &&
+                        promotedHeading == items.first && prependAnchor[false] == null;
+                    return Column(key: openingAnchor ? firstRow : null, children: [
                       if (previous != null)
                         documentButton(previous, false, edge)
                       else
                         SizedBox(height: opening == null ? 12 : 48),
                       if (opening != null)
                         illuminatedTitle(
-                            opening, available, inset, promotedHeading)
+                            opening, available, inset, promotedHeading, highlight:highlight(items.first.place))
                     ]);
                   }
                   if (i > items.length) {
@@ -721,7 +846,7 @@ extension _Reading on _WorkspaceState {
                     header = Padding(
                         padding: const EdgeInsets.only(top: 48),
                         child: illuminatedTitle(
-                            doc, available, inset, promote ? line : null));
+                            doc, available, inset, promote ? line : null, highlight:highlight(line.place)));
                     if (promote) {
                       return KeyedSubtree(key: anchorKey, child: header);
                     }
@@ -738,6 +863,8 @@ extension _Reading on _WorkspaceState {
                       line.heading, translated, available, interleaved);
                   final marks =
                       s.saved.where((m) => m.place.key == line.place.key);
+                  Iterable<(int,int)> highlights(String edition) =>
+                      readerMarks(line, edition);
                   final active = player &&
                       speaking < lines.length &&
                       lines[speaking].place.key == line.place.key &&
@@ -747,8 +874,8 @@ extension _Reading on _WorkspaceState {
                   final body = Container(
                       key: header == null ? anchorKey : null,
                       margin: EdgeInsets.only(
-                          left: inset, right: inset, bottom: paragraphGap),
-                      padding: const EdgeInsets.only(left: 6),
+                          left: inset - railShift, right: inset, bottom: paragraphGap),
+                      padding: EdgeInsets.only(left: 6 + railShift),
                       decoration: BoxDecoration(
                           border: Border(
                               left: BorderSide(
@@ -759,6 +886,7 @@ extension _Reading on _WorkspaceState {
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            studyRow(line, i, [
                             if (language.isNotEmpty &&
                                 !translated &&
                                 !isChantingBook(line.place.book))
@@ -766,17 +894,8 @@ extension _Reading on _WorkspaceState {
                                   style: p.style('ui/label', p.muted)),
                             if (line.chantNote && line.translation.isEmpty)
                               Text.rich(
-                                  TextSpan(children: [
-                                    for (final (piece, bold) in _chantPieces(
-                                        line.pali, line.chantMarks, 0))
-                                      TextSpan(
-                                          text: piece,
-                                          style: bold
-                                              ? const TextStyle(
-                                                  fontWeight: FontWeight.bold)
-                                              : null)
-                                  ]),
-                                  style: p.style('ui/label', p.muted))
+                                  TextSpan(children: chantNoteSpans(line, other)),
+                                  style: p.style('ui/label', p.muted).copyWith(backgroundColor: highlight(line.place)))
                             else if (inlineChants && line.heading)
                               Builder(
                                   builder: (context) => Padding(
@@ -792,13 +911,17 @@ extension _Reading on _WorkspaceState {
                                                   sections(target: heading);
                                                 }
                                               },
-                                              child: Text(text,
+                                              child: findText(text, (line.place.key, 0),
                                                   style: p.style(
                                                       'reader/section-desktop',
-                                                      p.action))))))
+                                                      p.action).copyWith(backgroundColor: highlight(line.place)))))))
                             else
                               _Line(
-                                  center: s.chant ||
+                                  find: pageFind, part: (line.place.key, other ? 1 : 0),
+                                  order: i * 3,
+                                  annotations: annotationsFor(line, translated ? language : ''),
+                                  railInset: railInset,
+                                  center: s.centerText ||
                                       (!wide &&
                                           loc.layout != Layout.split &&
                                           text.trim().endsWith("?")),
@@ -810,15 +933,14 @@ extension _Reading on _WorkspaceState {
                                       ? Script.roman
                                       : script,
                                   style: style.copyWith(
+                                      backgroundColor: highlight(line.place),
                                       color:
                                           active && playing ? p.action : null),
                                   selected:
                                       word != null && occurrence == line.place.key
                                           ? occurrenceStart
                                           : -1,
-                                  marks: marks.where((m) =>
-                                      m.language ==
-                                      (translated ? language : "")),
+                                  marks: highlights(translated ? language : ""),
                                   speaking: active &&
                                           (translated
                                               ? activeVoice == language
@@ -844,7 +966,7 @@ extension _Reading on _WorkspaceState {
                                           }
                                           define(v);
                                         },
-                                  onRead: line.chantMetadata ||
+                                  onRead: line.chantMetadata || (translated && !canNarrate(language)) ||
                                           (other && (loc.related.isNotEmpty || !lines.any((r) => r.place.key == line.place.key)))
                                       ? null
                                       : (start) => readFromWord(line, translated ? language : TtsPlan.pali, start),
@@ -854,14 +976,20 @@ extension _Reading on _WorkspaceState {
                             if ((interleaved ? alongsideText(line) : null)
                                 case final String secondaryText)
                               Padding(
-                                  padding: alongsideInset,
+                                  padding: kIsWeb && s.centerText
+                                      ? alongsideInset.copyWith(left: 0)
+                                      : alongsideInset,
                                   child: _Line(
+                                      find: pageFind, part: (line.place.key, 1),
+                                      order: i * 3 + 1,
+                                      annotations: loc.related.isEmpty ? annotationsFor(line, loc.companionLanguage) : const [],
+                                      railInset: kIsWeb && railInset != null && !s.centerText
+                                          ? railInset + alongsideInset.left
+                                          : railInset,
                                       text: secondaryText,
                                       selected: -1,
-                                      marks: marks.where((m) =>
-                                          loc.related.isEmpty &&
-                                          m.language == loc.companionLanguage),
-                                      center: false,
+                                      marks: loc.related.isEmpty ? highlights(loc.companionLanguage) : const [],
+                                      center: kIsWeb && s.centerText,
                                       script: loc.companionLanguage.isNotEmpty
                                           ? Script.roman
                                           : script,
@@ -872,6 +1000,7 @@ extension _Reading on _WorkspaceState {
                                           ? null
                                           : (v, _) => define(v),
                                       onRead: loc.related.isNotEmpty ||
+                                              (loc.companionLanguage.isNotEmpty && !canNarrate(loc.companionLanguage)) ||
                                               line.chantMetadata ||
                                               (loc.companionLanguage.isNotEmpty &&
                                                   line.translation.isEmpty)
@@ -881,23 +1010,27 @@ extension _Reading on _WorkspaceState {
                                       onHover: loc.companionLanguage.isNotEmpty ? null : previewWord,
                                       onLeave: hidePreview,
                                       speaking: active && activeVoice == (loc.companionLanguage.isEmpty ? TtsPlan.pali : loc.companionLanguage) ? (offset, end) : null,
-                                      style: alongsideStyle)),
-                            for (final m
-                                in marks.where((m) => m.note.isNotEmpty))
-                              Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: TextButton(
-                                      onPressed: () => panel(
-                                          m.title,
-                                          (c) => Text(m.note,
-                                              style:
-                                                  p.style('dictionary/note'))),
-                                      child: const Text('¹ Note')))
+                                      style: alongsideStyle.copyWith(backgroundColor: highlight(line.place)))),
+                            ],available),
+                            if ((other ? null : study) case final view?)
+                              if (!view.dismissed && view.spans.isNotEmpty &&
+                                  view.spans.first['id'] == passageAnchor(line.place))
+                                sharedActions(view),
+                            for (final m in marks.where((m) => m.note.isNotEmpty))
+                              Align(alignment: Alignment.centerLeft,
+                                child: Tooltip(message: m.note, child: TextButton.icon(
+                                  onPressed: () => openHighlight(m),
+                                  icon: const Glyph('Note', size: 16),
+                                  label: const Text('Note'))))
                           ]));
                   return header == null
                       ? body
                       : Column(key: anchorKey, children: [header, body]);
-                })));
+                }))));
+    if (kIsWeb) {
+      content =
+          _PassageSelection(key: ValueKey((revision, other)), other: other, child: content);
+    }
     return ScrollConfiguration(
         behavior: ScrollConfiguration.of(context)
             .copyWith(overscroll: false, scrollbars: indexed ? false : null),
@@ -940,28 +1073,43 @@ Iterable<(String, bool)> _chantPieces(
   if (cursor < text.length) yield (text.substring(cursor), marked);
 }
 
+String _findDisplay(String text, Script script, bool pali) {
+  final display = pali ? tightenPaliQuotes(text) : text;
+  if (script == Script.roman) return display;
+  return display.replaceAllMapped(RegExp(r'[\p{L}\p{M}]+', unicode: true),
+      (m) => PaliScript.getScriptOf(script: script, romanText: m[0]!));
+}
+
 class _Line extends StatefulWidget {
+  final _PageFind? find;
+  final _FindPart? part;
   final List<int> chantMarks;
   final bool center;
   final String text;
   final Script script;
   final TextStyle style;
   final int selected;
-  final Iterable<Mark> marks;
+  final Iterable<(int,int)> marks;
+  final List<(int, int, Mark)> annotations;
   final (int, int)? speaking;
   final void Function(String, int)? onWord;
   final void Function(String, String, Rect, LayerLink, Offset)? onHover;
   final ValueChanged<int>? onRead;
   final VoidCallback onLeave;
   final void Function(String, int) onSelection;
+  final int order;
+  final double? railInset;
   const _Line(
-      {this.chantMarks = const [],
+      {this.find, this.part, required this.order,
+      required this.railInset,
+      this.chantMarks = const [],
       required this.center,
       required this.text,
       required this.script,
       required this.style,
       required this.selected,
       required this.marks,
+      this.annotations = const [],
       required this.speaking,
       required this.onWord,
       required this.onHover,
@@ -973,6 +1121,58 @@ class _Line extends StatefulWidget {
 }
 
 class _LineState extends State<_Line> {
+  final listener = SelectionListenerNotifier();
+  _PassageSelectionState? pane;
+  String displayText = '';
+  List<(int, int, int, int)> words = const [];
+
+  TextSelection? get range {
+    if (!listener.registered) return null;
+    final r = listener.selection.range;
+    if (r == null || r.startOffset == r.endOffset) return null;
+    final result =
+        TextSelection(baseOffset: r.startOffset, extentOffset: r.endOffset);
+    return result.end <= displayText.length ? result : null;
+  }
+
+  int? wordAt(TextSelection selection, Offset? point) {
+    if (point != null) {
+      final paragraph = _renderText<RenderParagraph>();
+      if (paragraph == null) return null;
+      final local = paragraph.globalToLocal(point);
+      final position = paragraph.getPositionForOffset(local).offset;
+      return words
+          .where((r) =>
+              r.$1 <= position &&
+              position <= r.$2 &&
+              paragraph
+                  .getBoxesForSelection(
+                      TextSelection(baseOffset: r.$1, extentOffset: r.$2))
+                  .any((box) => box.toRect().contains(local)))
+          .firstOrNull
+          ?.$3;
+    }
+    return words
+        .where((r) => r.$1 < selection.end && r.$2 > selection.start)
+        .firstOrNull
+        ?.$3;
+  }
+
+  (int,int) sourceBounds(TextSelection selection) {
+    if (widget.script == Script.roman && displayText != widget.text) {
+      final offsets = paliQuoteBoundaries(widget.text, displayText);
+      if (offsets != null) return (offsets[selection.start], offsets[selection.end]);
+    }
+    if (widget.script != Script.roman || displayText != widget.text) {
+      final matches =
+          words.where((r) => r.$1 < selection.end && r.$2 > selection.start);
+      if (matches.isNotEmpty) {
+        return (matches.first.$3, matches.last.$4);
+      }
+    }
+    return (selection.start, selection.end);
+  }
+
   final taps = <TapGestureRecognizer>[];
   final hoverLink = LayerLink();
 
@@ -1039,19 +1239,23 @@ class _LineState extends State<_Line> {
 
   // The render object knows the exact glyph bounds after shaping, script
   // conversion, line wrapping and text scaling.
-  RenderEditable? get editableRender {
-    RenderEditable? editable;
+  T? _renderText<T extends RenderBox>() {
+    T? result;
     void visit(RenderObject child) {
-      if (child is RenderEditable) {
-        editable = child;
-      } else if (editable == null) {
+      if (child is T) {
+        result = child;
+      } else if (result == null) {
         child.visitChildren(visit);
       }
     }
 
     visit(context.findRenderObject()!);
-    return editable;
+    return result;
   }
+
+  RenderEditable? get editableRender => _renderText<RenderEditable>();
+  RenderBox? get glyphRender =>
+      kIsWeb ? _renderText<RenderParagraph>() : editableRender;
 
   // A paragraph can be taller than the viewport. Use the shaped glyph
   // bounds to find the spoken line once the list has mounted that paragraph.
@@ -1070,13 +1274,13 @@ class _LineState extends State<_Line> {
           (!reader.follow || !reader.playing || reader.userScrolling)) {
         return;
       }
-      final render = editableRender;
+      final render = glyphRender;
       final viewport = Scrollable.of(context);
       final box = viewport.context.findRenderObject() as RenderBox?;
       if (render == null || box == null || !render.hasSize || !box.hasSize) {
         return;
       }
-      final glyph = render.getBoxesForSelection(range).firstOrNull;
+      final glyph = _glyphBoxes(render, range).firstOrNull;
       if (glyph == null) return;
       final y = render.localToGlobal(glyph.toRect().center, ancestor: box).dy;
       final pos = viewport.position;
@@ -1090,10 +1294,10 @@ class _LineState extends State<_Line> {
   }
 
   void enter(String raw, String display, int start, Offset pointer) {
-    if (widget.onHover == null || !mounted) return;
-    final render = editableRender;
+    if (widget.onHover == null || !mounted || pane?.active == true) return;
+    final render = glyphRender;
     if (render == null) return;
-    final boxes = render.getBoxesForSelection(
+    final boxes = _glyphBoxes(render,
         TextSelection(baseOffset: start, extentOffset: start + display.length));
     if (boxes.isEmpty) return;
     final local = render.globalToLocal(pointer);
@@ -1107,8 +1311,40 @@ class _LineState extends State<_Line> {
         hoverLink, origin);
   }
 
+  OverlayEntry? notePreview;
+  Timer? noteDelay;
+
+  void hideNote() {
+    noteDelay?.cancel();
+    notePreview?.remove();
+    notePreview = null;
+  }
+
+  void previewNote(Mark mark, Offset point) {
+    hideNote();
+    if (mark.note.isEmpty || pane?.active == true) return;
+    noteDelay = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted || pane?.active == true) return;
+      final p = context.paper;
+      notePreview = OverlayEntry(builder: (c) => IgnorePointer(
+        child: CustomSingleChildLayout(
+          delegate: _PassageToolbarLayout(point, point, MediaQuery.paddingOf(c)),
+          child: Material(color: p.note, elevation: 5,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: p.rule)),
+            child: Container(constraints: const BoxConstraints(maxWidth: 320),
+              padding: const EdgeInsets.all(16),
+              child: Text(mark.note, style: p.style('dictionary/note'),
+                maxLines: 6, overflow: TextOverflow.ellipsis))))));
+      Overlay.of(context).insert(notePreview!);
+    });
+  }
+
   @override
   void dispose() {
+    hideNote();
+    pane?.lines.remove(this);
+    listener.dispose();
     holdTimer?.cancel();
     for (final tap in taps) {
       tap.dispose();
@@ -1120,25 +1356,59 @@ class _LineState extends State<_Line> {
   Widget build(BuildContext context) {
     final p = context.paper;
     final text = widget.text;
-    final parts = <TextSpan>[];
+    var parts = <TextSpan>[];
     final ranges = <(int, int, int, int)>[];
     TextSelection? spokenRange;
     int delta = 0;
     int cursor = 0, index = 0;
+    final marks = widget.marks.toList();
+    // Split the paint at exact source offsets, including spaces and punctuation.
+    // A converted syllable can have a different length, so keep it intact.
+    void paintRange(String value, int start, int end,
+        void Function(String, bool) emit) {
+      bool overlaps(int a, int b) => marks.any((m) => a < m.$2 && b > m.$1);
+      if (marks.isEmpty || value.length != end - start || !overlaps(start, end)) {
+        emit(value, overlaps(start, end));
+        return;
+      }
+      final edges = {start, end};
+      for (final (a, b) in marks) {
+        if (start < a && a < end) edges.add(a);
+        if (start < b && b < end) edges.add(b);
+      }
+      final sorted = edges.toList()..sort();
+      for (var i = 1; i < sorted.length; i++) {
+        final a = sorted[i-1], b = sorted[i];
+        emit(value.substring(a-start, b-start), overlaps(a,b));
+      }
+    }
+
     // Pāḷi editions separate quotation marks with spaces. Tighten the
     // display while retaining the source indices for speech and annotations.
     void punctuation(int until) {
       final original = text.substring(cursor, until);
       final display = widget.onHover == null
           ? original
-          : original
-              .replaceAll('‘‘ ', '“')
-              .replaceAll(' ’’', '”')
-              .replaceAll('‘ ', '‘')
-              .replaceAll(' ’', '’')
-              .replaceAll('’ ', '’');
+          : tightenPaliQuotes(original);
       delta += display.length - original.length;
-      parts.add(TextSpan(text: display));
+      if (display != original && marks.isNotEmpty) {
+        final offsets = paliQuoteBoundaries(original, display)!;
+        var run = 0;
+        bool selected(int i) => marks.any((m) =>
+            cursor + offsets[i] < m.$2 && cursor + offsets[i + 1] > m.$1);
+        for (var i = 1; i <= display.length; i++) {
+          if (i != display.length && selected(i) == selected(run)) continue;
+          parts.add(TextSpan(
+              text: display.substring(run, i),
+              style: selected(run) ? TextStyle(backgroundColor: p.selected) : null));
+          run = i;
+        }
+        return;
+      }
+      paintRange(display, cursor, until, (piece, marked) {
+        parts.add(TextSpan(text: piece,
+            style: marked ? TextStyle(backgroundColor: p.selected) : null));
+      });
     }
 
     for (final match
@@ -1165,24 +1435,37 @@ class _LineState extends State<_Line> {
         spokenRange = TextSelection(
             baseOffset: ranges.last.$1, extentOffset: ranges.last.$2);
       }
-      final marked = widget.marks.any((m) =>
-          m.kind != 'Bookmark' &&
-          match.start < m.start + m.excerpt.length &&
-          match.end > m.start);
+      final marked = marks.any((m) =>
+          match.start < m.$2 && match.end > m.$1);
+      final annotation = marked ? widget.annotations.where((a) =>
+          match.start < a.$2 && match.end > a.$1).firstOrNull?.$3 : null;
       if (index == taps.length) taps.add(TapGestureRecognizer());
       final tap = taps[index++]
-        ..onTap = widget.onWord == null
+        ..onTap = widget.onWord == null && annotation == null
             ? null
-            : () => widget.onWord!(raw, match.start);
+            : () {
+                if (pane?.dismissOnTap() == true) return;
+                if (annotation != null) {
+                  hideNote();
+                  context.findAncestorStateOfType<_WorkspaceState>()!.openHighlight(annotation);
+                  return;
+                }
+                widget.onWord!(raw, match.start);
+              };
       final displayStart = ranges.last.$1;
+      var pieceOffset = match.start;
       void addPiece(String piece, bool tone) {
+        final end = widget.script == Script.roman ? pieceOffset + piece.length : match.end;
+        paintRange(piece, pieceOffset, end, (segment, painted) {
         parts.add(TextSpan(
-            text: piece,
-            recognizer: widget.onWord == null ? null : tap,
-            onEnter: selected
+            text: segment,
+            recognizer: tap.onTap == null ? null : tap,
+            onEnter: annotation != null && annotation.note.isNotEmpty
+                ? (e) => previewNote(annotation, e.position)
+                : selected
                 ? null
                 : (e) => enter(raw, display, displayStart, e.position),
-            onExit: (_) => widget.onLeave(),
+            onExit: (_) { hideNote(); widget.onLeave(); },
             style: TextStyle(
                 color: selected || spoken ? p.action : null,
                 decoration: spoken || tone ? TextDecoration.underline : null,
@@ -1192,7 +1475,9 @@ class _LineState extends State<_Line> {
                         ? p.gold
                         : p('mark/current'),
                 decorationThickness: spoken ? 2 : 1,
-                backgroundColor: marked || selected ? p.selected : null)));
+                backgroundColor: painted || selected ? p.selected : null)));
+        });
+        pieceOffset = end;
       }
 
       if (widget.chantMarks.isEmpty) {
@@ -1206,6 +1491,50 @@ class _LineState extends State<_Line> {
       cursor = match.end;
     }
     punctuation(text.length);
+    final find = widget.find;
+    if (find != null) {
+      parts = find.paint(widget.part!, parts);
+      final hit = find.reveal;
+      if (hit != null && hit.part == widget.part) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || widget.find != find || find.reveal != hit ||
+              widget.part != hit.part) { return; }
+          final render = glyphRender;
+          if (render == null || !render.hasSize) return;
+          final glyph = _glyphBoxes(render, TextSelection(
+              baseOffset: hit.start, extentOffset: hit.end)).firstOrNull;
+          if (glyph == null) return;
+          find.reveal = null;
+          final viewport = Scrollable.of(context);
+          final box = viewport.context.findRenderObject() as RenderBox;
+          final y = render.localToGlobal(glyph.toRect().center, ancestor: box).dy;
+          final pos = viewport.position;
+          if (y < 68 || y > pos.viewportDimension - 32) {
+            pos.jumpTo((pos.pixels + y - pos.viewportDimension * .35)
+                .clamp(pos.minScrollExtent, pos.maxScrollExtent));
+          }
+        });
+      }
+    }
+    if (kIsWeb) {
+      pane ??= context.findAncestorStateOfType<_PassageSelectionState>()!;
+      pane!.lines.add(this);
+      words = ranges;
+      final span = TextSpan(children: parts);
+      displayText = span.toPlainText();
+      return markedLine(
+          spokenRange,
+          p,
+          SelectionListener(
+              selectionNotifier: listener,
+              child: Text.rich(span,
+                  // Flutter measures carets at paragraph ends using the root style.
+                  style: widget.style,
+                  selectionColor: Color.alphaBlend(
+                      p.action.withValues(alpha: .09), p.selected),
+                  textAlign:
+                      widget.center ? TextAlign.center : TextAlign.start)));
+    }
     // SelectableText replaces its controller when the span changes. Preserve
     // the touched span while highlights advance so the menu keeps its range.
     if (!touching && heldSpan != null) {
@@ -1377,9 +1706,13 @@ class _LineState extends State<_Line> {
                 Color.alphaBlend(p.action.withValues(alpha: .09), p.selected),
             textAlign: widget.center ? TextAlign.center : TextAlign.start,
             contextMenuBuilder: buildSelectionMenu));
+    return markedLine(spokenRange, p, selectable);
+  }
+
+  Widget markedLine(TextSelection? spokenRange, Paper p, Widget selectable) {
     if (spokenRange != null) revealSpokenWord(spokenRange);
     final line = _LineMarker(
-        inset: MediaQuery.sizeOf(context).width < 600 ? 7 : 17,
+        inset: widget.railInset,
         selection: spokenRange,
         color: p.action,
         child: selectable);
@@ -1389,10 +1722,15 @@ class _LineState extends State<_Line> {
   }
 }
 
+List<ui.TextBox> _glyphBoxes(RenderBox render, TextSelection range) =>
+    render is RenderParagraph
+        ? render.getBoxesForSelection(range)
+        : (render as RenderEditable).getBoxesForSelection(range);
+
 // Use the shaped glyph bounds so wrapping, scaling and alternate scripts
 // move the marker to the actual spoken line.
 class _LineMarker extends SingleChildRenderObjectWidget {
-  final double inset;
+  final double? inset;
   final TextSelection? selection;
   final Color color;
   const _LineMarker(
@@ -1419,7 +1757,7 @@ class _LineMarker extends SingleChildRenderObjectWidget {
 class _MarkerBox extends RenderProxyBox {
   TextSelection? selection;
   Color color;
-  double inset;
+  double? inset;
   _MarkerBox(this.selection, this.color, this.inset);
   @override
   void paint(PaintingContext context, Offset offset) {
@@ -1427,22 +1765,23 @@ class _MarkerBox extends RenderProxyBox {
     final range = selection;
     if (range == null) return;
     void find(RenderObject node) {
-      if (node is RenderEditable) {
-        final box = node.getBoxesForSelection(range).firstOrNull;
+      if (node is RenderEditable || node is RenderParagraph) {
+        final box = _glyphBoxes(node as RenderBox, range).firstOrNull;
         if (box != null) {
           final center =
               node.localToGlobal(box.toRect().center, ancestor: this);
 
-          if (inset > 7) {
+          final x = -(inset ?? 17.0);
+          if (inset == null) {
             context.canvas.drawLine(
-                offset + Offset(-inset, 4),
-                offset + Offset(-inset, size.height - 4),
+                offset + Offset(x, 4),
+                offset + Offset(x, size.height - 4),
                 Paint()
                   ..color = color.withValues(alpha: .55)
                   ..strokeWidth = 2);
           }
           context.canvas.drawCircle(
-              offset + Offset(-inset, center.dy), 3.5, Paint()..color = color);
+              offset + Offset(x, center.dy), 3.5, Paint()..color = color);
         }
       } else {
         node.visitChildren(find);

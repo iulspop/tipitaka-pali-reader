@@ -55,11 +55,14 @@ void main() {
     ], 200);
   }
 
-  for (final corrupt in [false, true]) {
-    test('compact preview retains timing and same receipt (corrupt=$corrupt)',
+  for (final scenario in ['both', 'en', 'corrupt']) {
+    test('compact preview retains timing and same receipt ($scenario)',
         () async {
+      final both = scenario == 'both';
+      final corrupt = scenario == 'corrupt';
+      final opening = both ? 1 : 2;
       final plan = AudioPlan([
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < (both ? 1 : 3); i++)
           Passage(Place('DN', i + 1), 'Evaṃ.', translation: 'Thus.')
       ]);
       final packet = ByteData(972)
@@ -79,12 +82,12 @@ void main() {
             expect(q['after'], '0');
             return recording(plan.groups.first.text, scale: 10);
           }
-          expect(q['opus'], 'en');
-          expect(q['cursor'], polls == 1 ? '0' : '2');
+          expect(q['opus'], both ? 'both' : 'en');
+          expect(q['cursor'], polls == 1 ? '0' : '$opening');
           if (polls == 2) await finish.future;
-          final count = polls == 1 ? 2 : 1;
+          final count = polls == 1 ? opening : 1;
           final header = utf8.encode(jsonEncode({
-            'previous': polls == 1 ? [] : [digest, digest],
+            'previous': polls == 1 ? [] : List.filled(opening, digest),
             'packets': List.filled(
                 count, [polls == 2 && corrupt ? 'bad' : digest, bytes.length]),
             'after': 0,
@@ -107,7 +110,7 @@ void main() {
         }
         admissions++;
         return Response(
-            '{"receipt":"shared","part":"0-37","state":"running"}', 202);
+            '{"receipt":"shared","part":"0-${plan.groups.single.text.length}","state":"running"}', 202);
       });
       final audio = CloudAudio('https://audio.test', client,
           store: NarrationStore('https://audio.test', client, () => false,
@@ -115,17 +118,21 @@ void main() {
           decoder: (_) async => Float32List(72000))
         ..beginPlayback();
       Future<GeorgeRecording> play(int p) =>
-          audio.playFrom(plan, p, () => true, audible: (p) => p.isOdd);
-      final first = await play(1);
-      expect(first.bounds.keys, [1, 3]);
-      expect(first.bounds[3], (72000, 144000));
+          audio.playFrom(plan, p, () => true, audible: (p) => both || p.isOdd);
+      // A three-second opening line should start while the translation is pending.
+      final start = both ? 0 : 1;
+      final end = both ? 1 : 5;
+      final first = await play(start).timeout(const Duration(seconds: 3));
+      expect(first.bounds.keys, both ? [0] : [1, 3]);
+      expect(first.bounds[start], (0, 72000));
+      if (!both) expect(first.bounds[3], (72000, 144000));
       finish.complete();
-      final last = await play(5);
+      final last = await play(end);
       if (!corrupt) {
-        expect(last.sentence(1), same(first.sentence(1)));
-        expect(last.bounds[5], (144000, 216000));
+        expect(last.sentence(start), same(first.sentence(start)));
+        expect(last.bounds[end], (opening * 72000, (opening + 1) * 72000));
       }
-      expect(last.bounds.containsKey(5), isTrue);
+      expect(last.bounds.containsKey(end), isTrue);
       expect(admissions, 1);
       expect(polls, corrupt ? 3 : 2);
     });
@@ -860,6 +867,27 @@ void main() {
     await tester.pump(const Duration(minutes: 6));
     expect(paths, ['/v1/${plan.id}/0', '/v1/${plan.id}/0', '/v2/wait']);
   });
+  for (final poll in [false, true]) {
+    testWidgets('credit exhaustion during ${poll ? "poll" : "admission"} is explicit',
+        (tester) async {
+      final audio = CloudAudio('https://test', MockClient((r) async {
+        if (r.url.query == 'check=1') return Response('', 204);
+        if (poll && r.url.path != '/v2/wait') {
+          return Response('{"state":"waiting","receipt":"shared","seconds":1}', 202);
+        }
+        return Response('{"state":"paused","reason":"credits"}', 503);
+      }));
+      final fallback = expectLater(audio.playFrom(plan, 0, () => true),
+          throwsA(isA<CreditAudioGap>()));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await fallback;
+      expect(audio.cacheOnly, isTrue);
+      audio.beginPlayback();
+      expect(audio.cacheOnly, isFalse);
+      await tester.pump(const Duration(minutes: 6));
+    });
+  }
   test(
       'an ambiguous admission never resubmits and a later cache hit still plays',
       () async {

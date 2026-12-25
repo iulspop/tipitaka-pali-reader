@@ -9,16 +9,25 @@ import 'compact_audio.dart';
 import 'eleven.dart' show GeorgeBatch;
 import 'pack_cache_io.dart' if (dart.library.js_interop) 'pack_cache_web.dart';
 
-typedef _Asset = ({Uint8List bytes, bool saved});
+typedef _Asset = ({Uint8List bytes, bool saved, bool local});
 
-/// Resolves catalog assets and local copies of previous playback. No operation here can initiate synthesis.
+/// One playback read. Resolve the trace after local lookup so a cancelled
+/// play or revoked preference cannot attach a stale header to a later GET.
+class PlaybackFetch {
+  PlaybackFetch([this.trace]);
+  final Map<String, String>? Function()? trace;
+  bool local = false;
+  Map<String, String>? source;
+}
+
+/// Resolves catalog assets and local copies of previous playback. Only explicit playback feedback can schedule an upgrade.
 class NarrationStore {
   final String endpoint;
   final http.Client client;
   final bool compact;
   final bool Function() _offline;
   DateTime? _retryAt;
-  final Future<PackCache> Function() open;
+  final Future<PackCache> Function()? open;
   final DateTime Function() now;
   final _plans =
       <String, ({DateTime checked, bool offline, Future<List?> rows})>{};
@@ -43,6 +52,8 @@ class NarrationStore {
   }
 
   Future<Uint8List?> _read(String key) async {
+    final open = this.open;
+    if (open == null) return null;
     try {
       return await (await open()).read('audio-$key');
     } catch (_) {
@@ -52,6 +63,11 @@ class NarrationStore {
 
   Future<bool> _save(String key, Uint8List bytes,
       {bool required = false}) async {
+    final open = this.open;
+    if (open == null) {
+      if (required) throw StateError('Offline audio is disabled');
+      return false;
+    }
     try {
       await (await open()).put('audio-$key', bytes);
       return true;
@@ -74,40 +90,124 @@ class NarrationStore {
   }
 
   Future<_Asset> _fetch(String digest,
-      {Completer<void>? abort, int samples = 0}) async {
+      {Completer<void>? abort,
+      int samples = 0,
+      PlaybackFetch? playback}) async {
     final data = await _verifiedCopy(digest);
-    if (data != null) return (bytes: data, saved: true);
+    if (data != null) return (bytes: data, saved: true, local: true);
     if (offline()) throw StateError('Audio not downloaded');
     final uri = Uri.parse('$endpoint/v2/assets/$digest');
-    final http.Response r;
-    if (abort == null) {
-      r = await client.get(uri).timeout(const Duration(seconds: 15));
-    } else {
-      if (abort.isCompleted) throw http.RequestAbortedException(uri);
-      final request =
-          http.AbortableRequest('GET', uri, abortTrigger: abort.future);
-      // Allow a long sentence to arrive at roughly real time plus jitter.
-      r = await client
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(Duration(seconds: 15 + (samples ~/ 24000).clamp(0, 105)),
-              onTimeout: () {
-        if (!abort.isCompleted) abort.complete();
-        throw TimeoutException('Sentence transfer timed out');
-      });
+    Future<http.StreamedResponse> send(Map<String, String>? headers) {
+      if (abort?.isCompleted == true) throw http.RequestAbortedException(uri);
+      final request = abort == null
+          ? http.Request('GET', uri)
+          : http.AbortableRequest('GET', uri, abortTrigger: abort.future);
+      if (headers != null) request.headers.addAll(headers);
+      return client.send(request);
     }
+
+    Future<http.StreamedResponse> receive() async {
+      final headers = playback?.trace?.call();
+      try {
+        return await send(headers);
+      } on http.RequestAbortedException {
+        rethrow;
+      } on http.ClientException {
+        // Some browsers reject a cross-origin tracing preflight. Only an
+        // immutable read can retry without the header, within the same timeout.
+        if (headers == null || offline()) rethrow;
+        return send(null);
+      }
+    }
+
+    // Allow a long sentence to arrive at roughly real time plus jitter.
+    final r = await receive()
+        .then(http.Response.fromStream)
+        .timeout(Duration(seconds: 15 + (samples ~/ 24000).clamp(0, 105)),
+            onTimeout: () {
+      if (abort != null && !abort.isCompleted) abort.complete();
+      throw TimeoutException('Audio transfer timed out');
+    });
     if (r.statusCode != 200 ||
         sha256.convert(r.bodyBytes).toString() != digest) {
       throw const FormatException();
     }
-    return (bytes: r.bodyBytes, saved: await _save(digest, r.bodyBytes));
+    return (
+      bytes: r.bodyBytes,
+      saved: await _save(digest, r.bodyBytes),
+      local: false
+    );
   }
 
-  Future<_Asset> _asset(String id) => _pending.putIfAbsent(
-      id,
-      () => _fetch(id).whenComplete(() {
-            _pending.remove(id);
-          }));
+  Future<_Asset> _asset(String id, [PlaybackFetch? playback]) =>
+      _pending.putIfAbsent(
+          id,
+          () => _fetch(id, playback: playback).whenComplete(() {
+                _pending.remove(id);
+              }));
+
+  // Only the explicit cloud player calls this with a starting position.
+  // Status reads are side-effect free and stop when the details view closes.
+  Future<String?> completion(String id, {int? start}) async {
+    for (int attempt = 0; attempt < (start == null ? 1 : 3); attempt++) {
+      if (offline()) return null;
+      try {
+        final path = '$endpoint/v2/completion/$id';
+        final response = await (start == null
+                ? client.get(Uri.parse(path))
+                : client.post(Uri.parse('$path/$start')))
+            .timeout(const Duration(seconds: 5));
+        if (response.statusCode == 429) return 'Recording request deferred';
+        if (response.statusCode >= 500) throw const FormatException();
+        if (response.statusCode != 200) return null;
+        final data = jsonDecode(response.body) as Map;
+        return switch (data['state']) {
+          'ready' => 'Ready · All passages recorded',
+          'queued' => 'Preparing upcoming passages',
+          'blocked' || 'paused' || 'waiting' => 'Recording waiting to resume',
+          'encoding' ||
+          'verifying' =>
+            'Preparing audio · ${data['verified']} of ${data['total']} verified',
+          'recording' =>
+            "${data['upgrade'] == true ? 'Updating' : 'Recording'} · ${data['published']} of ${data['total']} passages.",
+          _ => null
+        };
+      } catch (_) {
+        if (start != null && attempt < 2) {
+          await Future<void>.delayed(Duration(seconds: 1 << attempt));
+        }
+      }
+    }
+    return start == null ? null : 'Recording request unconfirmed';
+  }
+
+  // Key by the selected row itself. Pinned rows keep their origin across
+  // refreshes. Offline indexes without a live version check stay unclassified.
+  final _sources = Expando<Map<String, String>>();
+  final _legacy = Expando<Set<int>>();
+  final _heard = <(String, int)>{};
+  final _pinned = <String, List>{};
+
+  // Called only after a foreground play request has obtained playable audio.
+  // Fetching a manifest, downloading, or prefetching cannot enqueue upgrades.
+  Future<void> listened(String plan, int group) async {
+    if (offline()) return;
+    final selected = _plans[plan];
+    if (selected == null) return;
+    final rows = await selected.rows;
+    if (rows == null || selected != _plans[plan] || offline()) return;
+    _pinned[plan] = rows;
+    if (_legacy[rows]?.contains(group) != true || !_heard.add((plan, group))) {
+      return;
+    }
+    try {
+      await client
+          .post(Uri.parse('$endpoint/v2/listened/$plan/$group'))
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // Background demand must never disrupt playback.
+    }
+  }
 
   Future<List?> _resolve(String plan) async {
     final key = 'plan-$plan';
@@ -115,18 +215,65 @@ class NarrationStore {
       try {
         final r = await client
             .get(Uri.parse(
-                '$endpoint/v2/documents/$plan${compact ? '?audio=opus' : ''}'))
+                '$endpoint/v2/documents/$plan?layers=1${compact ? '&audio=opus' : ''}'))
             .timeout(const Duration(seconds: 3));
         if (r.statusCode == 404) return null;
         if (r.statusCode == 200) {
-          final bytes =
-              (await _asset(jsonDecode(r.body)['manifest'] as String)).bytes;
-          final map = jsonDecode(utf8.decode(bytes));
-          if (map['version'] != 2 || map['edition'] != plan) {
-            throw const FormatException();
+          final response = jsonDecode(r.body) as Map;
+          final ids = [
+            response['manifest'] as String,
+            ...?response['fallbacks'] as List?
+          ];
+          final scripts = response['scripts'];
+          List? rows;
+          final legacy = <int>{};
+          for (var n = 0; n < ids.length; n++) {
+            if (rows != null && rows.every((row) => row.isNotEmpty)) break;
+            try {
+              final bytes = (await _asset(ids[n] as String)).bytes;
+              final map = jsonDecode(utf8.decode(bytes));
+              if (map['version'] != 2 || map['edition'] != plan) continue;
+              final next = map['entries'] as List;
+              if (next.any((r) => r is! List)) continue;
+              rows ??= List.generate(next.length, (_) => []);
+              if (next.length != rows.length) continue;
+              final older = n > 0 || response['legacy'] == true;
+              final source = {
+                'freshness': older ? 'legacy' : 'current',
+                if (scripts is List && scripts.length == ids.length &&
+                    (scripts[n] == 'kannada' || scripts[n] == 'roman'))
+                  'script': scripts[n] as String,
+              };
+              for (var i = 0; i < next.length; i++) {
+                if (rows[i].isNotEmpty || next[i].isEmpty) continue;
+                rows[i] = next[i];
+                _sources[next[i]] = source;
+                if (older) legacy.add(i);
+              }
+            } catch (_) {
+              if (n + 1 == ids.length && rows == null) rethrow;
+            }
           }
-          await _save(key, bytes);
-          return map['entries'] as List;
+          if (rows == null) throw const FormatException();
+          final pinned = _pinned[plan];
+          if (pinned != null && pinned.length == rows.length) {
+            for (var i = 0; i < rows.length; i++) {
+              if (pinned[i].isEmpty) continue;
+              if (_legacy[pinned]?.contains(i) == true && rows[i].isNotEmpty && !legacy.contains(i)) continue;
+              rows[i] = pinned[i];
+              if (_legacy[pinned]?.contains(i) == true) {
+                legacy.add(i);
+              } else {
+                legacy.remove(i);
+              }
+            }
+          }
+          _legacy[rows] = legacy;
+          await _save(
+              key,
+              utf8.encode(jsonEncode(
+                  {'version': 2, 'edition': plan, 'entries': rows})));
+          return rows;
         }
       } catch (error) {
         disconnected(error);
@@ -159,6 +306,11 @@ class NarrationStore {
   // next start, recheck old pointers and retain immutable assets on disk.
   static const _maxAge = Duration(seconds: 30);
   void refreshOnStart() {
+    for (final plan in _pinned.keys) {
+      if (_legacy[_pinned[plan]!]?.isNotEmpty == true) _plans.remove(plan);
+    }
+    _pinned.clear();
+    _heard.clear();
     final time = now();
     final local = offline();
     _plans.removeWhere((_, plan) =>
@@ -190,7 +342,7 @@ class NarrationStore {
       // A publication can complete while this document is still open.
       // Recheck gaps on demand, sharing the refresh across concurrent reads.
       if (offline() ||
-          available ||
+          (available && _legacy[rows]?.contains(index) != true) ||
           (!prior.offline && now().difference(prior.checked) < _maxAge)) {
         return rows;
       }
@@ -208,6 +360,7 @@ class NarrationStore {
   // Playback can arrive before publication. Commit the pointer last and
   // keep it separate from approved manifests and explicit downloads.
   Future<void> rememberPlayback(String plan, int index, Uint8List bytes) async {
+    if (open == null) return;
     try {
       final id = sha256.convert(bytes).toString();
       await _save(id, bytes, required: true);
@@ -250,14 +403,18 @@ class NarrationStore {
       await _indexedGroup(plan, index, 'plan-$plan') ??
       await _fallback(plan, index);
 
-  Future<(String, int)?> sentence(String plan, int group, int ordinal) async {
+  Future<(String, int)?> sentence(String plan, int group, int ordinal,
+      {PlaybackFetch? playback}) async {
     if (!compact) return null;
     final rows = await _entries(plan, index: group);
     if (rows == null || group >= rows.length) return null;
     if (rows[group] case [{'opus': List packets}, ...]) {
       if (ordinal < 0 || ordinal >= packets.length) return null;
       if (packets[ordinal] case [String digest, int count]) {
-        if (_digest.hasMatch(digest) && count >= 480) return (digest, count);
+        if (_digest.hasMatch(digest) && count >= 480) {
+          playback?.source = _sources[rows[group]];
+          return (digest, count);
+        }
       }
     }
     return null;
@@ -265,13 +422,19 @@ class NarrationStore {
 
   // CloudAudio coalesces these within a playback session. Never share a
   // cancelled HTTP future with the next seek or an explicit download.
-  Future<Uint8List> packet(
-          String digest, int samples, Completer<void> abort) async =>
-      (await _fetch(digest, abort: abort, samples: samples)).bytes;
+  Future<Uint8List> packet(String digest, int samples, Completer<void> abort,
+      {PlaybackFetch? playback}) async {
+    final asset = await _fetch(digest,
+        abort: abort, samples: samples, playback: playback);
+    playback?.local = asset.local;
+    return asset.bytes;
+  }
 
-  Future<Uint8List?> group(String plan, int index) async {
+  Future<Uint8List?> group(String plan, int index,
+      {PlaybackFetch? playback}) async {
     final rows = await _entries(plan, index: index);
     if (rows == null || index >= rows.length || rows[index].isEmpty) {
+      playback?.local = offline();
       // A newer listening session may have cached a passage after a partial
       // download. Only consult those local bytes while disconnected.
       if (offline() && rows != null && index < rows.length) {
@@ -288,7 +451,9 @@ class NarrationStore {
       return offline() ? _fallback(plan, index) : null;
     }
     final id = rows[index].first['asset'] as String;
-    final asset = await _asset(id);
+    final asset = await _asset(id, playback);
+    playback?.source = _sources[rows[index]];
+    playback?.local = asset.local;
     // The next catalog refresh can replace this row with a gap. Retain
     // the exact group independently, just as for compatibility playback.
     // Never replace a good pointer with a take that did not fit on disk.

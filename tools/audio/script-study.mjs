@@ -17,9 +17,12 @@ function shuffle() {
   const options = [...scripts];
   return scripts.map(() => options.splice(randomInt(options.length), 1)[0]);
 }
-const key = existsSync(keyFile)
-  ? JSON.parse(read(keyFile))
-  : { ceto: shuffle(), flood: shuffle() };
+const labeled = process.argv.includes("--labeled");
+const key = labeled
+  ? { ceto: scripts, flood: scripts }
+  : existsSync(keyFile)
+    ? JSON.parse(read(keyFile))
+    : { ceto: shuffle(), flood: shuffle() };
 let html = read("tools/audio/script-study.html", "utf8");
 const sets = [];
 for (const set of ["ceto", "flood"]) {
@@ -82,6 +85,12 @@ for (const set of ["ceto", "flood"]) {
       { input: pcm, maxBuffer: 4 * 1024 * 1024 },
     );
     clips.push({
+      ...(labeled
+        ? {
+            label: script[0].toUpperCase() + script.slice(1),
+            focusLine: text.split("\n\n")[focus],
+          }
+        : {}),
       src: "data:audio/mpeg;base64," + mp3.toString("base64"),
       start: Math.max(0, cuts[focus] / 24000 - 0.25),
       end: cuts[focus + 1] / 24000 + 0.15,
@@ -92,7 +101,7 @@ for (const set of ["ceto", "flood"]) {
     lines: read(root + set + "-roman.txt", "utf8").split("\n\n"),
   });
 }
-write(keyFile, JSON.stringify(key, null, 2), { mode: 0o600 });
+if (!labeled) write(keyFile, JSON.stringify(key, null, 2), { mode: 0o600 });
 html = html.replace(
   "STUDY_ID",
   createHash("sha256").update(JSON.stringify(sets)).digest("hex").slice(0, 24),
@@ -100,4 +109,4 @@ html = html.replace(
 html = html.replace("STUDY_CLIPS", () =>
   JSON.stringify(sets).replaceAll("<", "\\u003c"),
 );
-write(root + "listen.html", html);
+write(root + (labeled ? "compare-scripts.html" : "listen.html"), html);

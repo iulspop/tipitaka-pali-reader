@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart'
     show LicenseRegistry, LicenseEntryWithLineBreaks;
 import 'reader/windows.dart';
+import 'reader/native_link.dart';
 import 'reader/workspace.dart';
 import 'services/database/database_helper.dart';
 import 'routes.dart';
@@ -115,7 +116,7 @@ void main(List<String> args) async {
 
   if (Platform.isLinux || Platform.isWindows) {
     for (final arg in args) {
-      if (arg.startsWith('tpr.pali.tools://')) {
+      if (readerLink(arg) != null) {
         _initialUrl = arg;
         break;
       }
@@ -293,7 +294,7 @@ Future<bool> ensureSingleInstance(List<String> args) async {
       // Find the actual deep link in the args
       String message = 'focus';
       for (final arg in args) {
-        if (arg.startsWith('tpr.pali.tools://')) {
+        if (readerLink(arg) != null) {
           message = arg;
           break;
         }

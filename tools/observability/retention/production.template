@@ -1,0 +1,22 @@
+import { bindings, defineConfig, triggers } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    name: "tpr-support-retention-production",
+    compatibilityDate: "2026-12-14",
+    entrypoint: "worker.mjs",
+    workersDev: false,
+    previewUrls: false,
+    observability: {
+      enabled: false,
+      traces: { enabled: false },
+      logs: { enabled: false, invocationLogs: false },
+    },
+    triggers: [triggers.scheduled({ schedule: "17 * * * *" })],
+    env: {
+      CLEANUP: bindings.text("1"),
+      REPORTS: bindings.r2({ name: "tpr-private-feedback" }),
+      STATE: bindings.r2({ name: "tpr-telemetry-state-production" }),
+    },
+  },
+});

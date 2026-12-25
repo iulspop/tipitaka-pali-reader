@@ -1,3 +1,4 @@
+import { documents, layers } from "../../audio/versions.mjs";
 import { createHash } from "node:crypto";
 type Take = { asset: string; timing: string; seconds: number };
 type Index = { documents: Record<string, string> };
@@ -17,7 +18,11 @@ export async function review(req: Request, bucket: R2Bucket) {
   const current = await bucket.get("v2/current");
   if (!current) return conflict();
   const pointer = await current.json<Index>();
-  if (pointer.documents[edition] !== revision) return conflict();
+  const version = layers(pointer, edition).find(
+    (v) => documents(pointer, v)[edition] === revision,
+  );
+  if (!version) return conflict();
+  const selected = documents(pointer, version);
   const raw = await (await bucket.get("v2/" + revision))?.text();
   if (!raw || hash(raw) !== revision) return conflict();
   const manifest = JSON.parse(raw) as Manifest;
@@ -28,6 +33,7 @@ export async function review(req: Request, bucket: R2Bucket) {
   if (!takes?.length) return conflict();
   const proposals = "private/proposals/" + edition + "/" + group + "/";
   type Proposal = {
+    version?: string;
     entry: Take;
     edit: { edition: string; group: number; from?: string; to?: string };
   };
@@ -40,7 +46,10 @@ export async function review(req: Request, bucket: R2Bucket) {
     );
     return Response.json(
       drafts.filter(
-        (d) => d && !takes.some((t: Take) => t.asset === d.entry.asset),
+        (d) =>
+          d &&
+          (d.version ?? "v1") === version &&
+          !takes.some((t: Take) => t.asset === d.entry.asset),
       ),
     );
   }
@@ -51,7 +60,8 @@ export async function review(req: Request, bucket: R2Bucket) {
     : await (await bucket.get(proposals + asset))?.json<Proposal>();
   if (
     draft &&
-    (draft.entry.asset !== asset ||
+    ((draft.version ?? "v1") !== version ||
+      draft.entry.asset !== asset ||
       draft.edit.edition !== edition ||
       draft.edit.group !== group)
   )
@@ -115,7 +125,7 @@ export async function review(req: Request, bucket: R2Bucket) {
   const data = JSON.stringify(manifest),
     next = hash(data);
   await bucket.put("v2/" + next, data);
-  pointer.documents[edition] = next;
+  selected[edition] = next;
   const ok = await bucket.put("v2/current", JSON.stringify(pointer), {
     onlyIf: { etagMatches: current.etag },
   });

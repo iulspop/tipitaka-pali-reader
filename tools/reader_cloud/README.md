@@ -7,11 +7,17 @@ entry point for installations that use the bundled SQLite databases.
 
 ```sh
 flutter pub get
+python3 tools/reader_cloud/library_order.py --check
 python3 tools/reader_cloud/export.py --translation "en=$TPR_EN_DB"
 flutter test --no-pub test/reader
 python3 tools/reader_cloud/build_web.py
 python3 -m http.server 8769 --bind 127.0.0.1 --directory build/reader-site
 ```
+
+After updating the bundled databases, run `python3 tools/reader_cloud/library_order.py`
+to regenerate the Flutter and HTML library order. The generator uses the original
+TPR `books.sort_order` and the first mapped page of each ePiṭaka volume.
+It keeps each collection together and preserves the order of chapters within volumes.
 
 Open http://127.0.0.1:8769/ and allow the first load to finish online.
 The site needs localhost or HTTPS for the service worker and browser cache.
@@ -109,19 +115,23 @@ Select **George** in the voice menu for Pāḷi, English or both. The published
 reader uses the shared audio service. Listeners need no API key. The device
 voice is available without waiting for new audio.
 
-With a document open, choose **Download available audio** while online.
-This saves published audio and compatible passages from other editions.
-The saved count covers only available groups. Download the text separately
-before switching to offline mode. A download never requests new recordings.
-The reader verifies each audio file and keeps the last successful download
-index until a replacement has finished. Browser storage eviction or clearing
-site data can remove saved recordings.
-
-When the browser reports a lost connection, the reader automatically uses
-local text and verified recordings, including audio cached by prior playback.
-Missing passages use device speech where available. The next lookup after
-reconnecting can use the network again. Turning on **Offline mode** manually
+George streams audio while online. The reader buffers upcoming audio in memory
+during playback. Device speech is available when supported by the device.
+Turning on **Offline mode** manually
 keeps the reader local even after the browser reconnects.
 
 See [Narration V2](../../docs/narration-v2.md) for service configuration,
 cache identity, operator controls and deployment checks.
+
+## Web release with fast reading links
+
+From the repository root, after exporting the current English and Pāḷi corpus, run
+
+```sh
+flutter test --no-pub tools/reader_cloud/indexing_pilot_test.dart
+python3 tools/reader_cloud/build_web.py --reading-preview
+PREVIEW_ROOT=build/reader-preview OPEN=1 KBPS=80000 MODES=request DOCS=sn1.1,sn56.11,mn10,annya_chant_daily~1 node tools/reader_cloud/preview_test.cjs
+tools/audio/node_modules/.bin/wrangler deploy --config tools/feedback/wrangler.reader.jsonc --assets "$PWD/build/reader-preview" --dry-run
+```
+
+Remove the dry-run flag to publish. This build defers Literata and chanting bodies. It serves four selectable HTML passages under /read/ with indexing disabled. The preview remains readable for saved sessions and explicit passage links. Tap Open reader here to continue in Flutter. For multilingual views and highlighted links run the local publisher described in the [routing plan](../../docs/reader-routing-pilot-plan.md). Keep the asset override on subsequent releases. The default reader-site build omits these optimizations and links.

@@ -19,11 +19,13 @@ class AppDelegate: FlutterAppDelegate {
       if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
           let incomingURL = userActivity.webpageURL {
           
-          // 2. Convert "https://" to "tpr.pali.tools://"
-          //    This forces the app to treat it exactly like the Chrome redirect!
+          guard ["tipitakapalireader.org", "tpr.pali.tools"].contains(incomingURL.host ?? ""),
+                let action = incomingURL.pathComponents.dropFirst().first,
+                ["open", "read"].contains(action) else { return false }
           var components = URLComponents(url: incomingURL, resolvingAgainstBaseURL: true)
-          components?.scheme = "tpr.pali.tools" // <--- The Magic Switch
-          
+          components?.scheme = "tpr.pali.tools"
+          components?.host = action
+          components?.path = String(incomingURL.path.dropFirst(action.count + 1))
           if let customSchemeURL = components?.url {
               // 3. Re-open the URL using the custom scheme
               NSWorkspace.shared.open(customSchemeURL)

@@ -3,6 +3,22 @@ import '../utils/pali_script.dart';
 import '../utils/pali_script_converter.dart';
 import 'corpus.dart';
 
+String _hitCitation(Passage hit) => compactCitation(
+    RegExp(r'^(?:BU |BI )?[A-ZṬ]+\s+[\d.\-–]+').firstMatch(hit.pali)?[0] ?? '');
+
+// Keep group suggestions separate from exact destinations. A group should
+// never auto-open its first member on mobile or trigger a full passage scan.
+bool referenceGroup(String query, Passage hit) {
+  final ref = compactCitation(query);
+  return _hitCitation(hit).startsWith(ref.endsWith('.') ? ref : '$ref.');
+}
+
+bool directReference(String query, Passage hit) {
+  final ref = _hitCitation(hit);
+  return (ref.isNotEmpty && compactCitation(query) == ref) ||
+      query.toLowerCase() == hit.place.key.toLowerCase();
+}
+
 // Collection nodes are structural and have no corresponding sentence.
 const _groups = {
   'en': {
@@ -128,20 +144,27 @@ extension LibrarySearch on LibraryNames {
       {String? book,
       bool exact = false,
       String only = '',
-      bool preview = false}) {
-    final languages = only.isEmpty
-        ? {
-            '',
-            for (final lang in ['en', language])
-              if (installed.contains(lang)) lang
-          }
-        : {only};
+      bool preview = false,
+      Set<String>? booksInScope,
+      bool paliOnly = false}) {
+    final languages = paliOnly
+        ? {''}
+        : only.isEmpty
+            ? {
+                '',
+                for (final lang in ['en', language])
+                  if (installed.contains(lang)) lang
+              }
+            : {only};
     Stream<List<Passage>> matches(String lang) {
-      final stream = corpus.passages(
-          lang.isEmpty ? romanQuery(query, script) : query,
-          book: book,
-          exact: exact,
-          language: lang);
+      final text = lang.isEmpty ? romanQuery(query, script) : query;
+      final stream = booksInScope == null
+          ? corpus.passages(text, book: book, exact: exact, language: lang)
+          : corpus.scopedPassages(text,
+              booksInScope: booksInScope,
+              book: book,
+              exact: exact,
+              language: lang);
       return preview ? stream.take(1) : stream;
     }
 

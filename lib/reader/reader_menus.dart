@@ -89,7 +89,7 @@ extension _ReaderMenus on _WorkspaceState {
               child: Padding(
                   padding: EdgeInsets.only(
                       bottom: MediaQuery.viewInsetsOf(c).bottom),
-                  child: surface(c))));
+                  child: selectable(surface(c)))));
       return;
     }
     showDialog<void>(
@@ -114,7 +114,7 @@ extension _ReaderMenus on _WorkspaceState {
                   alignment:
                       compact ? Alignment.bottomCenter : Alignment.topRight,
                   child:
-                      SizedBox(width: editor ? 480 : 390, child: surface(c))));
+                      SizedBox(width: editor ? 480 : 390, child: selectable(surface(c)))));
         });
   }
 
@@ -194,60 +194,206 @@ extension _ReaderMenus on _WorkspaceState {
       ? 'Roman'
       : listOfScripts.firstWhere((e) => e.script == script).nameInLocale;
 
-  void more() => readerMenu(
+  Future<Uri> appDestination(CloudCorpus source, WorkRecord work, Place at) async {
+    final options = study?.route.work.key == work.key
+        ? Map<String, String>.of(study!.route.options)
+        : <String, String>{};
+    final anchor = passageAnchor(at);
+    if (study?.route.from?.key != at.key) {
+      for (final key in ['to', 'sel', 'mark', 'src']) {
+        options.remove(key);
+      }
+    }
+    options['from'] = anchor;
+    final path = study?.route.work.key == work.key
+        ? study!.route.uri.path : work.path;
+    final route = Uri(path: path, queryParameters: options, fragment: anchor);
+    final pali = lines.where((l) => l.place.key == at.key).firstOrNull?.pali ?? '';
+    final title = loc.title;
+    final page = await source.originalPage(at);
+    return originalAppLink(route, work.key, page, pali, name: title);
+  }
+
+  void more() {
+    final work = workRegistry.at(loc.place);
+    final source = corpus;
+    final destination = kIsWeb && source is CloudCorpus &&
+        !loc.searching && loc.page == null && work != null
+        ? appDestination(source, work, loc.place) : null;
+    readerMenu(
       'More',
       (c) => menuStack([
-            menuRow(c, 'Reading layout', layoutMenu,
-                value: _layoutName(loc.layout), dismiss: true),
-            menuRow(c, 'Appearance', appearance,
-                value: _themeName(s.mode), dismiss: true),
-            menuRow(c, 'Read aloud', play, dismiss: true),
-            menuRow(c, 'Voice and speed', voiceSettings, dismiss: true),
-            menuRow(c, 'Bookmark', () => save('Bookmark'), dismiss: true),
-            menuRow(c, 'Saved', () => personal(true), dismiss: true),
+            if (destination != null)
+              FutureBuilder<Uri>(future: destination, builder: (context, state) {
+                final uri = state.data;
+                if (uri == null) {
+                  return SizedBox(height: 44, child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Text(state.hasError ? 'App link unavailable' : 'Preparing app link…',
+                            style: c.paper.style('ui/body', c.paper.muted)))));
+                }
+                return menuRow(c, 'Open in app', () async {
+                  try {
+                    if (await launchUrl(uri, webOnlyWindowName: '_self')) return;
+                  } catch (_) {
+                    // Keep reading in the browser if the launch was blocked.
+                  }
+                  if (mounted) message('Could not open TPR.');
+                }, dismiss: true);
+              }),
+            menuRow(c, 'Bookmarks', () => personal(true), dismiss: true),
+            if (!kIsWeb) ...[
+              menuRow(c, 'Read aloud', play, dismiss: true),
+              menuRow(c, 'Voice and speed', voiceSettings, dismiss: true),
+              menuRow(c, 'Bookmark', () => save('Bookmark'), dismiss: true),
+            ],
             menuRow(c, 'History', () => personal(false), dismiss: true),
             menuRow(c, 'Settings', settings, dismiss: true),
+            if (kIsWeb) ...[
+              menuRow(c, ReaderPage.about.title, () => s.openPage(ReaderPage.about), dismiss: true),
+              menuRow(c, 'Feedback', openConversation, dismiss: true),
+            ],
             if (corpus is! CloudCorpus && ReaderWindows.secondary == null)
               menuRow(c, 'Other TPR tools',
                   () => Navigator.pushNamed(context, '/setting'),
                   dismiss: true)
-          ]));
+          ], gap: kIsWeb && MediaQuery.sizeOf(c).height < 740 ? 6 : 12));
+
+  }
+
+  Widget reportingSwitch() {
+    String? error;
+    return StatefulBuilder(builder: (c, update) {
+      final paper = c.paper;
+      final country = observe('country', '');
+      final flags = {
+        observe('enabled', '') == '1',
+        if (country.isNotEmpty) country == '1',
+        _playbackReportingEnabled,
+      };
+      return Material(
+          color: paper.page,
+          borderRadius: BorderRadius.circular(6),
+          child: SwitchListTile(
+              title: Text('Help improve TPR', style: paper.style('ui/body')),
+              subtitle: Text(error ??
+                  (flags.length > 1
+                      ? 'Some reporting is on. Turn off to stop all reporting.'
+                      : 'Share usage, country, reading and listening activity, and errors from this browser.'),
+                  style: paper.style('ui/label', error == null ? paper.muted : paper.action)),
+              value: flags.contains(true),
+              onChanged: (on) async {
+                if (!on && !await confirmReportingOff(c)) return;
+                if (!c.mounted) return;
+                final value = on ? '1' : '0';
+                // Apply every preference even if one storage write fails.
+                final results = [
+                  observe('consent', value),
+                  if (country.isNotEmpty) observe('setCountry', value),
+                  observe('setPlaybackPreference', value),
+                ];
+                update(() {
+                  error = results.every((r) => r == 'saved')
+                      ? null
+                      : 'Could not save all changes. Check browser storage.';
+                });
+              }));
+    });
+  }
+
+  Future<bool> confirmReportingOff(BuildContext context) async {
+    var confirmed = false;
+    return await showDialog<bool>(
+        context: context,
+        builder: (c) => StatefulBuilder(builder: (c, change) {
+              void submit() {
+                if (confirmed) Navigator.pop(c, true);
+              }
+
+              return AlertDialog(
+                  title: const Text('Turn off reporting?'),
+                  content: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const Text('These reports help us find slow pages, fix playback problems and see which texts people use. Turning them off stops future reporting from this browser.'),
+                    const SizedBox(height: 16),
+                    TextField(
+                        autofocus: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: const InputDecoration(
+                            labelText: 'Type OFF to confirm',
+                            border: OutlineInputBorder()),
+                        onChanged: (text) => change(() {
+                              confirmed = text.trim().toUpperCase() == 'OFF';
+                            }),
+                        onSubmitted: (_) => submit()),
+                  ])),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(c, false),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: confirmed ? submit : null,
+                        child: const Text('Turn off')),
+                  ]);
+            })) ??
+        false;
+  }
 
   void settings() => readerMenu(
       'Settings',
       (c) => menuStack([
-            menuRow(c, 'Reading', appearance,
-                value: _themeName(s.mode), dismiss: true),
-            menuRow(c, 'Main translation', translationMenu,
-                value: languageName(mainTranslation), dismiss: true),
             menuRow(c, 'Pāḷi script', () => scripts(settings),
                 value: scriptName, dismiss: true),
-            menuRow(
-                c,
-                corpus is CloudCorpus
-                    ? 'Offline reading'
-                    : 'Translation downloads',
-                downloads,
-                dismiss: true),
-            menuRow(c, 'Chanting', () {
-              s.chant = !s.chant;
-              s.changed();
-            }, value: s.chant ? 'On' : 'Off', selected: s.chant),
-            menuRow(c, 'Voice and speed', voiceSettings, dismiss: true),
+            menuRow(c, 'Primary translation', () => translationMenu(),
+                value: languageName(mainTranslation), dismiss: true),
+            if (kIsWeb && readerLanguages(corpus).length > 1)
+              menuRow(c, 'Secondary translation', () => translationMenu(secondary: true),
+                value: s.secondaryTranslation.isEmpty ? 'Off' : languageName(s.secondaryTranslation), dismiss: true),
+            if (!kIsWeb) ...[
+              menuRow(
+                  c,
+                  corpus is CloudCorpus
+                      ? 'Offline reading'
+                      : 'Translation downloads',
+                  downloads,
+                  dismiss: true),
+              menuRow(c, 'Chanting', () {
+                s.chant = !s.chant;
+                s.changed();
+              }, value: s.chant ? 'On' : 'Off', selected: s.chant),
+            ],
+            if (kIsWeb && const bool.fromEnvironment('TPR_OBSERVE'))
+              reportingSwitch(),
           ], gap: 8));
 
-  void translationMenu() => readerMenu(
-      'Main translation',
+  void translationMenu({bool secondary = false}) => readerMenu(
+      secondary ? 'Secondary translation' : 'Primary translation',
       (c) => menuStack([
-            for (final lang in {'en', ...readerLanguages(corpus)})
-              menuRow(c, languageName(lang), () {
-                s.mainTranslation = lang;
+            for (final lang in {if (secondary) '' else 'en', ...readerLanguages(corpus)})
+              if (!secondary || lang != mainTranslation)
+              menuRow(c, lang.isEmpty ? 'Off' : languageName(lang), () {
+                if (secondary) {
+                  s.secondaryTranslation = lang;
+                } else {
+                  if (s.secondaryTranslation == lang) s.secondaryTranslation = mainTranslation;
+                  s.mainTranslation = lang;
+                }
+                if (kIsWeb) {
+                  studyLocations[loc] = null;
+                  s.setReadingLayout(ReadingLayout(Layout.interleaved, second: mainTranslation));
+                  if (!blankTab && !loc.searching) {
+                    unawaited(reload());
+                    syncHistory(cursor: true);
+                  }
+                }
                 refresh();
                 unawaited(loadTitles());
                 if (treeInput.text.isNotEmpty) filterLibrary(treeInput.text);
                 settings();
-              }, selected: mainTranslation == lang, dismiss: true),
-            if (corpus is! CloudCorpus)
+              }, selected: (secondary ? s.secondaryTranslation : mainTranslation) == lang, dismiss: true),
+            if (!kIsWeb && corpus is! CloudCorpus)
               menuRow(c, 'Translation downloads', downloads, dismiss: true),
           ], gap: 8));
 
@@ -255,13 +401,41 @@ extension _ReaderMenus on _WorkspaceState {
       'Script',
       (c) => menuStack([
             for (final info in listOfScripts)
-              menuRow(c, info.nameInLocale, () {
-                Prefs.currentScriptLanguage = info.localeCode;
-                if (treeInput.text.isNotEmpty) filterLibrary(treeInput.text);
-                refresh();
-                back();
-              }, selected: info.script == script, dismiss: true),
+              if (ScriptFonts.enabled)
+                // The picker itself displays each label in its own script.
+                FutureBuilder<void>(
+                    future: ScriptFonts.ensure(info.script),
+                    builder: (context, snapshot) => scriptRow(c, info, back,
+                        ready: snapshot.connectionState == ConnectionState.done &&
+                            !snapshot.hasError))
+              else
+                scriptRow(c, info, back),
           ], gap: 8));
+
+  Widget scriptRow(BuildContext c, ScriptInfo info, VoidCallback back,
+      {bool ready = true}) {
+    return menuRow(c, ready ? info.nameInLocale : info.script.name, () async {
+      if (!ready) {
+        try {
+          await ScriptFonts.ensure(info.script);
+        } catch (_) {
+          if (c.mounted) message('Could not load this font. Reconnect and retry.');
+          return;
+        }
+        if (!mounted || !c.mounted || ModalRoute.of(c)?.isCurrent != true) {
+          return;
+        }
+      }
+      Navigator.pop(c);
+      Prefs.currentScriptLanguage = info.localeCode;
+      if (treeInput.text.isNotEmpty) filterLibrary(treeInput.text);
+      refresh();
+      back();
+    }, selected: info.script == script,
+        font: ScriptFonts.enabled && ready && info.script != Script.roman
+            ? FontUtils.getfontName(script: info.script)
+            : null);
+  }
 
   void appearance() {
     bool choosingFont = false;
@@ -299,7 +473,10 @@ extension _ReaderMenus on _WorkspaceState {
               return menuStack([
                 if (script == Script.roman) ...[
                   menuRow(c, 'Typeface',
-                      () => change(() => choosingFont = !choosingFont),
+                      () {
+                        if (!choosingFont) ScriptFonts.previewLiterata();
+                        change(() => choosingFont = !choosingFont);
+                      },
                       value: font, icon: choosingFont ? 'Collapse' : 'Forward'),
                   if (choosingFont)
                     for (final face in {
@@ -308,7 +485,16 @@ extension _ReaderMenus on _WorkspaceState {
                       'Literata',
                       font
                     })
-                      menuRow(c, face, () {
+                      menuRow(c, face, () async {
+                        if (ScriptFonts.deferLiterata && face == 'Literata') {
+                          try {
+                            await ScriptFonts.literata();
+                          } catch (_) {
+                            if (c.mounted) message('Could not load Literata.');
+                            return;
+                          }
+                          if (!c.mounted) return;
+                        }
                         Prefs.romanFontName = face;
                         change(() => choosingFont = false);
                         s.changed();
@@ -316,6 +502,9 @@ extension _ReaderMenus on _WorkspaceState {
                 ],
                 menuRow(c, 'Script', () => scripts(appearance),
                     value: scriptName, dismiss: true),
+                if (phone)
+                  menuRow(c, 'Reading layout', layoutMenu,
+                      value: _layoutName(loc.layout), dismiss: true),
                 step('Text size', '${s.textSize.round()}', s.textSize, 16, 56,
                     1, (v) => s.textSize = v),
                 step('Line spacing', s.lineSpacing.toStringAsFixed(2),
@@ -403,6 +592,7 @@ extension _LayoutMenu on _WorkspaceState {
     bool choosing = false;
     var continuous = s.continuousFlow;
     var minimap = s.showMinimap;
+    var centered = s.centerText;
     final initial = (primary, second, target, mode, continuous);
     String name(String lang) => lang.isEmpty ? 'Pāḷi' : languageName(lang);
     readerMenu(
@@ -512,10 +702,13 @@ extension _LayoutMenu on _WorkspaceState {
                       'One at a time', !continuous, () => continuous = false),
                   segment('Continuous', continuous, () => continuous = true)
                 ]),
-                if (!phone)
+                if (kIsWeb)
+                  menuRow(c, 'Center text', () => change(() => centered = !centered),
+                      selected: centered, value: centered ? 'On' : 'Off'),
+                if (wide)
                   menuRow(c, 'Minimap', () => change(() => minimap = !minimap),
                       selected: minimap, value: minimap ? 'On' : 'Off'),
-                if (langs.isEmpty && corpus is! CloudCorpus)
+                if (!kIsWeb && langs.isEmpty && corpus is! CloudCorpus)
                   menuRow(c, 'Download a translation', downloads,
                       icon: 'Download', dismiss: true),
                 if (corpus is CloudCorpus &&
@@ -527,8 +720,9 @@ extension _LayoutMenu on _WorkspaceState {
                           'ePitaka.org AI translation (2026), using Myanmar Nissaya data from Wikipali.org. Check the Pāḷi where it matters.',
                           style: paper.style('ui/label', paper.muted))),
                 menuAction(c, 'Return to reading', () {
-                  if (minimap != s.showMinimap) {
-                    s.showMinimap = minimap;
+                  if (minimap != s.showMinimap || centered != s.centerText) {
+                    if (minimap != s.showMinimap) s.showMinimap = minimap;
+                    if (centered != s.centerText) s.centerText = centered;
                     if (!preferSplit &&
                         initial ==
                             (primary, second, target, mode, continuous)) {
@@ -538,6 +732,7 @@ extension _LayoutMenu on _WorkspaceState {
                     }
                   }
                   s.continuousFlow = continuous;
+                  studyLocations[loc] = null;
                   s.setReadingLayout(ReadingLayout(
                       paired
                           ? (splitOnly ? Layout.split : mode)

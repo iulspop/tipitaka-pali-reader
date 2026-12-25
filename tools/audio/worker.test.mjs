@@ -2,18 +2,49 @@ import { gzipSync } from "node:zlib";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { sharedJob } from "../observability/fixtures/shared-job.mjs";
+import { validate } from "../observability/contracts/events.mjs";
+import { createHmac, createHash } from "node:crypto";
 import { Miniflare } from "miniflare";
 import { review } from "../narration-admin/src/review.ts";
 
-test("concurrent keyless listeners share one bounded bilingual performance", async (t) => {
+async function englishMap(bucket, id) {
+  const save = async (value) => {
+    const bytes = Buffer.isBuffer(value)
+      ? value
+      : Buffer.from(JSON.stringify(value));
+    const key = createHash("sha256").update(bytes).digest("hex");
+    await bucket.put("private/timings/" + key, bytes);
+    return key;
+  };
+  const block = gzipSync(JSON.stringify([[[0, "EN", "en", 0, [[0, 0, 4]]]]]));
+  const archive = await save(block);
+  const shard = await save({
+    archive,
+    plans: { [id]: { document: "EN", blocks: [[0, block.length, archive]] } },
+  });
+  await bucket.put(
+    "private/timings/current",
+    JSON.stringify({ id: await save({ [id.slice(0, 2)]: shard }) }),
+  );
+}
+
+test("concurrent keyless listeners share one bounded bilingual performance", (t) => sharedPerformance(t, false));
+test("100 listeners share a rate-limited retry and a single cost report", (t) => sharedPerformance(t, true));
+
+async function sharedPerformance(t, retry) {
   const groups = ["Bhikkhū\n\nMonks", "Ānanda\n\nFriend"];
+  const spoken = "ಭಿಕ್ಖೂ\n\nMonks\n\nಆನನ್ದ\n\nFriend";
   const calls = [];
+  const events = [];
+  const rehearsal = sharedJob(t);
+  const listeners = rehearsal.clients.map((c) => c.token);
   const gate = Promise.withResolvers();
   let active = 0,
     peak = 0;
   const mf = new Miniflare({
     modules: true,
+    modulesRoot: "..",
     scriptPath: "edge.mjs",
     script: readFileSync("edge.mjs", "utf8").replace(
       "@evan/opus/wasm/opus.wasm",
@@ -21,7 +52,18 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     ),
     modulesRules: [{ type: "CompiledWasm", include: ["**/*.wasm"] }],
     compatibilityDate: "2026-07-30",
-    bindings: { ELEVENLABS_API_KEY: "fake", OPUS_PUBLICATION: "1" },
+    bindings: {
+      ELEVENLABS_API_KEY: "fake",
+      OPUS_PUBLICATION: "1",
+      COLLECT: "1",
+      OBS_JOB_KEY: "fixture",
+    },
+    serviceBindings: {
+      TELEMETRY: async (req) => {
+        events.push(...(await req.json()));
+        return new Response(null, { status: 202 });
+      },
+    },
     durableObjects: { POOL: { className: "CapacityPool", useSQLite: true } },
     d1Databases: ["DB"],
     r2Buckets: ["AUDIO"],
@@ -38,7 +80,9 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
       assert.equal(model_id, "eleven_v4");
       const text = inputs[0].text;
       calls.push(text);
-      const full = text === groups.join("\n\n");
+      if (retry && calls.length === 1)
+        return Response.json({detail:{status:"too_many_concurrent_requests"}}, {status:429, headers:{"retry-after":"2"}});
+      const full = text === spoken;
       const raw = Buffer.from(
         JSON.stringify({
           audio_base64: Buffer.alloc(
@@ -59,6 +103,7 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
             c.close();
           },
         }),
+        {headers:{"character-cost":"15"}},
       );
     },
   });
@@ -87,7 +132,10 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   };
   const block = gzipSync(
     JSON.stringify(
-      groups.map((g, i) => [[i, "SN:" + i, "pi", 0, [[0, 0, 4]]]]),
+      groups.map((g, i) => [
+        [i, "SN:" + i, "pi", 0, [[0, 0, 4]]],
+        [i, "SN:" + i, "en", g.indexOf("\n\n") + 2, [[0, 0, 4]]],
+      ]),
     ),
   );
   const alt = gzipSync(
@@ -123,9 +171,10 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     .prepare("INSERT INTO catalog VALUES(?, 'test',12,?)")
     .bind(id, packed.length)
     .run();
-  const get = (i) =>
+  const get = (i, traceparent) =>
     mf.dispatchFetch("https://audio.test/v1/" + id + "/" + i, {
       method: "POST",
+      headers: traceparent ? { traceparent } : {},
     });
   assert.equal((await get("other")).status, 404);
   assert.equal((await get(9)).status, 404);
@@ -143,9 +192,10 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     400,
   );
   assert.equal(calls.length, 0);
+  await rehearsal.start();
   const receipts = await Promise.all(
-    Array.from({ length: 25 }, async (_, i) => {
-      const response = await get(i % 2);
+    rehearsal.clients.map(async ({ header }, i) => {
+      const response = await get(i % 2, header);
       // Synthesis is held behind the gate, so every listener must join.
       assert.equal(response.status, 202);
       const { receipt } = await response.json();
@@ -219,6 +269,7 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   assert(variant, "No Opus variant");
   assert.deepEqual(await document(), { manifest: rev });
   const opusManifest = await (await bucket.get("v2/" + variant)).json();
+  const packets = [];
   for (const row of opusManifest.entries) {
     const [[digest, count]] = row[0].opus;
     const packet = Buffer.from(
@@ -227,10 +278,12 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     assert.equal(packet.readUInt32LE(), count);
     assert.equal(packet.toString("ascii", 968, 972), "OggS");
     assert.equal(createHash("sha256").update(packet).digest("hex"), digest);
+    packets.push(digest);
     delete row[0].opus;
   }
   assert.deepEqual(opusManifest, manifest);
-  assert.equal(calls.length, 1);
+  const attempts = retry ? 2 : 1;
+  assert.equal(calls.length, attempts);
   assert.equal(
     entry.audio,
     createHash("sha256").update(Buffer.alloc(2000000, 3)).digest("hex"),
@@ -247,7 +300,73 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     .alternatives["Commentary:0"][0];
   assert.equal(altTiming.place, "Commentary:1");
   assert.equal(altTiming.words[0][0], 42);
-  assert.deepEqual(calls, [groups.join("\n\n")]);
+  assert.deepEqual(calls, Array(attempts).fill(spoken));
+  // Reconcile real Worker emissions against the local D1 reservation before
+  // the rest of this test deliberately requests additional candidates.
+  const ledger = (await db.prepare("SELECT job, failure FROM attempts ORDER BY id").all()).results;
+  assert.equal(ledger.length, attempts);
+  if (retry) assert.match(ledger[0].failure, /^provider_429_/);
+  assert.equal(ledger.at(-1).failure, null);
+  const ref = createHmac("sha256", "fixture")
+    .update(ledger[0].job)
+    .digest("hex")
+    .slice(0, 32);
+  for (
+    let n = 0;
+    n < 100 &&
+    events.filter(
+      (e) =>
+        e.job_ref === ref &&
+        ["audio.admit", "generation.attempt", "generation.settled"].includes(e.name),
+    ).length <
+      listeners.length + 2 * attempts;
+    n++
+  )
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  const admitted = events.filter(
+    (e) => e.job_ref === ref && e.name === "audio.admit",
+  );
+  assert.equal(admitted.length, listeners.length);
+  assert.deepEqual(
+    new Set(admitted.map((e) => e.linked_trace_id)),
+    new Set(listeners),
+  );
+  const generated = events.filter((e) => e.name === "generation.attempt");
+  assert.equal(generated.length, attempts);
+  assert.equal(generated[0].job_ref, ref);
+  assert.equal(generated.filter(e => e.outcome === "success").length, 1);
+  assert.ok(events.every((e) => validate(e, "audio")));
+  assert.ok(!JSON.stringify(events).includes(ledger[0].job));
+  const preflight = await mf.dispatchFetch("https://audio.test/v2/assets/" + packets[0], {
+    method: "OPTIONS",
+    headers: { Origin: "https://fixture.invalid", "Access-Control-Request-Headers": "traceparent", "Access-Control-Request-Method": "GET" },
+  });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get("access-control-allow-headers"), /traceparent/i);
+  assert.match(preflight.headers.get("access-control-allow-methods"), /GET/);
+  for (let start = 0; start < listeners.length; start += 10) {
+    await Promise.all(
+      listeners.slice(start, start + 10).map(async (_, i) => {
+        const digest = packets[(start + i) % 2];
+        const delivery = await mf.dispatchFetch(
+          "https://audio.test/v2/assets/" + digest,
+          { headers: { traceparent: rehearsal.clients[start + i].header } },
+        );
+        assert.equal(delivery.status, 200);
+        assert.equal(
+          createHash("sha256")
+            .update(Buffer.from(await delivery.arrayBuffer()))
+            .digest("hex"),
+          digest,
+        );
+      }),
+    );
+  }
+  for (let n = 0; n < 100 && events.filter(e => e.name === "audio.deliver" && e.linked_trace_id).length < listeners.length; n++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  await rehearsal.verify(events.slice(), retry);
+  if (retry) return;
+  assert.equal(calls.length, 1);
   const ns = await mf.getDurableObjectNamespace("POOL");
   const stub = ns.get(ns.idFromName("elevenlabs:primary"));
   const candidate = async (opts) =>
@@ -292,7 +411,7 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
     (await (await bucket.get("v2/current")).json()).documents[id],
     rev,
   );
-  assert.deepEqual(calls, [groups.join("\n\n"), "Aa-nan-da\n\nFriend"]);
+  assert.deepEqual(calls, [spoken, "ಅಅ-ನನ್-ದ\n\nFriend"]);
 
   // Exercise the same approval handler used by the dashboard against the
   // Worker fixture. An older chapter master must not mask a preferred edit.
@@ -334,7 +453,20 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
   await bucket.put("catalog/" + editId, editRaw);
   const revisedBlock = gzipSync(
     JSON.stringify(
-      edited.map((_, i) => [[i, "Edited:" + i, "pi", 0, [[0, 7, 11]]]]),
+      edited.map((_, i) => [
+        [i, "Edited:" + i, i === 1 ? "en" : "pi", 0, [[0, 7, 11]]],
+        ...(i === 1
+          ? []
+          : [
+              [
+                i,
+                "Edited:" + i,
+                "en",
+                edited[i].indexOf("\n\n") + 2,
+                [[0, 0, 4]],
+              ],
+            ]),
+      ]),
     ),
   );
   const blockId = await save(revisedBlock);
@@ -418,20 +550,39 @@ test("concurrent keyless listeners share one bounded bilingual performance", asy
         method: "POST",
       })
     ).status,
+    503,
+  );
+  await englishMap(bucket, updated);
+  assert.equal(
+    (
+      await mf.dispatchFetch("https://audio.test/v1/" + updated + "/0", {
+        method: "POST",
+      })
+    ).status,
     202,
   );
   await untilReady("https://audio.test/v1/" + updated + "/0");
   assert.equal(peak, 1);
   assert.equal(calls.at(-1), "New translation");
-});
+}
 
 test("V2 immutable delivery needs no provider, queue, catalog or admission", async (t) => {
   let calls = 0;
+  const resolutions = [];
   const mf = new Miniflare({
     modules: true,
+    modulesRoot: "..",
     scriptPath: "worker.mjs",
     compatibilityDate: "2026-07-30",
     r2Buckets: ["AUDIO"],
+    bindings: { COLLECT: "1" },
+    serviceBindings: {
+      TELEMETRY: async (req) => {
+        for (const event of await req.json())
+          if (event.name === "audio.resolve") resolutions.push(event);
+        return new Response(null, { status: 202 });
+      },
+    },
     outboundService() {
       calls++;
       throw Error("Unexpected provider call");
@@ -446,11 +597,26 @@ test("V2 immutable delivery needs no provider, queue, catalog or admission", asy
   const current = () => fetchPath("documents/" + id);
   assert.equal((await current()).status, 404);
   await bucket.put("v2/" + asset, bytes);
+  await bucket.put("v2/current", JSON.stringify({ documents: { [id]: asset } }));
+  assert.deepEqual(await (await current()).json(), { manifest: asset, legacy: true });
+  await bucket.put("v2/current", JSON.stringify({
+    documents: { [id]: asset },
+    rollout: { active: "v1", released: ["v1", "v2"], retired: [] },
+  }));
+  assert.deepEqual(await (await current()).json(), { manifest: asset });
   await bucket.put(
     "v2/current",
-    JSON.stringify({ documents: { [id]: asset } }),
+    JSON.stringify({ paliScript: "kannada", documents: { [id]: asset } }),
   );
   assert.deepEqual(await (await current()).json(), { manifest: asset });
+  for (let n = 0; n < 100 && resolutions.length < 4; n++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(
+    resolutions.map(e => [e.freshness, e.script, e.outcome].join("/")).sort(),
+    ["//failure", "current/kannada/success", "current/roman/success", "legacy/roman/success"],
+  );
+  assert.ok(resolutions.every(e => validate(e, "audio")));
+  assert.ok(!JSON.stringify(resolutions).includes(asset));
   const compact = async () =>
     (await fetchPath("documents/" + id + "?audio=opus")).json();
   assert.deepEqual(await compact(), { manifest: asset });
@@ -458,7 +624,10 @@ test("V2 immutable delivery needs no provider, queue, catalog or admission", asy
   await bucket.put("v2/opus-current", JSON.stringify({ [asset]: variant }));
   assert.deepEqual(await compact(), { manifest: variant });
   assert.deepEqual(await (await current()).json(), { manifest: asset });
-  await bucket.put("v2/current", JSON.stringify({ documents: { [id]: id } }));
+  await bucket.put(
+    "v2/current",
+    JSON.stringify({ paliScript: "kannada", documents: { [id]: id } }),
+  );
   assert.deepEqual(await compact(), { manifest: id });
   await bucket.put("v2/opus-current", "corrupt");
   assert.deepEqual(await compact(), { manifest: id });
@@ -466,6 +635,18 @@ test("V2 immutable delivery needs no provider, queue, catalog or admission", asy
   const hit = await fetchPath("assets/" + asset);
   assert.match(hit.headers.get("cache-control"), /immutable/);
   assert.deepEqual(Buffer.from(await hit.arrayBuffer()), bytes);
+  const layered = async () =>
+    (await fetchPath("documents/" + id + "?layers=1")).json();
+  await bucket.put("v2/current", JSON.stringify({
+    paliScript: "kannada", documents: { [id]: id }, romanDocuments: { [id]: asset },
+  }));
+  assert.deepEqual(await layered(), {
+    manifest: id, fallbacks: [asset], scripts: ["kannada", "roman"],
+  });
+  await bucket.put("v2/current", JSON.stringify({ documents: { [id]: asset } }));
+  assert.deepEqual(await layered(), {
+    manifest: asset, legacy: true, scripts: ["roman"],
+  });
   await bucket.delete("v2/current");
   assert.equal((await current()).status, 404);
   assert.equal((await fetchPath("assets/current")).status, 404);
@@ -493,6 +674,7 @@ async function checkSplit(t, half, expectedCalls, interrupt = false) {
   const inputs = [];
   const mf = new Miniflare({
     modules: true,
+    modulesRoot: "..",
     scriptPath: "worker.mjs",
     compatibilityDate: "2026-07-30",
     bindings: { ELEVENLABS_API_KEY: "fake" },
@@ -623,7 +805,11 @@ async function checkSplit(t, half, expectedCalls, interrupt = false) {
         const bytes = Buffer.from(await r.arrayBuffer());
         assert.equal(bytes.length - bytes.readUInt32BE() - 4, 96000);
         assert.deepEqual(calls, expectedCalls);
-        assert.deepEqual(inputs, [text, "a".repeat(half), "b".repeat(half)]);
+        assert.deepEqual(inputs, [
+          "ಅ".repeat(half) + "\n\n" + "b".repeat(half),
+          "ಅ".repeat(half),
+          "b".repeat(half),
+        ]);
         return;
       }
       assert.equal(r.status, 202);
@@ -704,6 +890,7 @@ async function checkSplit(t, half, expectedCalls, interrupt = false) {
 test("compatibility playback shares immutable GET cache but rechecks the selection", async (t) => {
   const mf = new Miniflare({
     modules: true,
+    modulesRoot: "..",
     scriptPath: "worker.mjs",
     compatibilityDate: "2026-07-30",
     r2Buckets: ["AUDIO"],
@@ -725,7 +912,10 @@ test("compatibility playback shares immutable GET cache but rechecks the selecti
     );
     await bucket.put(
       "v2/current",
-      JSON.stringify({ documents: { [edition]: revision } }),
+      JSON.stringify({
+        paliScript: "kannada",
+        documents: { [edition]: revision },
+      }),
     );
   };
   const get = (asset) =>
@@ -765,17 +955,24 @@ test("compatibility playback shares immutable GET cache but rechecks the selecti
   assert.equal(await (await post()).text(), "original");
 });
 
-for (const timeout of [524, 413, 0])
+for (const { timeout, adaptive } of [
+  { timeout: 524 },
+  { timeout: 413 },
+  {},
+  { adaptive: true },
+])
   test(
     timeout
       ? "an unresolved " +
           timeout +
           " cannot be repurchased by an overlapping edition"
-      : "two listeners receive an early group on one running receipt before final PCM",
+      : adaptive
+        ? "adaptive playback streams a single group's first line before the take is cached"
+        : "two listeners receive an early group on one running receipt before final PCM",
     { timeout: 20000 },
     async (t) => {
       const groups = [
-        "Dhamma Dhamma Dhamma Dhamma\n\nTeaching Teaching",
+        "Kamma Kamma Kamma Kamma\n\nTeaching Teaching",
         "Sati\n\nMindfulness",
         "Sukha\n\nHappiness",
       ];
@@ -784,9 +981,13 @@ for (const timeout of [524, 413, 0])
       const release = Promise.withResolvers();
       const passage = Promise.withResolvers();
       let calls = 0;
+      const spoken =
+        "ಕಮ್ಮ ಕಮ್ಮ ಕಮ್ಮ ಕಮ್ಮ\n\nTeaching Teaching" +
+        (adaptive ? "" : "\n\nಸತಿ\n\nMindfulness\n\nಸುಖ\n\nHappiness");
       const submitted = [];
       const mf = new Miniflare({
         modules: true,
+        modulesRoot: "..",
         scriptPath: "edge.mjs",
         script: readFileSync("edge.mjs", "utf8").replace(
           "@evan/opus/wasm/opus.wasm",
@@ -798,6 +999,7 @@ for (const timeout of [524, 413, 0])
           ELEVENLABS_API_KEY: "fake",
           STREAM_MAX_CHARS: "4500",
           OPUS_PREVIEW: "1",
+          ADAPTIVE: adaptive ? "1" : "0",
         },
         durableObjects: {
           POOL: { className: "CapacityPool", useSQLite: true },
@@ -825,8 +1027,8 @@ for (const timeout of [524, 413, 0])
               headers: timeout === 413 ? { "character-cost": "22" } : {},
             });
           }
-          assert.equal(text, groups.join("\n\n"));
-          const split = groups[0].length + 3;
+          assert.equal(text, spoken);
+          const split = text.indexOf("ಸತಿ") + 1;
           function frame(start, end) {
             const characters = [...text.slice(start, end)];
             return Buffer.from(
@@ -848,6 +1050,12 @@ for (const timeout of [524, 413, 0])
             new ReadableStream({
               async start(controller) {
                 controller.enqueue(frame(0, 36));
+                if (adaptive) {
+                  await release.promise;
+                  controller.enqueue(frame(36, text.length));
+                  controller.close();
+                  return;
+                }
                 await passage.promise;
                 controller.enqueue(frame(36, split));
                 await release.promise;
@@ -941,11 +1149,13 @@ for (const timeout of [524, 413, 0])
         });
       const path = "v1/" + id + "/0";
       const { receipt, part, previewThrough } = await (await post(path)).json();
-      assert.equal(previewThrough, 1);
-      const next = await (await post("v1/" + id + "/1")).json();
-      assert.equal(next.receipt, receipt);
-      assert.equal(next.part, groups[0].length + 2 + "-" + groups[1].length);
-      assert.equal(next.previewThrough, undefined);
+      assert.equal(previewThrough, adaptive ? undefined : 1);
+      if (!adaptive) {
+        const next = await (await post("v1/" + id + "/1")).json();
+        assert.equal(next.receipt, receipt);
+        assert.equal(next.part, groups[0].length + 2 + "-" + groups[1].length);
+        assert.equal(next.previewThrough, undefined);
+      }
       assert.equal(part, "0-" + groups[0].length);
       const poll = "v2/wait?part=" + part;
       async function ready(path, token) {
@@ -979,11 +1189,11 @@ for (const timeout of [524, 413, 0])
         const held = await post(targetPath + 1);
         assert.equal(held.status, 503);
         assert.deepEqual(await held.json(), { state: "uncertain" });
-        assert.deepEqual(submitted, [groups.join("\n\n")]);
+        assert.deepEqual(submitted, [spoken]);
         const unrelated = await post(targetPath + 0);
         assert.equal(unrelated.status, 202);
         await settle((await unrelated.json()).receipt);
-        assert.deepEqual(submitted, [groups.join("\n\n"), target[0]]);
+        assert.deepEqual(submitted, [spoken, target[0]]);
         return;
       }
       const prefix = await ready(poll + "&after=0", receipt);
@@ -1027,6 +1237,21 @@ for (const timeout of [524, 413, 0])
         202,
       );
       assert.equal((await post(poll, receipt)).status, 202);
+      if (adaptive) {
+        const second = await (await post(path)).json();
+        assert.equal(second.receipt, receipt);
+        assert.equal(second.part, part);
+        assert.equal((await post(path + "?check=1")).status, 204);
+        release.resolve();
+        const cached = await ready(path + "?check=1");
+        assert.equal(
+          cached.length - 4 - cached.readUInt32BE(),
+          spoken.length * 4800,
+        );
+        assert.deepEqual(await ready(path), cached);
+        assert.equal(calls, 1);
+        return;
+      }
       const other = await (await post("v1/" + targetId + "/1")).json();
       assert.notEqual(other.receipt, receipt);
       assert.equal(other.state, "waiting");
@@ -1115,6 +1340,7 @@ test("a queued edit rechecks a newly published overlapping edition before synthe
   const calls = [];
   const mf = new Miniflare({
     modules: true,
+    modulesRoot: "..",
     scriptPath: "worker.mjs",
     compatibilityDate: "2026-07-30",
     bindings: { ELEVENLABS_API_KEY: "fake" },
@@ -1160,7 +1386,11 @@ test("a queued edit rechecks a newly published overlapping edition before synthe
   const post = (path, body) =>
     mf.dispatchFetch("https://test/" + path, { method: "POST", body });
   const blocker = await save("catalog/", ["blocker"]);
+  await englishMap(bucket, blocker);
   assert.equal((await post("v1/" + blocker + "/0")).status, 202);
+  for (let n = 0; n < 100 && !calls.length; n++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls, ["blocker"]);
   const groups = ["same", "edited"];
   const id = await save("catalog/", groups);
   const rows = groups.map((_, i) => [[i, "Edited:" + i, "en", 0, [[0, 0, 4]]]]);
@@ -1176,7 +1406,10 @@ test("a queued edit rechecks a newly published overlapping edition before synthe
   const release = await save(root, { [id.slice(0, 2)]: shard });
   await bucket.put(root + "current", JSON.stringify({ id: release }));
   const select = (documents) =>
-    bucket.put("v2/current", JSON.stringify({ version: 2, documents }));
+    bucket.put(
+      "v2/current",
+      JSON.stringify({ version: 2, paliScript: "kannada", documents }),
+    );
   await select({});
   const path = "v1/" + id + "/";
   const queued = await (await post(path + 1)).json();
@@ -1218,4 +1451,80 @@ test("a queued edit rechecks a newly published overlapping edition before synthe
     (await db.prepare("SELECT count(*) n FROM attempts").first()).n,
     2,
   );
+});
+
+test("skipped and failed audio jobs preserve trace linkage without synthesis", async () => {
+  const { default: worker } = await import("./worker.mjs");
+  const catalog = JSON.stringify(["A short passage"]);
+  const doc = createHash("sha256").update(catalog).digest("hex");
+  const job = "b".repeat(64);
+  const ref = createHmac("sha256", "fixture").update(job).digest("hex").slice(0, 32);
+  for (const kind of ["compact", "assemble"]) {
+    for (const unavailable of [false, true]) {
+      const events = [], pending = [];
+      const env = {
+        COLLECT: "1", OBS_JOB_KEY: "fixture", OPUS_PUBLICATION: "1",
+        AUDIO: {
+          async get(key) {
+            if (unavailable) throw Error("private storage error");
+            if (key === "v2/current") return Response.json({version:2, documents:{}});
+            if (key === "catalog/" + doc) return new Response(catalog);
+            return null;
+          },
+        },
+        TELEMETRY: {
+          async fetch(url, init) {
+            events.push(...JSON.parse(init.body));
+            return new Response(null, {status:202});
+          },
+        },
+      };
+      const result = worker.queue(
+        {messages:[{body:{kind, doc, job, start:0, end:1, index:0}}]},
+        env, {waitUntil: (promise) => pending.push(promise)},
+      );
+      if (unavailable) await assert.rejects(result, /private storage error/);
+      else await result;
+      await Promise.all(pending);
+      assert.equal(events.length, 1);
+      const [row] = events;
+      assert.ok(validate(row, "audio"));
+      assert.equal(row.name, kind === "compact" ? "audio.encode" : "audio.publish");
+      assert.equal(row.codec, kind === "compact" ? "opus" : "pcm");
+      assert.equal(row.outcome, unavailable ? "failure" : "cancel");
+      assert.equal(row.artifact_state, unavailable ? "failed" : "skipped");
+      assert.equal(row.job_ref, ref);
+      assert.doesNotMatch(JSON.stringify(events), /private storage error|A short passage|b{64}/);
+    }
+  }
+});
+
+test("a missing Opus queue is visible without failing PCM or counting a send as an encode", async () => {
+  const { enqueueOpus } = await import("./opus-publication.mjs");
+  const pending = [], events = [];
+  const ctx = {waitUntil: (task) => pending.push(task)};
+  const ticket = {kind:"compact", job:"c".repeat(64)};
+  const env = {
+    COLLECT:"1", OBS_JOB_KEY:"fixture",
+    JOBS: {async send() {}},
+    TELEMETRY: {async fetch(url, init) {
+      events.push(...JSON.parse(init.body));
+      return new Response(null, {status:202});
+    }},
+  };
+  await enqueueOpus(env, ctx, ticket);
+  assert.equal(pending.length, 0);
+  env.JOBS.send = async () => { throw Error("queue unavailable"); };
+  await enqueueOpus(env, ctx, ticket);
+  await Promise.all(pending);
+  assert.equal(events.length, 1);
+  const [row] = events;
+  assert.ok(validate(row, "audio"));
+  assert.equal(row.name, "audio.encode");
+  assert.equal(row.outcome, "failure");
+  assert.equal(row.error_code, "unavailable");
+  assert.equal(row.artifact_state, "skipped");
+  assert.match(row.job_ref, /^[a-f0-9]{32}$/);
+  await enqueueOpus({...env, COLLECT:"0"}, ctx, ticket);
+  assert.equal(pending.length, 1);
 });

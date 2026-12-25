@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#171512">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png?v=tpr-1">
+  <title>TPR Admin</title>
+  <style>
+    * { box-sizing: border-box }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: 2rem 1.25rem;
+      color-scheme: dark;
+      background: radial-gradient(ellipse at 50% 38%, #2b2018, transparent 55%), #171512;
+      color: #f2c586;
+      font: 1rem/1.55 system-ui, sans-serif;
+      text-align: center;
+    }
+    main { width: min(100%, 36rem); min-width: 0 }
+    .landscape { display: block; width: 100%; margin: auto }
+    h1 { font: italic clamp(2rem, 8.3vw, 3.1rem)/1.2 Georgia, serif; margin: 1.2rem 0 .75rem; text-wrap: balance }
+    .label {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 1rem;
+      font-size: .75rem;
+      font-weight: 500;
+      letter-spacing: .18em;
+      text-transform: uppercase;
+      color: #ddc5a6;
+    }
+    .label::before, .label::after { content: ""; height: 1px; width: 3rem; background: #775b3e }
+    #message { max-width: 23rem; margin: 1.5rem auto 0; color: #d2c3af; overflow-wrap: anywhere; text-wrap: balance }
+    #message:empty { display: none }
+    button {
+      margin: 2.4rem auto 0;
+      min-width: min(16rem, 100%);
+      padding: .95rem 1.8rem;
+      border: 0;
+      border-radius: 3rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: .7rem;
+      color: #302012;
+      background: #f2c586;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background .15s;
+    }
+    button svg { width: 1.35rem; flex: none }
+    button:hover { background: #ffda9e }
+    button:focus-visible { outline: 2px solid #ffda9e; outline-offset: 5px }
+    button:disabled { opacity: .7; cursor: progress }
+    [role=alert] { margin: 1.25rem auto 0; max-width: 22rem; min-height: 3.1em; font-size: .925rem; color: #ffb99a; text-wrap: balance }
+    @media (max-height: 560px) { .landscape { width: min(65%, 15rem) } button { margin-top: 1.5rem } }
+  </style>
+</head>
+<body>
+<main>
+  <svg class="landscape" aria-hidden="true" viewBox="0 0 560 195" fill="none">
+    <defs>
+      <radialGradient id="sky">
+        <stop stop-color="#c37431" stop-opacity=".48"/>
+        <stop offset="1" stop-color="#b76428" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="sun" x2="0" y2="1">
+        <stop stop-color="#ffdb97"/><stop offset="1" stop-color="#dc8240"/>
+      </linearGradient>
+      <linearGradient id="fade">
+        <stop stop-color="white" stop-opacity="0"/><stop offset=".25" stop-color="white"/>
+        <stop offset=".75" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+      </linearGradient>
+      <mask id="edges"><path fill="url(#fade)" d="M0 0H560V195H0Z"/></mask>
+      <path id="stupa" d="M-44 0V-4H-37V-9H-31V-13H-27Q-27-35-7-39V-44H-10V-47H-6L-3-53H-6L-2-57L0-80L2-57L6-53H3L6-47H10V-44H7V-39Q27-35 27-13H31V-9H37V-4H44V0Z"/>
+    </defs>
+    <g mask="url(#edges)">
+      <ellipse cx="280" cy="96" rx="258" ry="97" fill="url(#sky)"/>
+      <circle cx="280" cy="99" r="62" fill="url(#sun)"/>
+      <circle cx="280" cy="99" r="71" stroke="#ffc880" stroke-opacity=".35"/>
+      <path fill="#8e522d" d="M0 138Q69 110 147 122T273 128Q304 128 365 102T470 103L560 127V154H0Z"/>
+      <path fill="#5a3824" d="M0 100Q72 82 164 117T322 133Q460 95 560 124V155H0Z"/>
+      <g fill="#302016">
+        <use href="#stupa" transform="translate(280 144) scale(1.14)"/>
+        <use href="#stupa" transform="translate(203 150) scale(.46)"/>
+        <use href="#stupa" transform="translate(352 149) scale(.61)"/>
+        <path d="M0 118Q94 105 170 139Q208 151 240 142Q282 128 325 143Q364 153 420 131T560 126V157H0Z"/>
+      </g>
+      <path d="M0 157H560M108 167H228M341 165H460M142 176H202M377 175H413" stroke="#966338" stroke-width="1.2"/>
+      <path d="M212 157H348M241 163H315M255 169H313M247 175H288M272 181H300M275 188H285" stroke="#edb268" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M163 74q7-3 12 3q3-7 10-7M186 60q5-2 9 2q2-5 8-5M375 75q5-2 9 2q2-5 8-5" stroke="#e7b978" stroke-width="1.4" stroke-linecap="round"/>
+    </g>
+  </svg>
+  <h1>Tipiṭaka Pāḷi Reader</h1>
+  <div class="label">Admin dashboard</div>
+  <p id="message"></p>
+  <button type="button">
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M9 11a6.5 6.5 0 1 1 4 4L10 18H7v3H2v-3Z"/>
+      <circle cx="17" cy="6" r="1"/>
+    </svg>
+    <span>Sign in with a passkey</span>
+  </button>
+  <p role="alert"></p>
+</main>
+<script nonce="SCRIPT_NONCE">SIGNIN_JS</script>
+</body>
+</html>

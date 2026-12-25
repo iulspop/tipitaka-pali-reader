@@ -54,6 +54,7 @@ for (const name of ["crossing-stream", "discourse-stream", "ceto-kannada"])
       let calls = 0;
       const mf = new Miniflare({
         modules: true,
+        modulesRoot: "..",
         scriptPath: "worker.mjs",
         compatibilityDate: "2026-07-30",
         bindings: { ELEVENLABS_API_KEY: "fake" },

@@ -1,0 +1,37 @@
+TPR research observations · 2026-12-25 · measured outputs
+
+/api/v1/resolve?ref=dhp179-196 200 application/json 349 wire B 496 decoded B
+Catalog a240c880c7c21d07d62d34dbb2fd197e7cd18095b501d97e60be25d49a32a98d
+/api/v1/resolve?ref=Dhp%20183 404 application/problem+json 41 wire B 41 decoded B
+/read/dhp179-196?from=p598-1&to=p599-1 200 text/html 44902 wire B 159513 decoded B
+Discoverable alternatives ['<link rel="alternate" type="text/markdown" href="https://tipitakapalireader.org/text/dhp179-196.md">', '<link rel="alternate" type="application/json" href="https://tipitakapalireader.org/text/dhp179-196.json">']
+/text/dhp179-196/pi.json?from=p598-1&to=p599-1 200 application/json 472 wire B 800 decoded B
+/text/dhp179-196/pi.md?from=p598-1&to=p599-1 200 text/markdown 377 wire B 538 decoded B
+/text/dhp179-196/pi.md?from=p598-1&to=p599-1 409 application/problem+json 59 wire B 59 decoded B
+/text/vol/dhp-a-4468702d61~1/en.json?from=p2916-1&to=p2916-4 200 application/json 653 wire B 1433 decoded B
+PASS · Two source rows, equivalent Markdown, stale revision conflict, four gloss rows.
+
+manifest sha256 a240c880c7c21d07d62d34dbb2fd197e7cd18095b501d97e60be25d49a32a98d
+outside verse spans [(292, 1, 1720, 2), (640, 1, 2988, 3), (640, 1, 2988, 4)]
+Dhp rows, verse rows, Dhp-a rows 972 889 17034
+direct targets per verse summed, verses linked 979 293
+story sections, multi-verse sections 305 76
+quote multiplicity {1: 422, 2: 1}
+unmarked [142]
+multiple [416]
+exact letters 102 of 424
+below 0.95 [(48, 0.948052), (139, 0.924051), (196, 0.934211), (285, 0.942529), (303, 0.928571), (359, 0.672566)]
+unique hits by direct-link status {(True, True): 280, (False, True): 97, (False, False): 33, (True, False): 13}
+ambiguous rows 102
+unique hits overlapping direct 830 of 1119
+{"verse": 142, "source": [[463, 1], [464, 1]], "direct": [[2328, 1], [2328, 2], [2328, 3]], "quotation_candidates": [{"story": 2314, "start": [2324, 1], "end": [2327, 1], "marked": false, "ratio": 0.980952, "exact": false}], "unique_bold": [[2328, 1], [2328, 2], [2328, 3]], "shared_bold": []}
+{"verse": 183, "source": [[598, 1], [599, 1]], "direct": [], "quotation_candidates": [{"story": 2901, "start": [2905, 1], "end": [2906, 1], "marked": true, "ratio": 1.0, "exact": true}], "unique_bold": [[2916, 1], [2916, 2], [2916, 3]], "shared_bold": [[2916, 4], [2918, 9]]}
+{"verse": 416, "source": [[1342, 1], [1343, 1]], "direct": [], "quotation_candidates": [{"story": 5103, "start": [5130, 1], "end": [5131, 1], "marked": true, "ratio": 0.975, "exact": false}, {"story": 5135, "start": [5141, 1], "end": [5142, 1], "marked": true, "ratio": 0.975, "exact": false}], "unique_bold": [], "shared_bold": []}
+
+Manifest a240c880c7c21d07d62d34dbb2fd197e7cd18095b501d97e60be25d49a32a98d
+972 rows {'exact': [], 'folded': [598], 'marked': [598], 'balam': [359, 411], 'refrain': [599, 606], 'en': [598], 'paraphrase': [], 'across': []}
+Relevant 26
+exact 10 of 10 returned extras [] misses [88, 96, 198, 201, 215, 231, 233, 234, 241, 411, 561, 578, 671, 673, 674, 1068]
+prefix 26 of 36 returned extras [195, 246, 359, 496, 908, 1291, 1367, 1370, 1372, 1381] misses []
+forms 24 of 27 returned extras [1370, 1372, 1381] misses [231, 673]
+english 25 of 30 returned extras [195, 364, 527, 536, 1274] misses [234]

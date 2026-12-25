@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'package:archive/archive.dart' show GZipDecoder;
-import 'package:flutter/foundation.dart' show compute, Uint8List, debugPrint;
+import 'package:flutter/foundation.dart' show compute, ByteData, Uint8List, debugPrint;
 import 'package:flutter/services.dart' show rootBundle;
 import 'dart:math' as math;
 import 'package:html/parser.dart' as html;
@@ -8,12 +8,22 @@ import 'package:sqflite/sqflite.dart';
 import 'native_reader.dart' if (dart.library.js_interop) 'browser_reader.dart'
     show installedReaderLanguages, localSearchReady;
 import '../services/database/reading_first.dart';
+import 'library_order.g.dart';
+import 'dhp_anchors.g.dart';
 
 part 'gloss.dart';
 part 'chanting.dart';
 part 'library_headings.dart';
 
 typedef DbRow = Map<String, Object?>;
+
+// Accept both SN 43:1 and SN 43.1. Only normalize citation candidates,
+// leaving the original query intact for title, passage and book:para:line lookup.
+String compactCitation(String text) => text
+    .toLowerCase()
+    .replaceAll(RegExp(r'\s+'), '')
+    .replaceAll(RegExp('[–—]'), '-')
+    .replaceAllMapped(RegExp(r'(\d):(?=\d|$)'), (m) => '${m[1]}.');
 
 class Place {
   final String book;
@@ -286,16 +296,37 @@ class Corpus {
       _db ?? (throw StateError('No local database for this corpus'));
   final _guides = <String, _Guide>{};
 
+  final _loadingGuides = <String, Future<_Guide>>{};
+
+  Future<_Guide> _completeGuide(String book) async {
+    final guide = _guides[book]!;
+    if (guide.rows.isNotEmpty) return guide;
+    return _loadingGuides.putIfAbsent(book, () async {
+      try {
+        return _guides[book] = (await _loadGuides(book))[book]!;
+      } catch (_) {
+        // Previously installed shells may have only the complete offline bundle.
+        final all = await _loadGuides('assets/chanting');
+        return _guides[book] = all[book]!;
+      } finally {
+        _loadingGuides.remove(book);
+      }
+    });
+  }
+
   // The outline can sample already decoded guides without loading more pages.
-  Iterable<Passage>? chantPassages(String book) => _guides[book]?.rows;
+  Iterable<Passage>? chantPassages(String book) {
+    final rows = _guides[book]?.rows;
+    return rows == null || rows.isEmpty ? null : rows;
+  }
 
   Future<void> loadChanting() async {
     if (_guides.isNotEmpty) return;
     _guides.addAll(await _loadGuides());
     for (final entry in _guides.entries) {
-      final title = entry.value.rows.first;
-      books[entry.key] = Branch(title.pali,
-          parent: root.group('Chanting'), place: title.place);
+      final title = entry.value.headings.first;
+      books[entry.key] = Branch(title['title'] as String,
+          parent: root.group('Chanting'), place: Place.from(title));
     }
   }
 
@@ -351,7 +382,19 @@ class Corpus {
   }
 
   void populate(Iterable<DbRow> volumes, Iterable<DbRow> extras) {
-    for (final r in volumes) {
+    // Folder order follows the first volume inserted. ePiṭaka row IDs
+    // start with Sutta, whereas TPR's books.sort_order starts with Vinaya.
+    Iterable<DbRow> ordered(Iterable<DbRow> rows, String field) sync* {
+      final remaining = {for (final row in rows) row[field]: row};
+      for (final id in libraryBookOrder) {
+        final row = remaining.remove(id);
+        if (row != null) yield row;
+      }
+      // New volumes must remain reachable before the next order refresh.
+      yield* remaining.values;
+    }
+
+    for (final r in ordered(volumes, 'book_id')) {
       final id = r['book_id'] as String;
       if (books.containsKey(id)) continue;
       records[id] = r;
@@ -369,7 +412,7 @@ class Corpus {
           parent: parent,
           place: Place(id, r['para_id'] as int? ?? 1));
     }
-    for (final row in extras) {
+    for (final row in ordered(extras, 'id')) {
       final id = row['id'] as String;
       extra.add(id);
       books[id] = Branch(row['name'] as String,
@@ -415,7 +458,30 @@ class Corpus {
       stack.add(n);
       all.add(n);
     }
+    if (const bool.fromEnvironment('TPR_OBSERVE')) {
+      _documentStarts[id] = [
+        for (final branch in all)
+          if (branch.isLibraryDocument && branch.libraryEntry == branch)
+            branch.place!.para,
+      ]..sort();
+    }
     return all;
+  }
+
+  // Public library boundaries only. Never emit a cursor, line or selected text.
+  final _documentStarts = <String, List<int>>{};
+  String activityDocument(Place place) {
+    final starts = _documentStarts[place.book];
+    var lo = 0, hi = starts?.length ?? 0;
+    while (lo < hi) {
+      final mid = (lo + hi) ~/ 2;
+      if (starts![mid] <= place.para) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return '${place.book}:${lo == 0 || isChantingBook(place.book) ? 0 : starts![lo - 1]}';
   }
 
   Future<Branch> at(Place p) async {
@@ -424,8 +490,17 @@ class Corpus {
         orElse: () => list.first);
   }
 
+  Future<int?> originalGuidePage(Place place) async {
+    final guide = await _completeGuide(place.book);
+    if (guide.pages.isEmpty) return null;
+    return math.max(1, guide.pages.lastIndexWhere((p) => p <= place.para) + 1);
+  }
+
   Future<Place?> fromPage(String book, int page) async {
-    if (_guides.containsKey(book)) return _guides[book]!.fromPage(page);
+    final guide = _guides[book];
+    if (guide != null) {
+      return (_splitGuides ? await _completeGuide(book) : guide).fromPage(page);
+    }
     final rows = await db.rawQuery(
         'SELECT * FROM ext.page_break WHERE tpr_book=? AND tpr_page>=? ORDER BY tpr_page LIMIT 1',
         [book, page]);
@@ -439,7 +514,10 @@ class Corpus {
           bool before = false}) =>
       ReadingFirst.run(() async {
         final guide = _guides[p.book];
-        if (guide != null) return guide.read(p, count, before, language);
+        if (guide != null) {
+          final loaded = _splitGuides ? await _completeGuide(p.book) : guide;
+          return loaded.read(p, count, before, language);
+        }
         final translated = installedReaderLanguages.contains(language) &&
             RegExp(r'^[a-z0-9_]+$').hasMatch(language);
         final dir = before ? 'DESC' : 'ASC';
@@ -646,7 +724,16 @@ class Corpus {
       bool exact = false,
       String scope = '',
       String language = '',
-      String? original}) async {
+      String? original}) =>
+      scopedTitles(query, limit: limit, exact: exact, scope: scope,
+          language: language, original: original);
+
+  Future<List<Passage>> scopedTitles(String query,
+      {int limit = 40, bool exact = false, String scope = '',
+      String language = '', String? original, Set<String>? booksInScope,
+      bool translationOnly = false}) async {
+    bool inScope(String id) => (scope.isEmpty || scope == id) &&
+        (booksInScope == null || booksInScope.contains(id));
     if (language.isNotEmpty) await prepareTitles(language);
     final q = query.trim().toLowerCase();
     final parts = q.split(':');
@@ -654,13 +741,11 @@ class Corpus {
       final id =
           books.keys.where((k) => k.toLowerCase() == parts[0]).firstOrNull;
       final para = int.tryParse(parts[1]), line = int.tryParse(parts[2]);
-      if (id != null && para != null && line != null) {
+      if (id != null && inScope(id) && para != null && line != null) {
         return read(Place(id, para, line), count: 1);
       }
     }
-    final ref = q
-        .replaceAll(' ', '')
-        .replaceAll(RegExp('[–—]'), '-')
+    final ref = compactCitation(q)
         .replaceFirstMapped(RegExp(r'^(bu|bi)(pj|ss|ay|np|pc|pd|sk|as)(?=\d)'),
             (m) => 'pli-tv-${m[1]}-vb-${m[2]}')
         .replaceFirstMapped(RegExp(r'^(kd|pvr)(?=\d)'), (m) => 'pli-tv-${m[1]}')
@@ -668,14 +753,14 @@ class Corpus {
     for (final work in _wholeWorks.entries) {
       final volume = books[work.key];
       if (volume != null &&
-          (scope.isEmpty || scope == work.key) &&
+          inScope(work.key) &&
           work.value.toLowerCase().replaceAll(' ', '') == ref) {
         return [Passage(volume.place!, volume.title, heading: true)];
       }
     }
     final index = await (_headings ??= _indexTitles());
     final needle = exact ? q : fold(q);
-    bool inScope(String id) => scope.isEmpty || scope == id;
+
     final translatedNeedle = exact
         ? (original ?? query).trim().toLowerCase()
         : fold((original ?? query).trim());
@@ -708,18 +793,39 @@ class Corpus {
             (int.tryParse(range.last) ?? -1) >= number;
       }).firstOrNull;
     }
+    if (match != null && match.hit.place.book == 'Dhp' &&
+        RegExp(r'^dhp[1-9]\d{0,2}$').hasMatch(ref)) {
+      final n = int.parse(ref.substring(3));
+      if (n < dhpStarts.length) {
+        final name = match.hit.pali.split('   ').last;
+        return [Passage(Place('Dhp', dhpStarts[n]), 'DHP $n   $name', heading: true)];
+      }
+    }
+    // Some divisions have no citation on the parent heading. Only match
+    // complete components (SN 4 must not include SN 40). The navigation
+    // index is already in reading order and can repeat a work on subheadings.
+    if (match == null && RegExp(r'^[a-z-]+\d+(?:\.\d+)*\.?$').hasMatch(ref)) {
+      final prefix = ref.endsWith('.') ? ref : '$ref.';
+      final seen = <String>{};
+      final children = scoped
+          .where((h) => h.ref.startsWith(prefix) && seen.add(h.ref))
+          .take(limit)
+          .map((h) => h.hit)
+          .toList();
+      if (children.isNotEmpty) return children;
+    }
     return [
       if (match != null) match.hit,
       for (final b in books.values)
         if (inScope(b.place!.book) &&
-            ((exact ? b.label.toLowerCase() : fold(b.label)).contains(needle) ||
+            ((!translationOnly && (exact ? b.label.toLowerCase() : fold(b.label)).contains(needle)) ||
                 b.place!.book.toLowerCase() == q ||
                 translated(b.place!)))
           Passage(b.place!, b.title, heading: true),
       ...scoped
           .where((h) =>
               (ref.isEmpty || h.ref != ref) &&
-              ((exact ? h.title : h.folded).contains(needle) ||
+              ((!translationOnly && (exact ? h.title : h.folded).contains(needle)) ||
                   translated(h.hit.place)))
           .take(limit)
           .map((h) => h.hit),
@@ -746,19 +852,25 @@ class Corpus {
   /// Search each index in batches. Use a cursor rather than OFFSET so late
   /// pages cost the same as the first one. Several units can hit one sentence.
   Stream<List<Passage>> passages(String query,
-      {String? book, bool exact = false, String language = ''}) async* {
+      {String? book, bool exact = false, String language = ''}) =>
+      scopedPassages(query, book: book, exact: exact, language: language);
+
+  Stream<List<Passage>> scopedPassages(String query,
+      {String? book, bool exact = false, String language = '', Set<String>? booksInScope}) async* {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return;
     if (book == null || !_guides.containsKey(book)) {
       yield* indexedPassages(query,
-          book: book, exact: exact, language: language);
+          book: book, exact: exact, language: language, booksInScope: booksInScope);
     }
     if (language.isNotEmpty && language != 'en') return;
     final needle = exact ? q : fold(q);
     for (final entry in _guides.entries) {
       if (book != null && entry.key != book) continue;
+      if (booksInScope != null && !booksInScope.contains(entry.key)) continue;
       final hits = <Passage>[];
-      for (final row in entry.value.rows) {
+      final guide = _splitGuides ? await _completeGuide(entry.key) : entry.value;
+      for (final row in guide.rows) {
         if (row.chantMetadata) continue;
         final text = language.isEmpty ? row.pali : row.translation;
         if ((exact ? text.toLowerCase() : fold(text)).contains(needle)) {
@@ -774,7 +886,7 @@ class Corpus {
   }
 
   Stream<List<Passage>> indexedPassages(String query,
-      {String? book, bool exact = false, String language = ''}) async* {
+      {Set<String>? booksInScope, String? book, bool exact = false, String language = ''}) async* {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return;
     final translation = language.isNotEmpty;
@@ -821,6 +933,7 @@ class Corpus {
       final needle = exact ? q : fold(q);
       for (int i = 0; i < rows.length; i++) {
         final r = rows[i];
+        if (booksInScope != null && !booksInScope.contains(r['book_id'])) continue;
         if (r['body'] == null || !books.containsKey(r['book_id'])) continue;
         final place = Place.from(r);
         var text = cleanText(r['body'] as String, variants: true);

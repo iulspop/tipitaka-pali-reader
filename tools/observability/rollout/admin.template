@@ -1,0 +1,74 @@
+import { bindings, defineConfig, triggers } from "cf/config";
+
+export default defineConfig({
+	worker: {
+		name: "tpr-narration-admin",
+		compatibilityDate: "2026-09-21",
+		compatibilityFlags: [
+			"nodejs_compat",
+		],
+		entrypoint: "index.js",
+		workersDev: false,
+		previewUrls: false,
+		observability: {
+			enabled: false,
+			traces: {
+				enabled: false,
+			},
+			logs: {
+				enabled: false,
+				invocationLogs: false,
+			},
+		},
+		assets: {
+			runWorkerFirst: true,
+		},
+		domains: [
+			"admin.tipitakapalireader.org",
+		],
+		triggers: __CRONS__.map((schedule: string) => triggers.scheduled({schedule})),
+    env: {
+      __BINDINGS__
+      __REVIEW__
+      ADMIN_HOST: bindings.text("admin.tipitakapalireader.org"),
+      PASSKEYS: bindings.text("1"),
+      DB: bindings.d1({
+				name: "tpr-audio",
+				id: __AUDIO_DB__,
+			}),
+			PEOPLE: bindings.d1({
+				name: "tpr-admin-people-production",
+				id: __PEOPLE_DB__,
+			}),
+			STATE: bindings.r2({
+				name: "tpr-telemetry-state-production",
+			}),
+			AUDIT: bindings.r2({
+				name: "tpr-admin-audit-production",
+			}),
+			AUDIO: bindings.r2({
+				name: "tpr-audio",
+			}),
+			REPORTS: bindings.r2({
+				name: "tpr-private-feedback",
+			}),
+			INVITES: bindings.sendEmail({
+				allowedSenderAddresses: [
+					"admin@notify.tipitakapalireader.org",
+				],
+			}),
+			POOL: bindings.durableObject({
+				worker: "tpr-audio",
+				exportName: "CapacityPool",
+			}),
+			AUTH_LIMIT: bindings.rateLimit({
+				namespace: "18600",
+				simple: {
+					limit: 30,
+					period: 60,
+				},
+			}),
+			ASSETS: bindings.assets(),
+		},
+	},
+});

@@ -27,6 +27,6 @@ class SpeechFailure implements Exception {
 abstract interface class SystemSpeech {
   Future<bool> prepare(String text, String locale);
   Future<bool> speak(String text, String locale, double speed,
-      void Function(int, int) highlight);
+      void Function(int, int) highlight, {String? document});
   void stop({bool clear = false});
 }

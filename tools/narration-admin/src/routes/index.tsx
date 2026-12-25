@@ -1,8 +1,24 @@
+import { AudioMap } from "../AudioMap";
+import { Agents, type AgentReport } from "../Agents";
+import { preferredPeriod, rememberPeriod, prefersSynthetic, rememberSynthetic } from "../period";
+import { Skeleton } from "../Skeleton";
+import { startSnapshots } from "../snapshots";
+import { Icon, PageHeading } from "../Controls";
+import { Growth, BrowserActivity } from "../Growth";
+import { People } from "../PeoplePanel";
+import { pages, LiveSummary, type Target, Audit, type Page } from "../Dashboard";
+import { Reports } from "../Reports";
+import { Experience, type Report } from "../Experience";
+import { ReleasePanel } from "../ReleasePanel";
 import { CapacityPlan } from "../CapacityPlan";
 import { ReviewPanel } from "../ReviewPanel";
 import { createFileRoute } from "@tanstack/solid-router";
 import { createSignal, For, onMount, onCleanup, Show } from "solid-js";
-export const Route = createFileRoute("/")({ component: Studio });
+import { getGlobalStartContext } from "@tanstack/solid-start";
+export const Route = createFileRoute("/")({
+  loader: () => (getGlobalStartContext() as {dashboard?:string} | undefined)?.dashboard ?? null,
+  component: Studio,
+});
 type Config = {
   capacity: number;
   accountCeiling?: number;
@@ -238,7 +254,7 @@ function Playback(props: { status: Status }) {
     <section>
       <h2>Listening · last 24 hours</h2>
       <Show when={props.status.pressure?.stressed || age() > 60}>
-        <p role="alert">
+        <p role="alert" aria-label="Generation queue pressure">
           Queue under pressure.{" "}
           <For
             each={props.status.pressure?.reasons}
@@ -291,8 +307,9 @@ function Playback(props: { status: Status }) {
                 </For>
               </div>
               <p>
-                Opt-in sample · {fmt(p().starts ?? 0)} starts and{" "}
-                {fmt(p().transitions ?? 0)} group changes. First group measures
+                Playback reports · {fmt(p().starts ?? 0)} first groups ready and{" "}
+                {fmt(p().transitions ?? 0)} group changes. Audio can be
+                ready even when the browser blocks playback. First group measures
                 average audio fetch time. Stalls count waits over 250 ms between
                 groups. Reuse measures completed listening time served from
                 cache. Each report caps first-group wait and total stalled time
@@ -365,6 +382,307 @@ function DailyBudget(props: { reserved: number; limit: number | null }) {
 }
 
 function Studio() {
+  type Config = {
+    narration: boolean;
+    explore: boolean;
+    agents?: boolean;
+    support: boolean;
+    audit?: boolean;
+    people?: boolean;
+    passkeys?: boolean;
+    manageFeedback?: boolean;
+    summaryOnly?: boolean;
+    growth?: boolean;
+    browser?: boolean;
+    targets?: Target[];
+    defaultWindow?: string;
+    overview?: {at:number; report:Report};
+  };
+  type View = {
+    page: Page;
+    sample: boolean;
+    focus?: string;
+    traceUntil?: number;
+    reference?: string;
+    mapping?: string;
+  };
+  const [accessError, setAccessError] = createSignal(false);
+  const payload = Route.useLoaderData()();
+  const boot = payload ? JSON.parse(payload) as {
+    config: Config; synthetic?: boolean; scope: string; overview?: Config["overview"]; page: Page; agents?:AgentReport;
+  } : undefined;
+  const [config, setConfig] = createSignal<Config | undefined>(
+    boot && {...boot.config,overview:boot.overview}),
+    [view, setView] = createSignal<View>();
+  const available = (c: Config, s: boolean) =>
+    (Object.keys(pages) as Page[]).filter(
+      (p) =>
+        p==="agents" ? !!c.agents && c.explore : s ||
+        (c.explore && p !== "feedback" && (p !== "admin" || c.audit)) ||
+        (c.support && p === "feedback") ||
+        (p === "audio" && c.narration),
+    );
+  if (boot) {
+    const choices = available(boot.config, !!boot.synthetic);
+    const page = choices.includes(boot.page) ? boot.page : choices[0];
+    if (page) setView({page,sample:!!boot.synthetic});
+    if (typeof window !== "undefined") startSnapshots(boot.config.explore ? boot.scope : undefined);
+  }
+  function restore(c: Config) {
+    const [hash, params] = location.hash.slice(1).split("?"),
+      key = new URLSearchParams(params).get("journey");
+    const page =
+      hash === "experience"
+        ? key?.startsWith("narration")
+          ? "audio"
+          : "reading"
+        : hash === "narration"
+          ? "audio"
+          : hash;
+    let sample = view()?.sample ?? false;
+    if (!view() && (c.explore || c.narration)) {
+      try { sample = prefersSynthetic(document.cookie); } catch {}
+    }
+    const choices = available(c, sample);
+    const next = choices.find((k) => k === page) ?? choices[0];
+    if (next) setView({ page: next, sample });
+  }
+  onMount(() => {
+    let alive = true;
+    const update = () => {
+      const c = config();
+      if (c) restore(c);
+    };
+    window.addEventListener("popstate", update);
+    onCleanup(() => {
+      alive = false;
+      window.removeEventListener("popstate", update);
+    });
+    if (boot) {
+      if (location.hash && location.hash !== "#" + view()?.page) restore(boot.config);
+      return;
+    }
+    void (async () => {
+      try {
+        const meta = document.querySelector<HTMLMetaElement>('meta[name="tpr-dashboard"]');
+        let initial;
+        try { if (meta) initial = JSON.parse(decodeURIComponent(meta.content)); } catch {}
+        let res = initial?.config ? Response.json(initial.config)
+          : await fetch("/api/analytics/schema", { cache: "no-store" });
+        // Operators and local Basic-auth installs do not have analytics access.
+        // Ask for their specific capability before mounting any controls.
+        if (res.status === 403 || res.status === 404)
+          res = await fetch("/api/narration-access", { cache: "no-store" });
+        if (!res.ok || !res.headers.get("Content-Type")?.includes("application/json"))
+          throw Error();
+        const c = (await res.json()) as Config;
+        if (!c || !["explore", "support", "narration"].some((key) =>
+          Object.hasOwn(c, key)) ||
+          [c.explore, c.narration, c.support, c.audit, c.people, c.manageFeedback,
+           c.browser, c.passkeys, c.growth, c.summaryOnly].some((v) =>
+             v !== undefined && typeof v !== "boolean")) throw Error();
+        if (alive) {
+          startSnapshots(c.explore ? initial?.scope : undefined);
+          try { c.defaultWindow = preferredPeriod(document.cookie, c.defaultWindow); } catch {}
+          setConfig({...c,overview:initial?.overview?.report?.window === c.defaultWindow ? initial.overview : undefined});
+          restore(c);
+        }
+      } catch {
+        if (alive) setAccessError(true);
+      }
+    })();
+  });
+  function open(
+    page: Page,
+    focus?: string,
+    reference?: string,
+    mapping?: string,
+    sample = view()?.sample ?? false,
+    traceUntil?:number,
+  ) {
+    const session = config();
+    if (!session || !available(session, sample).includes(page)) return;
+    const route = boot ? (page === "overview" ? "/" : "/?page=" + page) : "";
+    history.replaceState(history.state, "", route + "#" + page);
+    setView({ page, focus, reference, mapping, sample, traceUntil });
+    window.scrollTo(0, 0);
+  }
+  return (
+    <Show when={config()} fallback={
+      <Show when={accessError()} fallback={<main><h1>TPR Admin</h1><Skeleton hero label="Loading dashboard" /></main>}>
+        <main>
+          <h1>TPR Admin</h1>
+          <p role="alert">Couldn’t verify your dashboard access.</p>
+          <button onClick={() => location.reload()}>Try again</button>
+        </main>
+      </Show>
+    }>
+      {(c) => (
+        <Show
+          when={view()}
+          fallback={<main>No dashboard access configured.</main>}
+        >
+          <nav class="areas" aria-label="TPR Admin">
+            <strong>
+              <svg
+                width="30"
+                height="30"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path
+                  fill="currentColor"
+                  d="M12 22C12 14 4 13 4 7.6C4 3.6 8 2.2 11.6 5.2L12 3L12.4 5.2C16 2.2 20 3.6 20 7.6C20 13 12 14 12 22Z"
+                />
+              </svg>
+              TPR Admin
+            </strong>
+            <div class="tabs">
+            <For each={available(c(), !!view()?.sample)}>
+              {(p) => (
+                <button
+                  aria-label={pages[p]}
+                  aria-pressed={view()?.page === p}
+                  onClick={() => open(p)}
+                >
+                  <Icon name={p} /><span>{p === "audio" ? "Audio" : p === "reading" ? "Reading" : p==="agents"?"Agents":pages[p]}</span>
+                </button>
+              )}
+            </For>
+            </div>
+            <Show when={c().narration || c().explore}>
+              <button
+                class="sample-switch"
+                role="switch"
+                aria-checked={!!view()?.sample}
+                onClick={() => {
+                  rememberSynthetic(!view()?.sample);
+                  open(
+                    view()?.page==="agents"?"agents":view()?.sample ? available(c(), false)[0] : "overview",
+                    undefined,
+                    undefined,
+                    undefined,
+                    !view()?.sample,
+                  );
+                }}
+              >
+                Synthetic data
+              </button>
+            </Show>
+            <Show when={c().passkeys}>
+              <button class="logout" title="Sign out" aria-label="Sign out" onClick={async () => {
+                startSnapshots();
+                const result = await fetch("/auth/logout",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+                if(result.ok)location.replace("/");
+              }}><Icon name="exit" /></button>
+            </Show>
+          </nav>
+          <Show when={view()} keyed>
+            {(v) => (
+              <>
+                <Show
+                  when={
+                    v.reference ||
+                    v.sample ||
+                    c().explore ||
+                    (v.page === "audio" && c().narration) || v.page === "feedback"
+                  }
+                >
+                  <main data-page={v.page}>
+                    <PageHeading sample={v.sample} showSections={!v.reference && v.page !== "overview" && v.page!=="agents"}
+                      title={v.reference ? "Shared activity" : v.page === "overview" ? "Reading around the world" :
+                        v.page === "feedback" ? "Feedback inbox" : pages[v.page]} />
+                    <Show when={v.page==="agents"}>
+                      <Agents sample={v.sample} period={c().defaultWindow} initial={boot?.agents}
+                        change={period=>{rememberPeriod(period); setConfig(old=>old&&{...old,defaultWindow:period,overview:undefined})}} />
+                    </Show>
+                    <Show when={v.page === "audio" && !v.reference && (v.sample || c().narration)}>
+                      <AudioMap sample={v.sample}/>
+                    </Show>
+                    <Show when={v.page === "feedback" && !v.reference}>
+                      <Reports
+                        synthetic={v.sample}
+                        manage={!!c().manageFeedback && !v.sample}
+                        investigate={(id, grant) =>
+                          open("feedback", undefined, id, grant)
+                        }
+                      />
+                    </Show>
+                    <Show when={v.page === "admin" && c().people && !v.sample}>
+                      <People />
+                    </Show>
+                    <Show
+                      when={v.page!=="agents" && (v.reference || v.sample || c().explore)}
+
+                    >
+                      <Show when={v.sample || !c().summaryOnly || v.reference || v.page === "admin"}
+                        fallback={<LiveSummary page={v.page} targets={c().targets ?? []} period={c().defaultWindow} />}>
+                      <Experience
+                        page={v.page}
+                        open={open}
+                        initial={v.focus}
+                        overview={v.page === (boot?.page ?? "overview") && !v.sample && !v.focus && !v.reference ? c().overview : undefined}
+                        compareBuild={
+                          c().explore && v.reference && !v.sample
+                            ? (query) => {
+                                const params = new URLSearchParams({
+                                  version: String(query.version),
+                                  journey: query.journey,
+                                  definition: query.definition,
+                                  window: query.window,
+                                  until: String(query.until),
+                                  group: query.group,
+                                  release: query.release,
+                                });
+                                history.replaceState(
+                                  null,
+                                  "",
+                                  "#experience?" + params,
+                                );
+                                restore(c());
+                                window.scrollTo(0, 0);
+                              }
+                            : undefined
+                        }
+                        defaultWindow={v.sample ? "28d" : c().defaultWindow}
+                        onPeriod={period => {
+                          if (v.sample || v.reference) return;
+                          rememberPeriod(period);
+                          setConfig(current => current && {...current, defaultWindow:period, overview:undefined});
+                          if (location.hash.startsWith("#experience?"))
+                            history.replaceState(history.state, "", "/?page=" + v.page + "#" + v.page);
+                        }}
+                        traceUntil={v.traceUntil}
+                        reference={v.reference}
+                        mapping={v.mapping}
+                        canSeeFeedback={v.sample || c().support}
+                        synthetic={v.sample}
+                      />
+                      </Show>
+                    </Show>
+                    <Show when={!v.reference && (v.sample || c().growth) && (v.page === "overview" || v.page === "reading")}>
+                      <Growth synthetic={v.sample} reading={v.page === "reading"} />
+                    </Show>
+                    <Show when={!v.sample && !v.reference && c().browser && v.page === "admin"}>
+                      <BrowserActivity inspect={c().summaryOnly ? undefined : (id, until) => open("reading", undefined, id, undefined, false, until)} />
+                    </Show>
+                    <Show when={v.page === "admin" && c().audit && !v.sample}>
+                      <Audit />
+                    </Show>
+                  </main>
+                </Show>
+                <Show when={!v.sample && v.page === "audio" && c().narration}>
+                  <Narration />
+                </Show>
+              </>
+            )}
+          </Show>
+        </Show>
+      )}
+    </Show>
+  );
+}
+function Narration() {
   const [status, setStatus] = createSignal<Status>(),
     [error, setError] = createSignal(""),
     [busy, setBusy] = createSignal(false),
@@ -431,10 +749,10 @@ function Studio() {
       });
   };
   return (
-    <main>
+    <main class="studio">
       <header>
         <div>
-          <small>TIPIṬAKA · OPERATIONS</small>
+          <small>Audio operations</small>
           <h1>Narration studio</h1>
         </div>
         <button onClick={refresh}>Refresh</button>
@@ -442,7 +760,7 @@ function Studio() {
       <Show when={error()}>
         <p role="alert">{error()}</p>
       </Show>
-      <Show when={status()} fallback={<p>Connecting to the audio library…</p>}>
+      <Show when={status()} fallback={<Skeleton label="Loading audio library" />}>
         {(s) => (
           <>
             <div class="band">
@@ -496,7 +814,7 @@ function Studio() {
                   ["Waiting", jobs("waiting") + jobs("offered")],
                   ["Generating", jobs("running")],
                   ["On hold", jobs("uncertain")],
-                  ["V2 documents", Object.keys(s().documents).length],
+                  ["Recorded documents", Object.keys(s().documents).length],
                   ["Catalog plans", fmt(s().plans)],
                 ]}
               >
@@ -605,6 +923,7 @@ function Studio() {
               />
             </section>
             <section>
+              <ReleasePanel api={api} refresh={refresh} />
               <ReviewPanel documents={s().documents} refresh={refresh} />
               <Show when={reviews().length > 0}>
                 <h2 id="billing-review">Billing review</h2>

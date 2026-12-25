@@ -2,11 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { CapacityPool } from "./pool.mjs";
+import { validate } from "../observability/contracts/events.mjs";
 
-function fixture(t) {
+function fixture(t, env = {}, waitUntil) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const ctx = {
+    waitUntil,
     storage: {
       getAlarm: async () => null,
       sql: {
@@ -16,7 +18,7 @@ function fixture(t) {
       },
     },
   };
-  const restart = () => new CapacityPool(ctx, {});
+  const restart = () => new CapacityPool(ctx, env);
   return { pool: restart(), restart };
 }
 const demand = (job, priority = 1) => ({
@@ -26,6 +28,61 @@ const demand = (job, priority = 1) => ({
   doc: job,
   idx: 0,
   priority,
+});
+
+test("a delayed retry survives restart and emits exactly one paid settlement", async (t) => {
+  const pending = [],
+    rows = [];
+  const { pool, restart } = fixture(
+    t,
+    {
+      COLLECT: "1",
+      OBS_JOB_KEY: "local-only",
+      TELEMETRY: {
+        async fetch(url, init) {
+          rows.push(...JSON.parse(init.body));
+          return new Response(null, { status: 202 });
+        },
+      },
+    },
+    (p) => pending.push(p),
+  );
+  const job = "private-document-name";
+  pool.enter(demand(job), 0);
+  const [first] = pool.offer(1);
+  assert.ok(pool.claim(first, 2));
+  assert.ok(
+    pool.finish({ ...first, failure: "provider_429_busy", retryAfter: 5 }, 3),
+  );
+  const next = restart();
+  assert.deepEqual(next.offer(5002), []);
+  const [second] = next.offer(5003);
+  assert.ok(next.claim(second, 5004));
+  assert.equal(next.finish({ ...first, actual: 50 }, 5005), false);
+  assert.ok(next.finish({ ...second, actual: 50 }, 5006));
+  assert.equal(next.finish({ ...second, actual: 50 }, 5007), false);
+  await Promise.all(pending);
+  assert.ok(
+    rows.every(
+      (row) => validate(row, "audio") && row.name === "generation.settled",
+    ),
+  );
+  assert.ok(rows[0]?.job_ref);
+  assert.equal(new Set(rows.map((r) => r.job_ref)).size, 1);
+  assert.ok(!JSON.stringify(rows).includes(job));
+  assert.deepEqual(
+    rows
+      .sort((a, b) => a.retry_count - b.retry_count)
+      .map((r) => [r.retry_count, r.outcome, r.charge_state]),
+    [
+      [0, "failure", "rejected"],
+      [1, "success", "reported"],
+    ],
+  );
+  assert.equal(
+    next.status(5007).attempts.filter((a) => a.actual === 50).length,
+    1,
+  );
 });
 
 test("a single paid claim survives retries, expiry, restart and a lost completion", (t) => {
@@ -366,7 +423,10 @@ test("exhaustion frees waiters, preserves live work and requires fresh demand to
     receipts.map((receipt) => q.renew({ receipt, priority: 1 }, 6).state),
     ["paused", "running", "paused", "paused"],
   );
-  assert.equal(q.enter(demand("new"), 7).state, "paused");
+  const credits = { state: "paused", reason: "credits" };
+  assert.deepEqual(q.enter(demand("new"), 7), credits);
+  assert.deepEqual(q.enter(demand("empty"), 7), credits);
+  assert.deepEqual(q.renew({ receipt: receipts[0], priority: 1 }, 7), credits);
   q.finish(live, 8);
   assert.equal(
     q.renew({ receipt: receipts[1], priority: 1 }, 9).state,
@@ -1685,4 +1745,124 @@ test("old billing reviews remain accessible after 100 newer attempts", (t) => {
   assert(q.reconcile({ token: ticket.token, decision: "confirmed_billed" }).ok);
   assert.deepEqual(q.status(1001).billing, { open: 0, oldest: [] });
   assert.equal(q.enter(demand("pending"), 1002).state, "uncertain");
+});
+
+test("one upgrade seat, interactive requests win before claim and five active calls block upgrades", (t) => {
+  const { pool: p } = fixture(t);
+  p.q("UPDATE settings SET capacity=5");
+  const back = (name) => ({
+    ...demand(name, 3),
+    idx: JSON.stringify([0, null, null, null, null, null, "v2", true]),
+  });
+  p.enter(back("a"), 1);
+  p.enter(back("b"), 1);
+  const offers = p.offer(2);
+  assert.equal(offers.length, 1);
+  for (let i = 0; i < 5; i++) p.enter(demand("live" + i, 0), 3);
+  assert.equal(p.claim(offers[0], 4), null);
+  const live = p.offer(5);
+  assert.equal(live.length, 5);
+  for (const item of live) assert.ok(p.claim(item, 6));
+  assert.deepEqual(p.offer(7), []);
+  p.finish({ ...live[0], cached: true }, 8);
+  assert.deepEqual(p.offer(9), []);
+  p.finish({ ...live[1], cached: true }, 9);
+  assert.deepEqual(p.offer(9), []);
+  p.finish({ ...live[2], cached: true }, 9);
+  const [next] = p.offer(9);
+  assert.ok(p.claim(next, 10));
+  assert.deepEqual(p.offer(12), []);
+  p.finish({ ...next, failure: "provider_401_quota_exceeded" }, 13);
+  assert.deepEqual(p.offer(14), []);
+});
+
+import {
+  requestBook,
+  scheduleBook,
+  finishBook,
+  bookReport,
+} from "./completion-queue.mjs";
+test("document checkpoints survive restarts, pauses, duplicate delivery and bounded failures", (t) => {
+  const { pool: p, restart } = fixture(t);
+  const input = {
+    doc: "guide",
+    version: "v2",
+    total: 140,
+    position: 76,
+    legacy: false,
+    address: "Guide",
+    remaining: 10000,
+    chars: 10000,
+  };
+  const first = requestBook(p.q, input, 1);
+  const q = restart().q;
+  for (let i = 0; i < 1000; i++)
+    assert.equal(
+      requestBook(q, { ...input, position: i % 140 }, i + 2).id,
+      first.id,
+    );
+  assert.equal(bookReport(q, 5000).counts[0].n, 1);
+  const offers = [];
+  scheduleBook(q, 5000, false, offers);
+  assert.equal(offers.length, 0);
+  scheduleBook(q, 5000, true, offers);
+  const old = offers.pop();
+  scheduleBook(q, 130000, true, offers);
+  assert.equal(finishBook(q, { ...old, state: "ready" }, 130001), false);
+  assert.ok(
+    finishBook(
+      q,
+      { ...offers.pop(), published: 45, state: "recording" },
+      130002,
+    ),
+  );
+  assert.equal(bookReport(restart().q, 130003).rows[0].published, 45);
+  for (let i = 1; i <= 4; i++) {
+    const now = i * 1000000;
+    scheduleBook(q, now, true, offers);
+    assert.ok(
+      finishBook(q, { ...offers.pop(), failed: true, state: "waiting" }, now),
+    );
+  }
+  scheduleBook(q, 6000000, true, offers);
+  assert.deepEqual(offers, []);
+  assert.equal(requestBook(q, input, 7000000).state, "blocked");
+});
+test("observation never dispatches; a live request prioritizes completion, then rotates", (t) => {
+  const {
+      pool: { q },
+    } = fixture(t),
+    offers = [];
+  const book = {
+    doc: "a",
+    version: "v2",
+    total: 12,
+    position: 3,
+    legacy: true,
+    address: "A",
+    remaining: 100,
+    chars: 100,
+  };
+  requestBook(q, { ...book, observe: true }, 1);
+  scheduleBook(q, 2000, true, offers);
+  assert.deepEqual(offers, []);
+  requestBook(q, book, 3000);
+  requestBook(q, { ...book, doc: "b", legacy: false }, 3001);
+  scheduleBook(q, 5500, true, offers);
+  assert.equal(offers[0].id, "v2/b");
+  finishBook(q, { ...offers.pop(), state: "recording" }, 5555);
+  scheduleBook(q, 700000, true, offers);
+  assert.equal(offers[0].id, "v2/a");
+});
+
+test("recording activity follows real claims through settlement and restart", t => {
+  const {pool,restart} = fixture(t);
+  pool.enter({...demand("take"),idx:JSON.stringify([1,0,0,null,null,null,"v2"])},0);
+  const [offer] = pool.offer(1);
+  assert.deepEqual(pool.recordingActivity(1),[]);
+  assert.ok(pool.claim(offer,2));
+  assert.deepEqual({...pool.recordingActivity(3)[0]}, {doc:"take",version:"v2",started:2,ended:null});
+  pool.finish({...offer,actual:50},4);
+  assert.equal(restart().recordingActivity(5)[0].ended,4);
+  assert.deepEqual(pool.recordingActivity(3600005),[]);
 });

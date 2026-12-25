@@ -29,6 +29,7 @@ export async function replay({
   mono = false,
   scattered = false,
   early = false,
+  completion = false,
 }) {
   for (const x of [listeners, slots, titles, patience, chapters])
     assert(Number.isSafeInteger(x) && x > 0);
@@ -85,6 +86,48 @@ export async function replay({
     key: String(i % titles),
     owner: String(i),
   })).sort((a, b) => b.at - a.at);
+  // Stress case: one additional unfinished batch per distinct requested title.
+  // Drain only during the simulated day, then stop admitting background jobs.
+  const backlog = new Set();
+  let backgroundCalls = 0;
+  async function refill() {
+    pool.expire(now);
+    if (
+      backlog.size &&
+      !pool.backgroundBlocked() &&
+      !pool.q("SELECT 1 FROM jobs WHERE priority=3 AND state='waiting' LIMIT 1")
+        .length
+    ) {
+      const key = backlog.values().next().value;
+      const sample = samples[Number(key) % samples.length];
+      const job = "complete/" + key;
+      jobs.set(job, { sample, claim: null, live: new Set() });
+      pool.enter(
+        {
+          job,
+          chars: sample[0],
+          doc: key,
+          priority: 3,
+          owner: job,
+          idx: JSON.stringify([
+            0,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "v2",
+            true,
+            "completion",
+          ]),
+        },
+        now,
+      );
+      await pool.pump(now);
+    }
+    if (now < day * 2) schedule(now + 10000, refill);
+  }
+  if (completion) schedule(day + 10000, refill);
   const jobs = new Map(),
     starts = [],
     waits = [],
@@ -136,6 +179,10 @@ export async function replay({
       const job = jobs.get(ticket.job);
       assert.equal(job.claim, null, "duplicate provider submission");
       const [, cost, service, first, , duration] = job.sample;
+      if (ticket.job.startsWith("complete/")) {
+        assert(backlog.delete(ticket.job.slice(9)));
+        backgroundCalls++;
+      }
       job.claim = now;
       calls++;
       credits += cost;
@@ -253,6 +300,7 @@ export async function replay({
   }
   async function arrive(client) {
     const { key, owner } = client;
+    if (completion && !jobs.has("complete/" + key)) backlog.add(key);
     const sample = samples[Number(key) % samples.length];
     // Rotate the warm subset per chapter to distinguish partially cached
     // collections from complete titles at the same initial coverage.
@@ -381,6 +429,7 @@ export async function replay({
       joined,
       abandoned,
       calls,
+      ...(completion ? { backgroundCalls, queued: backlog.size } : {}),
       late,
       credits,
       lateCredits,

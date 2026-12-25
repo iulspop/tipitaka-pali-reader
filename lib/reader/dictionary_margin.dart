@@ -7,11 +7,13 @@ class _DictionaryMargin extends StatelessWidget {
   final Gloss? brief;
   final bool looking;
   final VoidCallback close, inspect;
+  final VoidCallback? retry;
   const _DictionaryMargin(
       {required this.word,
       required this.entries,
       required this.brief,
       required this.looking,
+      required this.retry,
       required this.close,
       required this.inspect});
 
@@ -109,10 +111,15 @@ class _DictionaryMargin extends StatelessWidget {
                                 .style('dictionary/headword')
                                 .copyWith(fontSize: 25, height: 37 / 25)),
                         const SizedBox(height: 10),
-                        Text(gloss,
+                        Text(retry != null ? 'Dictionary unavailable.' : gloss,
                             style: p
                                 .style('dictionary/gloss', p.action)
                                 .copyWith(fontSize: 19, height: 24 / 19)),
+                        if (retry != null)
+                          Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                  onPressed: retry, child: const Text('Retry'))),
                         if (entry != null) ...[
                           const SizedBox(height: 28),
                           Divider(height: 1, thickness: 1, color: rule),

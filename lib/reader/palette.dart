@@ -4,6 +4,12 @@ extension _QuickAddress on _WorkspaceState {
   Future<void> showPalette() async {
     if (paletteOpen || !mounted) return;
     hidePreview();
+    if (kIsWeb && phone) {
+      if (!mobileSearch) {
+        s.open(Location(loc.place, 'Search')..searching = true);
+      }
+      return;
+    }
     paletteOpen = true;
     final initial = loc;
     final seen = <String>{};
@@ -17,7 +23,7 @@ extension _QuickAddress on _WorkspaceState {
         context: scaffold.currentContext!,
         barrierColor: Colors.transparent,
         useSafeArea: false,
-        builder: (c) => _QuickPalette(
+        builder: (c) => selectable(_QuickPalette(
             onTarget: (value) => target = value,
             anchor: addressAnchor,
             corpus: corpus,
@@ -25,7 +31,7 @@ extension _QuickAddress on _WorkspaceState {
             names: names,
             recent: recent,
             source: initial,
-            query: initial.searching ? initial.query : ''));
+            query: initial.searching ? initial.query : '')));
     paletteOpen = false;
     if (!mounted || selected == null || initial != loc) return;
     s.open(selected,
@@ -149,6 +155,11 @@ class _QuickPaletteState extends State<_QuickPalette> {
           accept();
           return;
         }
+        if (titles.isNotEmpty &&
+            (directReference(q, titles.first) || referenceGroup(q, titles.first))) {
+          setState(() => pending = false);
+          return;
+        }
         setState(() {});
         final stream = StreamIterator(widget.names
             .passages(q, readerLanguages(widget.corpus), preview: true));
@@ -220,7 +231,9 @@ class _QuickPaletteState extends State<_QuickPalette> {
     final match = RegExp(
             r'^((?:(?:BU|BI) )?[A-ZṬ]+)\s*(\d+(?:\.\d+)*(?:[-–]\d+)?)(?:\s+|$)')
         .firstMatch(item.title);
-    final ref = match == null ? item.place.book : '${match[1]} ${match[2]}';
+    final ref = match == null
+        ? _compactReference('', item.place.book, item.title)
+        : '${match[1]} ${match[2]}';
     final title = match == null || match.end == item.title.length
         ? item.title
         : libraryLabel(item.title.substring(match.end));
@@ -235,11 +248,12 @@ class _QuickPaletteState extends State<_QuickPalette> {
             .join('   ·   ') ??
         '';
     final snippet = excerpts[item];
+    final position = '${item.place.para}.${item.place.line}';
     final style = p
         .style('library/section')
         .copyWith(fontSize: narrow ? 20 : 23, height: 1.35);
-    Widget line = Text(
-        widget.names.label(title, recentTitles[item] ?? item.place),
+    final label = widget.names.label(title, recentTitles[item] ?? item.place);
+    Widget line = Text(label,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: style);
@@ -268,6 +282,8 @@ class _QuickPaletteState extends State<_QuickPalette> {
       }
     }
     final code = Text(ref,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style:
             p.style('ui/body', p.action).copyWith(fontSize: narrow ? 13 : 15));
     return Material(
@@ -284,22 +300,23 @@ class _QuickPaletteState extends State<_QuickPalette> {
                 child: Row(children: [
                   if (!narrow)
                     SizedBox(
-                        width: 130,
+                        width: 114,
                         child: FittedBox(
                             fit: BoxFit.scaleDown,
                             alignment: Alignment.centerLeft,
                             child: code)),
+                  if (!narrow) const SizedBox(width: 16),
                   Expanded(
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                         if (narrow) code,
                         line,
-                        if (path.isNotEmpty || snippet != null)
+                        if (snippet != null || (path.isNotEmpty && path != label))
                           Text(
                               snippet == null
                                   ? path
-                                  : '${item.place.key}   ·   $path',
+                                  : '$position${path.isEmpty ? '' : '   ·   $path'}',
                               style: p.style('ui/body', p.muted),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis)

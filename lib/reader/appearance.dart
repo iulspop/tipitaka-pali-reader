@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'tpr_design_tokens.dart';
+import 'script_fonts.dart';
 import '../l10n/app_localizations.dart';
 
 String readerLabel(BuildContext context, String label) {
@@ -28,6 +29,13 @@ String readerLabel(BuildContext context, String label) {
 class Paper extends ThemeExtension<Paper> {
   final TprMode mode;
   const Paper(this.mode);
+  factory Paper.resolve(BuildContext context, TprMode? preference) =>
+      Paper(MediaQuery.highContrastOf(context)
+          ? TprMode.highContrast
+          : preference ??
+              (MediaQuery.platformBrightnessOf(context) == Brightness.dark
+                  ? TprMode.night
+                  : TprMode.paper));
   Color call(String key) => TprTokens.colors[mode]![key]!;
   Color get ink => this('text/primary');
   Color get muted => this('text/secondary');
@@ -40,8 +48,13 @@ class Paper extends ThemeExtension<Paper> {
   Color get gold => this('text/on-toolbar-accent');
   Color get selected => this('surface/selection');
   Color get rule => this('rule/decorative');
-  TextStyle style(String name, [Color? color]) =>
-      TprTokens.type[name]!.copyWith(color: color ?? ink);
+  TextStyle style(String name, [Color? color]) {
+    final style = TprTokens.type[name]!;
+    if (ScriptFonts.deferLiterata && style.fontFamily == 'Literata') {
+      ScriptFonts.previewLiterata();
+    }
+    return style.copyWith(color: color ?? ink);
+  }
   @override
   Paper copyWith({TprMode? mode}) => Paper(mode ?? this.mode);
   @override

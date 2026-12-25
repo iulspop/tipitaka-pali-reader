@@ -120,12 +120,132 @@ extension _Library on _WorkspaceState {
     });
   }
 
+  void trackLibrary(String action, {Stopwatch? elapsed, bool failed = false}) {
+    observe('point', 'library.navigate', {
+      'library_action': action,
+      'outcome': failed ? 'failure' : 'success',
+      if (elapsed != null) 'duration_ms': elapsed.elapsedMilliseconds,
+    });
+  }
+
   void openLibraryLink(Place place, String title, _TabTarget target,
       {Place? source}) {
     scaffold.currentState?.closeDrawer();
-    s.open(Location(place, title)..librarySource = source,
+    s.open(
+        Location(place, title)
+          ..librarySource = source
+          ..pendingLibraryOpen = target != _TabTarget.background,
         newTab: target == _TabTarget.foreground,
         background: target == _TabTarget.background);
+    trackLibrary('open');
+  }
+
+  Widget libraryTextMenu(Widget child, VoidCallback openNewTab) => MenuAnchor(
+      consumeOutsideTap: true,
+      style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(p.note),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12))),
+          side: WidgetStatePropertyAll(BorderSide(color: p.rule))),
+      menuChildren: [
+        MenuItemButton(
+            autofocus: true,
+            onPressed: openNewTab,
+            style: ButtonStyle(
+                minimumSize: WidgetStatePropertyAll(Size(0, phone ? 46 : 34)),
+                overlayColor: WidgetStatePropertyAll(p.selected)),
+            child: Text('Open in new tab', style: p.style('ui/body', p.ink)))
+      ],
+      builder: (context, controller, child) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapUp: (e) => controller.open(position: e.localPosition),
+          onLongPressStart: phone
+              ? (e) => controller.open(position: e.localPosition)
+              : null,
+          child: child),
+      child: child);
+
+  Widget libraryText(Branch n, Widget child) {
+    final place = n.place;
+    if (place == null) return child;
+    return libraryTextMenu(child,
+        () => openLibraryLink(place, n.title, _TabTarget.foreground));
+  }
+
+  Widget libraryCompanionRow(Branch n, String ref, TextStyle style) {
+    final selected = n == linkedFrom && ref == loc.place.book;
+    final row = Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+            selected: selected,
+            selectedTileColor: p.selected,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(7)),
+            dense: true,
+            minTileHeight: wide ? 37 : 44,
+            minVerticalPadding: 0,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 11),
+            title: Text(names.label(corpus.records[ref]!['category'] as String),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: style.copyWith(
+                    fontStyle: FontStyle.italic,
+                    color: selected ? p.action : p.muted)),
+            onTap: () => openLibraryCompanion(n, ref, _linkTarget())));
+    return libraryTextMenu(
+        row, () => openLibraryCompanion(n, ref, _TabTarget.foreground));
+  }
+
+  Future<void> openLibraryCompanion(
+      Branch n, String ref, _TabTarget target) async {
+    final ticket = revision;
+    try {
+      final destination = await corpus.libraryCompanion(n, ref);
+      if (!mounted || ticket != revision) return;
+      if (destination == null) message('No direct link. Opening the volume.');
+      final book = corpus.books[ref]!;
+      openLibraryLink(destination ?? book.place!, book.label, target,
+          source: n.place);
+    } catch (_) {
+      if (mounted && ticket == revision) message('Could not open related text.');
+    }
+  }
+
+  Future<List<Passage>> findRows(Place at, bool Function() current) async {
+    final rows = lines;
+    final language = _speechLanguage;
+    final variants = s.variants;
+    final flow = continuous;
+
+    if (isChantingBook(at.book)) {
+      final guide = corpus.chantPassages(at.book);
+      if (guide != null) return guide.toList(growable: false);
+    }
+    if (!flow && partialDocument) {
+      final lang = loc.language.isEmpty ? loc.companionLanguage : loc.language;
+      return (await boundedRows(at, documentRange!, lang, variants)).$1;
+    }
+    if (!flow) return rows;
+    // Continuous reading can contain adjacent works and only part of
+    // this one. Read the document independently of the scroll window.
+    final range = await DocumentRange.resolve(corpus, at);
+    final result = <Passage>[];
+    var cursor = Place(at.book, range.start);
+    const size = 256;
+    while (current()) {
+      final batch = await corpus.read(cursor,
+          count: size, language: language, variants: variants);
+      for (final row in batch) {
+        if (!range.contains(row.place)) return result;
+        result.add(row);
+      }
+      if (batch.length < size) break;
+      final last = batch.last.place;
+      cursor = Place(last.book, last.para, last.line + 1);
+    }
+    return result;
   }
 
   Widget documentContents(BuildContext popup, {Branch? target}) {
@@ -150,10 +270,6 @@ extension _Library on _WorkspaceState {
 
     final activeIndex = _activeSection(entries, current.place);
     final at = target?.place ?? loc.place;
-    final rows = lines;
-    final language = _speechLanguage;
-    final variants = s.variants;
-    final flow = continuous;
     return _DocumentFind(
         key: documentFindKey,
         paper: p,
@@ -162,31 +278,7 @@ extension _Library on _WorkspaceState {
         document: document,
         entries: entries,
         visit: visit,
-        load: (current) async {
-          if (isChantingBook(at.book)) {
-            final guide = corpus.chantPassages(at.book);
-            if (guide != null) return guide.toList(growable: false);
-          }
-          if (!flow) return rows;
-          // Continuous reading can contain adjacent works and only part of
-          // this one. Read the document independently of the scroll window.
-          final range = await DocumentRange.resolve(corpus, at);
-          final result = <Passage>[];
-          var cursor = Place(at.book, range.start);
-          const size = 256;
-          while (current()) {
-            final batch = await corpus.read(cursor,
-                count: size, language: language, variants: variants);
-            for (final row in batch) {
-              if (!range.contains(row.place)) return result;
-              result.add(row);
-            }
-            if (batch.length < size) break;
-            final last = batch.last.place;
-            cursor = Place(last.book, last.para, last.line + 1);
-          }
-          return result;
-        },
+        load: (current) => findRows(at, current),
         active: activeIndex);
   }
 
@@ -294,6 +386,74 @@ extension _Library on _WorkspaceState {
     ]);
   }
 
+  Widget libraryMenu(void Function({required bool collapse}) resetTree,
+      {bool mobile = false}) {
+    final anchor = linkedFrom ?? section;
+    final simplify = simpleTree;
+    final showCommentaries = s.prefs.getBool(_commentariesKey) ?? true;
+    PopupMenuItem<_LibraryAction> setting(
+            _LibraryAction action, String label, bool enabled) =>
+        PopupMenuItem(
+            value: action,
+            child: Semantics(
+                toggled: enabled,
+                child: Row(children: [
+                  Expanded(child: Text(label, style: p.style('ui/body'))),
+                  ExcludeSemantics(
+                      child: IgnorePointer(
+                          child: Switch.adaptive(
+                              value: enabled,
+                              activeTrackColor: p.action,
+                              onChanged: (_) {})))
+                ])));
+
+    return PopupMenuButton<_LibraryAction>(
+        key: mobile ? null : librarySettingsKey,
+        tooltip: 'Library settings',
+        position: PopupMenuPosition.under,
+        icon: Glyph('More', color: p.action),
+        color: p.page,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+            side: BorderSide(color: p.rule),
+            borderRadius: BorderRadius.circular(10)),
+        onSelected: (action) {
+          switch (action) {
+            case _LibraryAction.reveal:
+              resetTree(collapse: false);
+              return;
+            case _LibraryAction.collapse:
+              resetTree(collapse: true);
+              return;
+            case _LibraryAction.translated:
+              s.translatedTree = !s.translatedTree;
+            case _LibraryAction.simplify:
+              s.prefs.setBool(_simpleKey, !simplify);
+              if (mobile) resetTree(collapse: false);
+              savedTreeIndex = null;
+            case _LibraryAction.commentaries:
+              s.prefs.setBool(_commentariesKey, !showCommentaries);
+          }
+          refresh();
+        },
+        itemBuilder: (_) => [
+              setting(
+                  _LibraryAction.translated,
+                  'Titles in ${languageName(mainTranslation)}',
+                  s.translatedTree),
+              setting(_LibraryAction.simplify, 'Simplify tree', simplify),
+              setting(_LibraryAction.commentaries, 'Show commentaries',
+                  showCommentaries),
+              PopupMenuItem(
+                  value: _LibraryAction.reveal,
+                  enabled: anchor != null,
+                  child: Text('Reveal in library', style: p.style('ui/body'))),
+              PopupMenuItem(
+                  value: _LibraryAction.collapse,
+                  child: Text(mobile ? 'Library home' : 'Collapse all', style: p.style('ui/body')))
+            ]);
+  }
+
   Widget libraryView() {
     final showCommentaries = s.prefs.getBool(_commentariesKey) ?? true;
     final simplify = simpleTree;
@@ -378,65 +538,7 @@ extension _Library on _WorkspaceState {
       refresh();
     }
 
-    PopupMenuItem<_LibraryAction> setting(
-            _LibraryAction action, String label, bool enabled) =>
-        PopupMenuItem(
-            value: action,
-            child: Semantics(
-                toggled: enabled,
-                child: Row(children: [
-                  Expanded(child: Text(label, style: p.style('ui/body'))),
-                  ExcludeSemantics(
-                      child: IgnorePointer(
-                          child: Switch.adaptive(
-                              value: enabled,
-                              activeTrackColor: p.action,
-                              onChanged: (_) {})))
-                ])));
-
-    final menu = PopupMenuButton<_LibraryAction>(
-        tooltip: 'Library settings',
-        position: PopupMenuPosition.under,
-        icon: Glyph('More', color: p.action),
-        color: p.page,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-            side: BorderSide(color: p.rule),
-            borderRadius: BorderRadius.circular(10)),
-        onSelected: (action) {
-          switch (action) {
-            case _LibraryAction.reveal:
-              resetTree(collapse: false);
-              return;
-            case _LibraryAction.collapse:
-              resetTree(collapse: true);
-              return;
-            case _LibraryAction.translated:
-              s.translatedTree = !s.translatedTree;
-            case _LibraryAction.simplify:
-              s.prefs.setBool(_simpleKey, !simplify);
-              savedTreeIndex = null;
-            case _LibraryAction.commentaries:
-              s.prefs.setBool(_commentariesKey, !showCommentaries);
-          }
-          refresh();
-        },
-        itemBuilder: (_) => [
-              setting(
-                  _LibraryAction.translated,
-                  'Titles in ${languageName(mainTranslation)}',
-                  s.translatedTree),
-              setting(_LibraryAction.simplify, 'Simplify tree', simplify),
-              setting(_LibraryAction.commentaries, 'Show commentaries',
-                  showCommentaries),
-              PopupMenuItem(
-                  value: _LibraryAction.reveal,
-                  enabled: anchor != null,
-                  child: Text('Reveal in library', style: p.style('ui/body'))),
-              PopupMenuItem(
-                  value: _LibraryAction.collapse,
-                  child: Text('Collapse all', style: p.style('ui/body')))
-            ]);
+    final menu = libraryMenu(resetTree);
     return Material(
         color: p.page,
         shape: Border(right: BorderSide(color: p.rule)),
@@ -514,15 +616,24 @@ extension _Library on _WorkspaceState {
                                 refs.isNotEmpty ||
                                 place != null && n.level == 0 && !n.isDocument;
                             Future<void> toggle() async {
+                              final elapsed = Stopwatch()..start();
                               if (expanded) {
                                 expandedNodes.remove(n);
                               } else {
                                 if (place != null && n.level == 0) {
-                                  await corpus.tree(place.book);
+                                  try {
+                                    await corpus.tree(place.book);
+                                  } catch (_) {
+                                    trackLibrary('expand', elapsed: elapsed, failed: true);
+                                    if (mounted) message('Could not open this collection.');
+                                    return;
+                                  }
+                                  if (!mounted) return;
                                 }
                                 expandedNodes.add(n);
                               }
                               refresh();
+                              trackLibrary(expanded ? 'collapse' : 'expand', elapsed: elapsed);
                             }
 
                             final depth = depths[index];
@@ -627,7 +738,7 @@ extension _Library on _WorkspaceState {
                                     wide ? 16 : 8,
                                     wide ? 4 : 0),
                                 child: Column(children: [
-                                  row,
+                                  libraryText(n, row),
                                   if (expanded && refs.isNotEmpty)
                                     LayoutBuilder(builder: (context, box) {
                                       final start = gutter + (wide ? 0 : 4);
@@ -641,65 +752,7 @@ extension _Library on _WorkspaceState {
                                               bottom: wide ? 1.5 : 0),
                                           child: Column(children: [
                                             for (final ref in refs)
-                                              Material(
-                                                  type:
-                                                      MaterialType.transparency,
-                                                  child: ListTile(
-                                                      selected: n == linkedFrom &&
-                                                          ref == loc.place.book,
-                                                      selectedTileColor:
-                                                          p.selected,
-                                                      shape: RoundedRectangleBorder(
-                                                          borderRadius:
-                                                              BorderRadius.circular(
-                                                                  7)),
-                                                      dense: true,
-                                                      minTileHeight:
-                                                          wide ? 37 : 44,
-                                                      minVerticalPadding: 0,
-                                                      contentPadding:
-                                                          const EdgeInsets.symmetric(
-                                                              horizontal: 11),
-                                                      title: Text(names.label(corpus.records[ref]!['category'] as String),
-                                                          maxLines: 1,
-                                                          softWrap: false,
-                                                          overflow: TextOverflow
-                                                              .ellipsis,
-                                                          style: style.copyWith(
-                                                              fontStyle: FontStyle
-                                                                  .italic,
-                                                              color: n == linkedFrom &&
-                                                                      ref == loc.place.book
-                                                                  ? p.action
-                                                                  : p.muted)),
-                                                      onTap: () async {
-                                                        final target =
-                                                            _linkTarget();
-                                                        final ticket = revision;
-                                                        final destination =
-                                                            await corpus
-                                                                .libraryCompanion(
-                                                                    n, ref);
-                                                        if (!mounted ||
-                                                            ticket !=
-                                                                revision) {
-                                                          return;
-                                                        }
-                                                        if (destination ==
-                                                            null) {
-                                                          message(
-                                                              'No direct link. Opening the volume.');
-                                                        }
-                                                        openLibraryLink(
-                                                            destination ??
-                                                                corpus
-                                                                    .books[ref]!
-                                                                    .place!,
-                                                            corpus.books[ref]!
-                                                                .label,
-                                                            target,
-                                                            source: place);
-                                                      }))
+                                              libraryCompanionRow(n, ref, style)
                                           ]));
                                     })
                                 ]));
@@ -713,8 +766,9 @@ class Discovery extends StatefulWidget {
   final Corpus corpus;
   final Session session;
   final void Function(Place, {String? language}) onOpen;
+  final VoidCallback? onSearch;
   const Discovery(
-      {required this.names,
+      {this.onSearch, required this.names,
       required this.corpus,
       required this.session,
       required this.onOpen,
@@ -723,9 +777,19 @@ class Discovery extends StatefulWidget {
   State<Discovery> createState() => _DiscoveryState();
 }
 
+TextEditingController _searchInput(Location loc) {
+  final input = TextEditingController(text: loc.query);
+  final selection = loc.initialSelection;
+  loc.initialSelection = null;
+  if (selection != null && selection.$2 <= loc.query.length) {
+    input.selection = TextSelection(baseOffset: selection.$1, extentOffset: selection.$2);
+  }
+  return input;
+}
+
 class _DiscoveryState extends State<Discovery> {
   late final loc = widget.session.current;
-  late final input = TextEditingController(text: loc.query);
+  late final input = _searchInput(loc);
   Timer? timer;
   StreamIterator<List<Passage>>? stream;
   final hits = <Passage>[];
@@ -782,20 +846,43 @@ class _DiscoveryState extends State<Discovery> {
 
   @override
   void dispose() {
+    finishSearch(cancelled: true);
     timer?.cancel();
     stream?.cancel();
     input.dispose();
     super.dispose();
   }
 
+  ReaderOperation? submitted;
+  final observation = SearchObservation();
+  void finishSearch({bool cancelled = false}) {
+    final operation = submitted;
+    if (operation == null) return;
+    submitted = null;
+    final count = hits.length;
+    operation.end(cancelled ? 'cancel' : failed ? 'failure' : 'success', {
+      'result_bucket': resultBucket(count)
+    });
+  }
+
+  void beginSearch() {
+    submitted = observation.submit(
+        advanced: loc.exact || loc.titlesOnly || loc.aligned ||
+            loc.searchLanguage.isNotEmpty || loc.scope.isNotEmpty,
+        scope: loc.scope.isEmpty ? 'library' : 'volume');
+  }
+
   bool submit = false;
-  void schedule() {
+  void schedule({bool retry = false}) {
+    observation.clearResults();
+    finishSearch(cancelled: true);
     final id = ++generation;
     timer?.cancel();
     stream?.cancel();
     stream = null;
     if (loc.query != input.text) loc.match = "";
     loc.query = input.text;
+    widget.onSearch?.call();
     widget.session.changed(notify: false);
     setState(() {
       hits.clear();
@@ -805,6 +892,7 @@ class _DiscoveryState extends State<Discovery> {
       failed = false;
     });
     if (!busy) return;
+    if (retry) beginSearch();
     timer = Timer(const Duration(milliseconds: 160), () async {
       try {
         final list = await widget.names
@@ -844,6 +932,12 @@ class _DiscoveryState extends State<Discovery> {
           setState(() {
             failed = true;
             busy = false;
+          });
+        }
+      } finally {
+        if (mounted && generation == id && submitted != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && generation == id) finishSearch();
           });
         }
       }
@@ -923,6 +1017,8 @@ class _DiscoveryState extends State<Discovery> {
                     TextButton(
                         onPressed: () {
                           Navigator.pop(c);
+                          finishSearch();
+                          observation.open(results.indexWhere((r) => r.$1 == h && r.$2 == start));
                           widget.session.open(
                               Location(h.place, h.place.book)
                                 ..standalone = widget.session
@@ -936,6 +1032,8 @@ class _DiscoveryState extends State<Discovery> {
   }
 
   void choose(Passage h, [int start = -1]) {
+    finishSearch();
+    observation.open(results.indexWhere((r) => r.$1 == h && (start < 0 || r.$2 == start)));
     loc.hitOffset = start;
     loc.resultCount = hits.length;
     loc.match = h.place.key;
@@ -961,10 +1059,15 @@ class _DiscoveryState extends State<Discovery> {
                       autofocus: true,
                       onChanged: (_) => schedule(),
                       onSubmitted: (_) {
+                        if (input.text.trim().isEmpty) return;
+                        finishSearch(cancelled: true);
+                        beginSearch();
                         if (hits.isNotEmpty) {
                           choose(hits.first);
                         } else if (busy) {
                           submit = true;
+                        } else {
+                          finishSearch();
                         }
                       },
                       decoration: InputDecoration(
@@ -1039,7 +1142,7 @@ class _DiscoveryState extends State<Discovery> {
                                 if (i == results.length) {
                                   if (failed) {
                                     return TextButton(
-                                        onPressed: schedule,
+                                        onPressed: () => schedule(retry: true),
                                         child: const Text(
                                             'Search failed · Retry'));
                                   }

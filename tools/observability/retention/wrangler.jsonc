@@ -1,0 +1,14 @@
+{
+  "name": "tpr-support-retention-staging",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-14",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {"enabled":false,"traces":{"enabled":false},"logs":{"enabled":false,"invocation_logs":false}},
+  "vars": {"CLEANUP": "0"},
+  "triggers": {"crons": ["17 * * * *"]},
+  "r2_buckets": [
+    {"binding":"REPORTS","bucket_name":"tpr-private-feedback-staging"},
+    {"binding":"STATE","bucket_name":"tpr-telemetry-state-staging"}
+  ]
+}

@@ -1,5 +1,28 @@
 part of 'workspace.dart';
 
+// Compact display labels only. Navigation and history use the original IDs.
+String _compactReference(String ref, String book, String title) {
+  if (ref.isNotEmpty) return ref.length > 7 ? ref.replaceAll(' ', '') : ref;
+  const guides = {
+    'annya_chant_daily': 'DC',
+    'annya_chant_meditators': 'CM',
+    'annya_chant_safeguards': 'SR',
+    'annya_iit_chants': 'IIT',
+    'annya_sbs_chants': 'SBS',
+    'annya_chant_dhammayut': 'DhG',
+    'annya_chant_nissarana': 'NV',
+    'annya_chant_nauyana': 'NU',
+    'annya_chant_bhavana': 'BV',
+  };
+  if (guides[book] case final code?) return code;
+  if (book.length <= 7 && !book.contains('_')) return book;
+  final words = title.split(RegExp(r'[\s_-]+')).where((w) => w.isNotEmpty);
+  if (words.length > 1) {
+    return words.take(4).map((w) => w.characters.first).join().toUpperCase();
+  }
+  return (words.firstOrNull ?? book).characters.take(4).join();
+}
+
 extension _Navigation on _WorkspaceState {
   void toggleLibrary() {
     if (scaffold.currentState?.isDrawerOpen == true) {
@@ -42,7 +65,7 @@ extension _Navigation on _WorkspaceState {
               insetPadding: const EdgeInsets.all(12),
               child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 480),
-                  child: content(c))));
+                  child: selectable(content(c)))));
     }
     return showModalBottomSheet<T>(
         context: ctx,
@@ -50,7 +73,7 @@ extension _Navigation on _WorkspaceState {
         useSafeArea: true,
         builder: (c) => Padding(
             padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(c).bottom),
-            child: content(c)));
+            child: selectable(content(c))));
   }
 
   Widget option(BuildContext c, String title, VoidCallback action,
@@ -119,7 +142,7 @@ extension _Navigation on _WorkspaceState {
     }
     if (linkedFrom != null && section != null) path.add(section!);
     final title = loc.searching
-        ? 'Search or enter address'
+        ? loc.page?.title ?? 'Search or enter address'
         : linkedFrom != null
             ? "${names.label(corpus.records[loc.place.book]!['category'] as String)} · ${names.title(path.last)}"
             : path.isEmpty
@@ -159,7 +182,7 @@ extension _Navigation on _WorkspaceState {
           findTabs: tabs,
           options: tabMenu,
           wide: wide),
-      Container(
+      selectable(Container(
           key: const ValueKey('Reader toolbar'),
           height: fieldHeight + 22,
           color: p.page,
@@ -324,7 +347,7 @@ extension _Navigation on _WorkspaceState {
             actionGap,
             button('More', more, Glyph('More', color: p.muted, size: 18)),
             SizedBox(width: roomy ? 49 : 6)
-          ]))
+          ])))
     ]);
   }
 
@@ -333,8 +356,24 @@ extension _Navigation on _WorkspaceState {
           minimumSize: const Size.square(44), padding: EdgeInsets.zero),
       onPressed: appearance,
       child: Text('Aa', style: p.style('ui/address', color ?? p.action)));
-  Widget footer() => Column(children: [
-        if (!player)
+  Widget footer() {
+    final ref = section?.path.lastWhere((b) => b.ref.isNotEmpty,
+            orElse: () => section!).ref ?? '';
+    String address() {
+      if (loc.searching) return loc.page?.title ?? 'Search';
+      final title = section == null ? loc.title : names.title(section!.libraryEntry);
+      if (kIsWeb && ref.isNotEmpty) {
+        final prefix = RegExp('^${RegExp.escape(ref)}' r'\s+');
+        return title.replaceFirst(prefix, '');
+      }
+      return title.replaceFirst(RegExp(r'^[A-Z]+ \d+  '), '');
+    }
+
+    return Column(children: [
+        if (!player && searchTrail != null)
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+              child: searchDock(searchTrail!))
+        else if (!player)
           Container(
               margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
               decoration: BoxDecoration(
@@ -349,32 +388,34 @@ extension _Navigation on _WorkspaceState {
               child: Row(children: [
                 if (section != null)
                   ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: width * .32),
+                      constraints: BoxConstraints(maxWidth: math.min(94, width * .25)),
                       child: TextButton(
                           onPressed: nearby,
-                          child: Text(
-                              section!.path
-                                      .lastWhere((b) => b.ref.isNotEmpty,
-                                          orElse: () => section!)
-                                      .ref
-                                      .isEmpty
-                                  ? '${loc.place.book}⌄'
-                                  : '${section!.path.lastWhere((b) => b.ref.isNotEmpty).ref}⌄',
-                              style: p.style('ui/label', p.gold)))),
+                          style: kIsWeb
+                              ? TextButton.styleFrom(
+                                  padding: const EdgeInsets.fromLTRB(14, 8, 0, 8))
+                              : null,
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Flexible(
+                                child: Text(
+                                    _compactReference(ref, loc.place.book,
+                                        corpus.books[loc.place.book]?.label ?? address()),
+                                    semanticsLabel: ref.isEmpty ? 'Sections for ${address()}' : ref,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: p.style('ui/label', p.gold))),
+                            Icon(Icons.keyboard_arrow_down,
+                                size: 16, color: p.gold)
+                          ]))),
                 Expanded(
                     child: InkWell(
                         onTap: showPalette,
                         child: Padding(
-                            padding: const EdgeInsets.all(8),
+                            padding: kIsWeb && section == null
+                                ? const EdgeInsets.fromLTRB(20, 8, 8, 8)
+                                : const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
                             child: Text(
-                                loc.searching
-                                    ? 'Search'
-                                    : (section == null
-                                            ? loc.title
-                                            : names
-                                                .title(section!.libraryEntry))
-                                        .replaceFirst(
-                                            RegExp(r'^[A-Z]+ \d+  '), ''),
+                                address(),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: p.style('ui/address', p.inverse))))),
@@ -395,9 +436,12 @@ extension _Navigation on _WorkspaceState {
                       borderRadius: BorderRadius.circular(5),
                       border: Border.all(color: p.action)),
                   child: Text('${s.tabs.length}'))),
+          if (kIsWeb) chatButton(compact: true),
           Tool('More', 'More', more)
         ])
       ]);
+  }
+
   void sections({Branch? target}) {
     if (section == null) return;
     final ctx = scaffold.currentContext!;
@@ -420,7 +464,7 @@ extension _Navigation on _WorkspaceState {
               child: Padding(
                   padding: EdgeInsets.only(
                       bottom: MediaQuery.viewInsetsOf(c).bottom),
-                  child: SafeArea(child: outline(c)))));
+                  child: SafeArea(child: selectable(outline(c))))));
       return;
     }
     showDialog<void>(
@@ -434,7 +478,7 @@ extension _Navigation on _WorkspaceState {
                     key: const ValueKey('document-find-panel'),
                     width: 480,
                     height: 600,
-                    child: outline(c)))));
+                    child: selectable(outline(c))))));
   }
 
   // 01C · Tab actions and group name (43:14850, 43:14822).
@@ -590,7 +634,7 @@ extension _Navigation on _WorkspaceState {
               child: Padding(
                   padding: EdgeInsets.fromLTRB(
                       12, 8, 12, 12 + MediaQuery.viewInsetsOf(c).bottom),
-                  child: surface(c))));
+                  child: selectable(surface(c)))));
       return;
     }
     showDialog<void>(
@@ -606,7 +650,7 @@ extension _Navigation on _WorkspaceState {
                   left.toDouble(), bounds?.bottom ?? 46, 8, 12),
               child: Align(
                   alignment: Alignment.topLeft,
-                  child: SizedBox(width: 310, child: surface(c))));
+                  child: SizedBox(width: 310, child: selectable(surface(c)))));
         });
   }
 
@@ -626,6 +670,15 @@ extension _Navigation on _WorkspaceState {
                       alignment: Alignment.topLeft,
                       child: _TabSearch(s, tabMenu))))
           .whenComplete(() => tabSearchOpen = false);
+      return;
+    }
+    if (kIsWeb) {
+      showModalBottomSheet<void>(
+          context: scaffold.currentContext!,
+          isScrollControlled: true,
+          useSafeArea: true,
+          backgroundColor: Colors.transparent,
+          builder: (_) => MobileTabs(s, recentTabs: recentTabs, names: names));
       return;
     }
     var query = '';

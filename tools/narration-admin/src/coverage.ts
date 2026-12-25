@@ -1,3 +1,4 @@
+import { preferred } from "../../audio/versions.mjs";
 import { createHash } from "node:crypto";
 
 type Labels = Record<string, string>;
@@ -108,9 +109,7 @@ export async function coverage(
     return new Response(null, { status: 400 });
   const current = await bucket.get("v2/current");
   if (!current) return new Response(null, { status: 503 });
-  const { documents } = await current.json<{
-    documents: Record<string, string>;
-  }>();
+  const documents: Record<string, string> = preferred(await current.json());
   // Only resolve selected public editions. Never accept a manifest key from the browser.
   if (requested?.some((id) => !Object.hasOwn(documents, id)))
     return new Response(null, { status: 409 });

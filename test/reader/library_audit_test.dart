@@ -76,6 +76,12 @@ void main() {
     final c = Corpus(await release.open());
     addTearDown(release.close);
     await c.load();
+    for (final group in [c.root, c.root.group('Aṭṭhakathā'), c.root.group('Ṭīkā')]) {
+      expect(group.children.take(3).map((b) => b.label),
+          ['Vinaya Piṭaka', 'Sutta Piṭaka', 'Abhidhamma Piṭaka']);
+    }
+    expect(c.root.children.first.children.take(4).map((n) => n.place!.book),
+        ['Vin-i', 'Vin-ii', 'Vin-ii-b', 'Vin-iii']);
     final range = await DocumentRange.resolve(c, const Place('It', 175));
     expect(range.previous?.ref, 'ITI 21');
     expect(range.next?.ref, 'ITI 23');

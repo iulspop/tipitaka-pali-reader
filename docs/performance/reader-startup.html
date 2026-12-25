@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>First load • Tipiṭaka Pāḷi Reader</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #171510;
+      color: #f7eedf;
+      font:
+        16px/1.55 -apple-system,
+        BlinkMacSystemFont,
+        system-ui,
+        sans-serif;
+      --dim: #cec0ad;
+      --line: #4b4032;
+      --gold: #ffcc83;
+      --jade: #82d5bd;
+    }
+    main {
+      margin: auto;
+      max-width: 1010px;
+      padding: 44px 6% 80px;
+    }
+    header,
+    section {
+      padding: 30px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    header {
+      padding-top: 0;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0 0 14px;
+    }
+    h1,
+    h2 {
+      font:
+        italic 42px/1.14 Georgia,
+        serif;
+      letter-spacing: -0.025em;
+    }
+    h1 {
+      font-size: clamp(45px, 6vw, 70px);
+      margin: 26px 0 16px;
+    }
+    h2 {
+      font-size: 34px;
+      color: var(--gold);
+    }
+    h3 {
+      font-size: 18px;
+      font-weight: 600;
+    }
+    p {
+      color: var(--dim);
+      max-width: 75ch;
+    }
+    b,
+    strong {
+      color: #fff6e5;
+      font-weight: 600;
+    }
+    small,
+    .mini {
+      font-size: 13px;
+      color: var(--dim);
+    }
+    .kicker {
+      font: bold 12px/1.5 system-ui;
+      color: var(--gold);
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+    a {
+      color: var(--gold);
+      text-underline-offset: 4px;
+    }
+    .flex {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 15px;
+      margin: 24px 0 0;
+    }
+    .stats div {
+      border-left: 2px solid var(--line);
+      padding-left: 16px;
+    }
+    .stats b {
+      display: block;
+      font:
+        36px Georgia,
+        serif;
+      color: var(--jade);
+    }
+    .stats span {
+      font-size: 14px;
+    }
+    button {
+      font: inherit;
+      font-size: 14px;
+      color: var(--dim);
+      border: 0;
+      cursor: pointer;
+      border-radius: 20px;
+      padding: 8px 16px;
+      background: #2e2821;
+    }
+    button[aria-pressed="true"] {
+      color: #251810;
+      background: var(--gold);
+    }
+    button:focus-visible {
+      outline: 3px solid var(--jade);
+      outline-offset: 3px;
+    }
+    .legend {
+      margin: 16px 0;
+      color: var(--dim);
+      font-size: 13px;
+    }
+    .legend i {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      background: var(--gold);
+      margin-right: 6px;
+    }
+    .legend i + i {
+      margin-left: 20px;
+      background: var(--jade);
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 176px auto 70px;
+      align-items: center;
+      gap: 12px;
+      margin: 14px 0;
+      font-size: 14px;
+    }
+    .row em {
+      font-style: normal;
+      text-align: right;
+      color: #fff6e5;
+      font-variant-numeric: tabular-nums;
+    }
+    .track {
+      height: 15px;
+      border-radius: 4px;
+      overflow: hidden;
+      background: #322b24;
+    }
+    .bar {
+      height: 100%;
+      background: var(--jade);
+      border-radius: 4px;
+    }
+    .bar span {
+      height: 100%;
+      display: block;
+      background: var(--gold);
+    }
+    .live .track {
+      background: repeating-linear-gradient(
+        to right,
+        #433a31 0 1px,
+        #302921 1px 20%
+      );
+    }
+    .live .row:first-child .bar {
+      background: #d8c6aa;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      font-size: 14px;
+      margin: 20px 0;
+      font-variant-numeric: tabular-nums;
+    }
+    td,
+    th {
+      border-bottom: 1px solid var(--line);
+      padding: 11px 5px;
+      text-align: right;
+    }
+    th {
+      color: var(--dim);
+      font-weight: 500;
+    }
+    td:first-child,
+    th:first-child {
+      text-align: left;
+    }
+    tr:last-child td {
+      border: none;
+    }
+    aside {
+      background: #28231d;
+      padding: 18px 20px;
+      border-radius: 12px;
+      color: var(--dim);
+      margin: 18px 0 0;
+    }
+    aside b {
+      color: var(--gold);
+    }
+    .stack {
+      display: flex;
+      border-radius: 6px;
+      overflow: hidden;
+      height: 24px;
+      margin: 22px 0 12px;
+    }
+    .stack div {
+      height: 100%;
+    }
+    .key {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      font-size: 14px;
+      gap: 8px 14px;
+    }
+    .key em {
+      font-style: normal;
+      float: right;
+    }
+    .key span {
+      border-left: 4px solid;
+      padding-left: 10px;
+    }
+    ol {
+      padding: 0;
+      list-style: none;
+      counter-reset: rank;
+    }
+    li {
+      position: relative;
+      padding-left: 51px;
+      margin-top: 25px;
+    }
+    li:before {
+      counter-increment: rank;
+      content: counter(rank, decimal-leading-zero);
+      position: absolute;
+      left: 0;
+      font: italic 27px Georgia;
+      color: var(--gold);
+    }
+    li p,
+    li h3 {
+      margin-bottom: 6px;
+    }
+    details {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    summary {
+      cursor: pointer;
+      color: var(--gold);
+    }
+    details p {
+      margin: 12px 0 2px;
+      font-size: 14px;
+    }
+    code {
+      font-size: 90%;
+      overflow-wrap: anywhere;
+    }
+    footer {
+      padding-top: 24px;
+    }
+    @media (max-width: 620px) {
+      main {
+        padding-top: 25px;
+      }
+      h2 {
+        font-size: 29px;
+      }
+      .stats b {
+        font-size: 25px;
+      }
+      .stats div {
+        padding-left: 9px;
+      }
+      .stats span,
+      .key,
+      .row,
+      td,
+      th {
+        font-size: 12px;
+      }
+      .stats {
+        gap: 6px;
+      }
+      .row {
+        grid-template-columns: 116px auto 48px;
+        gap: 6px;
+      }
+      .key {
+        grid-template-columns: 1fr;
+      }
+      li {
+        padding-left: 36px;
+      }
+      li:before {
+        font-size: 23px;
+      }
+      li p {
+        font-size: 15px;
+      }
+      .legend i + i {
+        margin-left: 10px;
+      }
+      td,
+      th {
+        padding: 9px 3px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <div class="flex">
+        <span class="kicker"
+          >Tipiṭaka Pāḷi Reader &nbsp; / &nbsp; Performance lab</span
+        ><small>25 December 2026</small>
+      </div>
+      <h1>The wait after first paint</h1>
+      <p>
+        The reader can show a passage well before it can respond to a tap. The
+        two biggest opportunities are to open long texts around the requested
+        passage and to reuse the fonts already downloaded by the preview.
+      </p>
+      <div class="stats">
+        <div><b>4.69 s</b><span>Live commentary startup</span></div>
+        <div>
+          <b>4.71 s</b><span>Saved in a separate 8 Mbps commentary trial</span>
+        </div>
+        <div>
+          <b>1.55 MB</b><span>Saved per WebKit visit in the font trial</span>
+        </div>
+      </div>
+    </header>
+    <section>
+      <div class="flex">
+        <h2>On the live site</h2>
+        <div>
+          <button aria-pressed="true" id="cold">First visit</button>
+          <button aria-pressed="false" id="warm">Return</button>
+        </div>
+      </div>
+      <p>
+        Desktop Chromium on Apple M4 Pro with Metal. Median of three visits per
+        page and cache state. Each bar spans up to five seconds.
+      </p>
+      <div class="legend">
+        <i></i>Time to preview<i></i>Remaining wait for Flutter
+      </div>
+      <div class="live" id="live" aria-live="polite"></div>
+      <p class="mini" id="caption"></p>
+      <p class="mini">
+        Home has no document preview. Its beige bar ends when the workspace
+        reports success. Deep links end when the target passage is visible in
+        Flutter.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>First visit</th>
+            <th>First byte</th>
+            <th>First paint¹</th>
+            <th>LCP</th>
+            <th>CLS</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Home</td>
+            <td>98 ms</td>
+            <td>1.30 s</td>
+            <td>—</td>
+            <td>0</td>
+          </tr>
+          <tr>
+            <td>
+              <a href="https://tipitakapalireader.org/read/sn1.1">SN 1.1</a>
+            </td>
+            <td>120 ms</td>
+            <td>0.62 s</td>
+            <td>0.62 s</td>
+            <td>0.003</td>
+          </tr>
+          <tr>
+            <td>
+              <a
+                href="https://tipitakapalireader.org/read/vol/dhp-a-4468702d61~1#p3848-1"
+                >Dhp commentary</a
+              >
+            </td>
+            <td>828 ms</td>
+            <td>1.37 s</td>
+            <td>2.34 s</td>
+            <td>0.372</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="mini">
+        ¹ First contentful paint can be a loader. Chromium reported no largest
+        contentful paint candidate on Home. The commentary’s cumulative layout
+        shift stayed high on return at 0.368. The
+        <a href="https://web.dev/articles/cls">web.dev guidance</a> targets 0.1
+        or less in field data. These lab visits cannot establish a population
+        percentile or real-user interaction latency.
+      </p>
+    </section>
+    <section>
+      <div class="kicker">Experiment 01 · Desktop Chromium · 8 Mbps</div>
+      <h2>Open at the passage</h2>
+      <p>
+        The Dhammapada commentary link loaded all 43 blocks of the volume. The
+        browser also received the whole HTML document first. I tested both
+        stages separately using the same passage, Pāḷi and English.
+      </p>
+      <div class="legend">
+        <i></i>Time to preview<i></i>Remaining wait for Flutter
+      </div>
+      <div id="long"></div>
+      <table>
+        <tr>
+          <th>Local variant</th>
+          <th>Preview</th>
+          <th>Content requests</th>
+          <th>MB</th>
+        </tr>
+        <tr>
+          <td>Current</td>
+          <td>3.26 s</td>
+          <td>90</td>
+          <td>10.02</td>
+        </tr>
+        <tr>
+          <td>Nearby HTML</td>
+          <td>0.33 s</td>
+          <td>90</td>
+          <td>8.58</td>
+        </tr>
+        <tr>
+          <td>Three blocks</td>
+          <td>3.25 s</td>
+          <td>10</td>
+          <td>8.56</td>
+        </tr>
+        <tr>
+          <td>Both</td>
+          <td>0.32 s</td>
+          <td>10</td>
+          <td>7.11</td>
+        </tr>
+      </table>
+      <p>
+        Nearby HTML reduced the largest single layout shift from 0.257 to 0.049.
+        The three-block experiment loaded the requested block and its neighbors.
+        Combining them cut 35% off startup in this test.
+      </p>
+      <aside>
+        <b>What it takes to ship</b> &nbsp; The prototype knew the passage in
+        advance and omitted distant blocks. A browser keeps
+        <a
+          href="https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Fragment"
+          >the fragment after #</a
+        >
+        local. Keep old links working with a small client-side passage lookup,
+        or include a page identifier in new URLs. Preserve crawlable HTML,
+        no-script access, complete Find results, selection across boundaries,
+        saved positions and continuous scrolling. Grow the loaded range in both
+        directions after the first frame.
+      </aside>
+    </section>
+    <section>
+      <div class="kicker">Experiment 02 · Phone viewport · 8 Mbps</div>
+      <h2>Download the fonts once</h2>
+      <p>
+        WebKit fetched five fonts for the HTML preview and fetched them again
+        for Flutter. A local prototype shared the original bytes. Requests fell
+        from ten to five, and the final SN 1.1 screenshot matched exactly.
+      </p>
+      <div id="webkit"></div>
+      <p class="mini">
+        WebKit on a Mac at 390 × 844. Each bar ends at Flutter handoff. The
+        baseline transferred 9.18 MB and shared fonts transferred 7.63 MB. This
+        needs testing on a physical iPhone.
+      </p>
+      <h3 style="margin-top: 27px">Where the bytes go in Chromium</h3>
+      <p>
+        In the same phone viewport Chromium already reused the fonts.
+        Approximate transfer through handoff, grouped by resource.
+      </p>
+      <div class="stack" id="stack"></div>
+      <div class="key" id="key"></div>
+      <table>
+        <tr>
+          <th>Chromium trial</th>
+          <th>Handoff</th>
+          <th>Time saved</th>
+        </tr>
+        <tr>
+          <td>Current</td>
+          <td>8.26 s</td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td>Smaller manifest¹</td>
+          <td>7.55 s</td>
+          <td>0.71 s</td>
+        </tr>
+        <tr>
+          <td>Latin font subsets¹</td>
+          <td>7.65 s</td>
+          <td>0.61 s</td>
+        </tr>
+        <tr>
+          <td>Fetch manifest and catalog early</td>
+          <td>7.82 s</td>
+          <td>0.44 s</td>
+        </tr>
+        <tr>
+          <td>Preload rendering engine</td>
+          <td>7.92 s</td>
+          <td>0.34 s</td>
+        </tr>
+        <tr>
+          <td>Skip worker registration</td>
+          <td>7.97 s</td>
+          <td>0.29 s</td>
+        </tr>
+      </table>
+      <p class="mini">
+        ¹ Diagnostic limits only. The reduced manifest cannot navigate the
+        entire collection. The Latin subsets drop glyphs. Keep full script
+        coverage through on-demand loading and verify Pāḷi diacritics, other
+        scripts and line wrapping. Benefits overlap and cannot be added
+        together.
+      </p>
+      <aside>
+        <b>What backfired</b> &nbsp; In a single paired test, preloading the
+        main script added 1.45 MB and 0.88 s. The worker’s install step fetched
+        it again. On Home, fetching data early moved readiness from 8.11 to 7.49
+        s but pushed first contentful paint from 6.60 to 7.27 s. Give Home a
+        useful initial view before moving more downloads forward.
+      </aside>
+    </section>
+    <section>
+      <div class="kicker">Beyond the first screen</div>
+      <h2>The first action matters</h2>
+      <p>
+        <b>Early tap.</b> In a phone test at 8 Mbps, More was tapped at 0.98 s.
+        The preview queued it correctly, but Flutter took over at 8.55 s. The
+        user could wait 7.57 s for the menu. Show immediate feedback, allow
+        cancellation, and make simple actions work directly in HTML.
+      </p>
+      <p>
+        <b>Search.</b> Entering “MN 10” in the desktop omnibox started about
+        1.08 MB of transfers within 1.2 seconds. Nine chanting guides accounted
+        for 495 KB. Resolve exact references immediately. Defer guide text scans
+        until someone asks for passage results, with a compact guide index for
+        broader searches.
+      </p>
+      <p>
+        <b>Library, scrolling and Find.</b> With Metal enabled, opening the
+        Library produced a median longest task of 60 ms and searching the
+        commentary for “dhamma” produced 84 ms. No task over 50 ms appeared in
+        the sampled scrolls. Profile sustained scrolling and query changes on
+        real devices before changing rendering. Software WebGL inflated Library
+        work to 253 ms on the commentary.
+      </p>
+    </section>
+    <section>
+      <h2>Recommended order</h2>
+      <ol>
+        <li>
+          <h3>Make the first tap feel immediate</h3>
+          <p>
+            Record tap, visible acknowledgment and action completion separately.
+            Add pending feedback to the existing HTML toolbar. Verify exactly
+            one action survives handoff.
+          </p>
+          <small>All deep links · Low effort · Reduces uncertainty</small>
+        </li>
+        <li>
+          <h3>Share font bytes across both renderers</h3>
+          <p>
+            Validate Safari repeats the requests. Use a scoped font loader with
+            ordinary fallback, release buffers after handoff and respect saved
+            type choices. Compare first and final frames across scripts.
+          </p>
+          <small>WebKit · Medium effort · 1.61 s faster in the lab</small>
+        </li>
+        <li>
+          <h3>Load long texts in both directions from the target</h3>
+          <p>
+            Start with three Flutter blocks, then build the paged HTML path.
+            Benchmark end-of-volume links and multi-block highlighting. Keep the
+            complete-document path as a fallback during rollout.
+          </p>
+          <small>Long documents · High effort · Largest measured benefit</small>
+        </li>
+        <li>
+          <h3>Move nonessential data off the opening path</h3>
+          <p>
+            Split the manifest by volume and language while retaining integrity
+            checks. Trial earlier catalog loading only on cold visits, honoring
+            reduced-data preferences. Use direct reference matching before
+            searching guides.
+          </p>
+          <small
+            >All routes and search · Medium effort · Check returns for extra
+            requests</small
+          >
+        </li>
+      </ol>
+    </section>
+    <footer>
+      <div class="flex">
+        <h3>Evidence and limits</h3>
+        <a href="reader-startup.csv">128 page loads ↗</a
+        ><a href="reader-actions.csv">Desktop actions ↗</a>
+      </div>
+      <details>
+        <summary>How the tests were run</summary>
+        <p>
+          Build <code>1687153d005df7eb</code>. Playwright 1.65.2. Live visits
+          used three fresh desktop Chromium contexts per route, each followed by
+          a return visit with service workers enabled. Cold refers to browser
+          data. Shared edge, DNS, shader and OS caches can still be warm. The
+          first run was frequently slower.
+        </p>
+        <p>
+          Local HTTP tests used per-server shared bandwidth of 8 Mbps, 80 ms
+          response delay, gzip and local cache rules. Desktop was 1440 × 900.
+          Interaction tests used 60 Mbps and 30 ms. Experiments ran in separate
+          browser processes, sometimes concurrently. The per-trial medians are
+          directional. Phone viewports use host CPU and memory. No native app,
+          paid generation or real-user telemetry was involved.
+        </p>
+        <p>
+          Live page timings, shell render marks, request logs and selected
+          screenshot comparisons measure different things. Preview means the
+          app’s preview-painted mark. Handoff means reader-target-visible. A
+          letter or full font swap may still occur after the first paint. Warm
+          visits retain browser storage. Estimated transfer counts bytes served
+          by the local server through the marker, excluding headers. The live
+          site uses different compression and caching.
+        </p>
+      </details>
+      <details>
+        <summary>How to reproduce and check a release</summary>
+        <p>
+          Run <code>tools/reader_cloud/startup_lab.cjs</code> from the
+          repository root after building the reader and routes. Examples are at
+          the top of the file. Optional <code>startup_fonts.py</code> requires
+          fonttools. The mobile font experiment changed fetch behavior only in
+          loopback pages. Production code remains untouched.
+        </p>
+        <p>
+          The CSV groups paired observations by trial. Use test1 for Chromium
+          variants, wk and reuse2 for WebKit, long and near for the commentary,
+          mhome for Home, and cached for reload comparisons. Pilot and tap rows
+          are single-run diagnostics. Missing timings indicate an unavailable
+          browser metric or inapplicable stage.
+        </p>
+        <p>
+          Before rollout, measure p50 and p75 by device class, cold versus
+          returning, and document length. Track preview, handoff, first action
+          delay, errors, transferred bytes and layout shifts. Verify iPhone
+          Safari and Android Chrome, limited bandwidth, saved settings, offline
+          returns, multilingual text, search and deep links. Use the existing
+          diagnostics preference and omit passage text and queries.
+        </p>
+      </details>
+    </footer>
+  </main>
+  <script>
+    const el = (id) => document.getElementById(id);
+    function bars(id, rows, max) {
+      el(id).innerHTML = rows
+        .map(
+          ([name, preview, end]) =>
+            '<div class="row"><span>' +
+            name +
+            '</span><div class="track"><div class="bar" style="width:' +
+            (end * 100) / max +
+            '%"><span style="width:' +
+            (preview * 100) / end +
+            '%"></span></div></div><em>' +
+            (end / 1000).toFixed(2) +
+            " s</em></div>",
+        )
+        .join("");
+    }
+    function change(warm) {
+      el("cold").setAttribute("aria-pressed", !warm);
+      el("warm").setAttribute("aria-pressed", warm);
+      bars(
+        "live",
+        warm
+          ? [
+              ["Home", 0, 347],
+              ["SN 1.1", 62, 521],
+              ["Dhp commentary", 145, 803],
+            ]
+          : [
+              ["Home", 0, 1616],
+              ["SN 1.1", 608, 2307],
+              ["Dhp commentary", 2329, 4692],
+            ],
+        5000,
+      );
+      el("caption").textContent = warm
+        ? "Preview appeared at 0.06 s on SN 1.1 and 0.15 s on the commentary."
+        : "Preview appeared at 0.61 s on SN 1.1 and 2.33 s on the commentary.";
+    }
+    el("cold").onclick = () => change(false);
+    el("warm").onclick = () => change(true);
+    change(false);
+    bars(
+      "long",
+      [
+        ["Current", 3255, 13482],
+        ["Nearby HTML", 325, 11554],
+        ["Three blocks", 3250, 10803],
+        ["Both", 321, 8773],
+      ],
+      14000,
+    );
+    bars(
+      "webkit",
+      [
+        ["Current", 0, 10082],
+        ["Shared fonts", 0, 8474],
+      ],
+      10500,
+    );
+    for (const [label, mb, color] of [
+      ["CanvasKit WASM", 2.18, "#82d5bd"],
+      ["Five fonts", 1.56, "#ffcc83"],
+      ["Reader JavaScript", 1.49, "#beaadf"],
+      ["Manifest & catalog", 1.13, "#eda286"],
+      ["Title bytes by handoff", 0.27, "#9cbbde"],
+      ["Other requests", 0.28, "#b3ac9f"],
+    ]) {
+      el("stack").innerHTML +=
+        '<div style="flex:' + mb + ";background:" + color + '"></div>';
+      el("key").innerHTML +=
+        '<span style="border-color:' +
+        color +
+        '"><em>' +
+        mb.toFixed(2) +
+        " MB</em>" +
+        label +
+        "</span>";
+    }
+  </script>
+</html>

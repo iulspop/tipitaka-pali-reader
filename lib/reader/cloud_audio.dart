@@ -1,3 +1,4 @@
+import '../observability/operation.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show Random;
@@ -42,10 +43,11 @@ class AudioPlan {
       {Set<int>? boundaries, Set<int>? captureStarts}) {
     final starts = boundaries ?? _boundaries(rows);
     final pending = <(int, String)>[];
+    final displayOffsets = <int, List<int>>{};
     var length = 0;
     void finish() {
       if (pending.isEmpty) return;
-      final batch = GeorgeBatch(pending);
+      final batch = GeorgeBatch(pending, displayOffsets: displayOffsets);
       if (batch.text.isNotEmpty) {
         for (final (position, _) in pending) {
           if (batch.contains(position)) index[position] = groups.length;
@@ -53,12 +55,19 @@ class AudioPlan {
         groups.add(batch);
       }
       pending.clear();
+      displayOffsets.clear();
       length = 0;
     }
 
     for (var i = 0; i < rows.length; i++) {
+      final pali = rows[i].speechText(true);
+      // Match the catalog's variants-off whitespace before sizing groups.
+      // Keep the original row for selection, resume and word highlighting.
+      final standard = pali.contains('[') && !isChantingBook(rows[i].place.book)
+          ? _withoutVariants(pali)
+          : null;
       final pair = [
-        (2 * i, rows[i].speechText(true)),
+        (2 * i, standard?.$1 ?? pali),
         (2 * i + 1, rows[i].speechText(false))
       ];
       final size = pair[0].$2.length + pair[1].$2.length + 4;
@@ -66,16 +75,48 @@ class AudioPlan {
       if (pending.isEmpty) captureStarts?.add(i);
       for (final line in pair) {
         if (length + line.$2.length + 2 > GeorgeBatch.limit) finish();
+        if (standard != null && line.$1 == 2 * i) {
+          displayOffsets[line.$1] = standard.$2;
+        }
         pending.add(line);
         length += line.$2.length + 2;
       }
     }
     finish();
   }
+
+  static (String, List<int>) _withoutVariants(String source) {
+    final text = StringBuffer();
+    final offsets = <int>[];
+    int? space;
+    for (final m in RegExp(r'\[[^\]]*\]|\s+|[^\s\[]+|\[').allMatches(source)) {
+      final token = m[0]!;
+      if (token.startsWith('[') && token.length > 1) continue;
+      if (token.trim().isEmpty) {
+        if (offsets.isNotEmpty) space = m.start;
+        continue;
+      }
+      if (space != null) {
+        text.write(' ');
+        offsets.add(space);
+        space = null;
+      }
+      text.write(token);
+      for (var i = m.start; i < m.end; i++) {
+        offsets.add(i);
+      }
+    }
+    return (text.toString(), offsets);
+  }
 }
 
 class AudioGap extends ElevenError {
-  const AudioGap(super.message);
+  const AudioGap(super.message, {super.code});
+}
+
+class CreditAudioGap extends AudioGap {
+  const CreditAudioGap()
+      : super('TPR has run out of narration credits. New recordings are paused.');
 }
 
 /// The scheduler declined just this passage. Other groups can still start.
@@ -84,7 +125,7 @@ class PassageAudioGap extends AudioGap {
 }
 
 class OfflineAudioGap extends AudioGap {
-  const OfflineAudioGap() : super('Some audio isn’t downloaded.');
+  const OfflineAudioGap() : super('Connect to the internet to listen with George.', code: 'offline');
 }
 
 // Only a verified reconstruction can replace the previous preview.
@@ -104,6 +145,7 @@ Uint8List? _resumePreview(Uint8List packet, Uint8List? previous) {
 }
 
 class _CloudClip {
+  String? codec;
   String? mode;
   late final Future<GeorgeRecording> audio;
   GeorgeRecording? partial;
@@ -134,10 +176,12 @@ class _CloudClip {
             samples += line.value.$2 - line.value.$1;
           }
         }
+        // Bilingual playback can continue straight into the translation.
+        // Keep the larger cushion when skipping the other language.
+        final seconds = mode == 'pi' || mode == 'en' ? 8 : 2.5;
         if (started ||
-            (mode != null
-                ? available >= 2 || samples >= SpeechPcm.hz * 8 * rate
-                : samples >= SpeechPcm.hz * 2.5 * rate)) {
+            (mode != null && available >= 2) ||
+            samples >= SpeechPcm.hz * seconds * rate) {
           return current;
         }
       }
@@ -147,6 +191,7 @@ class _CloudClip {
   }
 
   bool missed = false;
+  bool queued = false;
   bool generating = false;
   bool ready = false;
   bool recovered = false;
@@ -185,6 +230,38 @@ class _CloudClip {
 }
 
 class CloudAudio {
+  ListeningWindow? window;
+  void endWindow() {
+    window?.close();
+    window = null;
+  }
+  ReaderOperation? observation;
+  // Associate decode work with the actual recording that wins the race.
+  // A speculative prefetch must never annotate another listener attempt.
+  final _decodeTimes = Expando<int>();
+  final _localAudio = Expando<bool>();
+  final _selectedSource = Expando<Map<String, String>>();
+  PlaybackFetch _playbackFetch(bool Function() foreground) {
+    final source = observation;
+    return PlaybackFetch(() => _traceHeaders(store?.endpoint == endpoint &&
+        source != null && identical(source, observation) && foreground()));
+  }
+  Stopwatch? _decodeTimer() => observation?.header.isNotEmpty == true
+      ? (Stopwatch()..start()) : null;
+  void _recordDecode(GeorgeRecording value, Stopwatch? timer) {
+    if (timer != null) _decodeTimes[value] = timer.elapsedMilliseconds;
+  }
+  String observedCache = 'unknown';
+  String? observedCodec;
+  Map<String,String>? _traceHeaders(bool foreground) {
+    const trustedEndpoint = String.fromEnvironment('TPR_AUDIO_URL',
+        defaultValue: 'https://tpr-audio.polyanova.workers.dev');
+    if (!foreground || endpoint != trustedEndpoint) {
+      return null;
+    }
+    final value = observation?.header ?? '';
+    return value.isEmpty ? null : {'traceparent':value};
+  }
   final int Function(int) _jitter;
   final String endpoint;
   final http.Client client;
@@ -203,6 +280,10 @@ class CloudAudio {
   final waiting = ValueNotifier<String?>(null);
   double _networkSeconds = 2;
   bool _generationPaused = false;
+  bool _creditsExhausted = false;
+  AudioGap get _pausedGap => _creditsExhausted
+      ? const CreditAudioGap()
+      : const AudioGap('Generation is unavailable.');
   bool get cacheOnly => _generationPaused || (store?.offline() ?? false);
 
   final _sentences = <(AudioPlan, int), Future<GeorgeRecording?>>{};
@@ -213,6 +294,7 @@ class CloudAudio {
   Completer<void>? _opening;
 
   void cancelPackets() {
+    endWindow();
     _lookahead++;
     _session++;
     _sentences.clear();
@@ -226,32 +308,37 @@ class CloudAudio {
   }
 
   Future<GeorgeRecording?> _compact(
-      AudioPlan plan, int pos, bool Function() current) {
+      AudioPlan plan, int pos, bool Function() current, {bool foreground = false}) {
     final session = _session;
     final key = (plan, pos);
     if (_sentences.length >= 8 && !_sentences.containsKey(key)) {
       _sentences.remove(_sentences.keys.first);
     }
     return _sentences.putIfAbsent(key, () async {
+      final read = _playbackFetch(() => foreground && session == _session && current());
       try {
         final group = plan.index[pos]!;
         final batch = plan.groups[group];
         final ordinal = batch.positions.toList().indexOf(pos);
-        final entry = await store!.sentence(plan.id, group, ordinal);
+        final entry = await store!.sentence(plan.id, group, ordinal, playback: read);
         if (entry == null || session != _session || !current()) return null;
         final timer = Stopwatch()..start();
         final abort = Completer<void>();
         _transfers.add(abort);
         final Uint8List data;
         try {
-          data = await store!.packet(entry.$1, entry.$2, abort);
+          data = await store!.packet(entry.$1, entry.$2, abort, playback: read);
         } finally {
           _transfers.remove(abort);
         }
         if (session != _session || !current()) return null;
+        final decodeTimer = _decodeTimer();
         final recording =
             await decodeSentence(batch, pos, data, entry.$2, decoder: decoder);
         if (session != _session || !current()) return null;
+        _recordDecode(recording, decodeTimer);
+        if (read.local) _localAudio[recording] = true;
+        _selectedSource[recording] = read.source;
         final elapsed = timer.elapsedMilliseconds / 1000;
         _transfer = .7 * _transfer + .3 * elapsed;
         _downloadRatio = elapsed * 24000 / entry.$2;
@@ -293,6 +380,7 @@ class CloudAudio {
     _starting = true;
     cancelPackets();
     _generationPaused = false;
+    _creditsExhausted = false;
     final library = store;
     if (library == null) return;
     library.refreshOnStart();
@@ -314,6 +402,12 @@ class CloudAudio {
 
   void _update(_CloudClip clip) {
     if (identical(_active, clip)) {
+      if (clip.missed) {
+        observation?.annotate({
+          'cache_layer': 'miss',
+          'state': clip.queued ? 'queued' : 'pending',
+        });
+      }
       generating.value = clip.generating;
       waiting.value = clip.waiting;
     }
@@ -336,10 +430,13 @@ class CloudAudio {
         .toList();
     var compact = clip.mode != null;
     GeorgeRecording decode(Uint8List data) {
+      final timer = _decodeTimer();
       final end = 4 + ByteData.sublistView(data).getUint32(0);
       final times = jsonDecode(utf8.decode(data.sublist(4, end))) as List;
-      return GeorgeRecording.cloud(
+      final recording = GeorgeRecording.cloud(
           plan.groups[group], data.sublist(end), times);
+      _recordDecode(recording, timer);
+      return recording;
     }
 
     // Give the catalog and compatibility cache one shared head start.
@@ -379,6 +476,7 @@ class CloudAudio {
       }
       if (recording == null || !eligible()) return null;
       clip.recovered = true;
+      clip.codec = 'pcm';
       clip.missed = false;
       return recording;
     }
@@ -391,21 +489,39 @@ class CloudAudio {
         try {
           if (compact) {
             final lines = <GeorgeRecording>[];
+            GeorgeRecording joinLines() {
+              final joined = GeorgeRecording.join(batch, lines);
+              final source = _selectedSource[lines.first];
+              if (source != null && lines.every((line) =>
+                  identical(_selectedSource[line], source))) {
+                _selectedSource[joined] = source;
+              }
+              return joined;
+            }
             for (final pos in positions) {
               if (!clip.current() || clip.fallback.isCompleted) return null;
               final line = await _compact(plan, pos, clip.current);
               if (line == null) break;
+              clip.codec = 'opus';
               lines.add(line);
               if (lines.length == positions.length) {
-                return GeorgeRecording.join(batch, lines);
+                return joinLines();
               }
               if (lines.length <= 2) {
-                clip.notify(GeorgeRecording.join(batch, lines));
+                clip.notify(joinLines());
               }
             }
           }
-          final bytes = await library.group(plan.id, group);
-          if (bytes != null) return decode(bytes);
+          final read = _playbackFetch(() => identical(clip, _active) &&
+              clip.current() && !clip.fallback.isCompleted && !clip.recovered);
+          final bytes = await library.group(plan.id, group, playback: read);
+          if (bytes != null) {
+            final recording = decode(bytes);
+            if (read.local) _localAudio[recording] = true;
+            _selectedSource[recording] = read.source;
+            if (!clip.recovered) clip.codec = 'pcm';
+            return recording;
+          }
         } on http.ClientException {
           rethrow;
         } on TimeoutException {
@@ -453,7 +569,7 @@ class CloudAudio {
         // Never start a purchase or renew a receipt while local-only.
         if (store?.offline() ?? false) throw const OfflineAudioGap();
         if ((!needsProbe || receipt != null) && _generationPaused) {
-          throw const AudioGap('Generation is unavailable.');
+          throw _pausedGap;
         }
         final foreground = identical(clip, _active);
         final canPromote = !foreground && !clip.promoted;
@@ -476,7 +592,7 @@ class CloudAudio {
         if (ticket == null) {
           // Never replay an admission on an ambiguous network failure.
           final request = client
-              .post(needsProbe || overdue ? check : target)
+              .post(needsProbe || overdue ? check : target, headers:_traceHeaders(foreground))
               .timeout(const Duration(minutes: 2));
           if (needsProbe) {
             final saved = await recover(before: request);
@@ -501,7 +617,7 @@ class CloudAudio {
           });
           try {
             response = await client
-                .post(poll, body: ticket)
+                .post(poll, body: ticket, headers:_traceHeaders(foreground))
                 .timeout(Duration(seconds: compact && part != null ? 45 : 12));
             if (!retried &&
                 const {408, 500, 502, 504, 520, 522, 524}
@@ -525,7 +641,20 @@ class CloudAudio {
             continue;
           }
         }
+        if (clip.queued && response.statusCode != 202) {
+          clip.queued = false;
+          _update(clip);
+        }
         final held = response.statusCode == 503 || response.statusCode == 429;
+        if (held && clip.current()) {
+          try {
+            if (jsonDecode(response.body) case {'state': 'paused', 'reason': 'credits'}) {
+              _creditsExhausted = true;
+            }
+          } on FormatException {
+            // A proxy error is not evidence that TPR ran out of credits.
+          }
+        }
         if (ticket != null &&
             (response.statusCode == 204 ||
                 response.statusCode == 404 ||
@@ -588,11 +717,13 @@ class CloudAudio {
           }
           // Keep V2 and legacy cache hits playable through provider holds.
           if (clip.current()) _generationPaused = true;
-          throw const AudioGap('Generation is unavailable.');
+          if (_creditsExhausted) throw const CreditAudioGap();
+          throw AudioGap('Generation is unavailable.',
+              code: response.statusCode == 429 ? 'capacity' : 'unavailable');
         }
         if (overdue && ticket == null && response.statusCode != 200) {
           if (clip.current()) _generationPaused = true;
-          throw const AudioGap('The wait for George ended.');
+          throw const AudioGap('The wait for George ended.', code: 'timeout');
         }
         if (ticket == null && needsProbe && response.statusCode == 204) {
           // Both public lookups missed. A partial publication or a missing
@@ -601,7 +732,7 @@ class CloudAudio {
           if (saved != null) return saved;
           needsProbe = false;
           if (_generationPaused) {
-            throw const AudioGap('Generation is unavailable.');
+            throw _pausedGap;
           }
           clip.missed = true;
           clip.generating = true;
@@ -625,6 +756,7 @@ class CloudAudio {
           final queued =
               status['state'] == 'waiting' || status['state'] == 'offered';
           final seconds = status['seconds'];
+          clip.queued = queued;
           clip.waiting = queued
               ? (seconds is int && seconds > 0
                   ? _queueEstimate(seconds)
@@ -670,13 +802,16 @@ class CloudAudio {
         var data = response.bodyBytes;
         final type = response.headers['content-type'];
         GeorgeRecording? decoded;
+        clip.codec = type == 'application/x-tpr-opus' ? 'opus' : 'pcm';
         if (type == 'application/x-tpr-opus') {
           if (ticket == null || !compact || part == null) {
             throw const FormatException();
           }
           try {
+            final timer = _decodeTimer();
             final (recording, after, done) =
                 await preview.read(data, decoder: decoder);
+            _recordDecode(recording, timer);
             if (!done) {
               received = after;
               clip.notify(recording);
@@ -754,7 +889,13 @@ class CloudAudio {
       if (saved != null) return saved;
       if (lost) throw const OfflineAudioGap();
       if (error is AudioGap) rethrow;
-      throw const AudioGap('George is temporarily unavailable.');
+      throw AudioGap('George is temporarily unavailable.',
+          code: switch (error) {
+            TimeoutException() => 'timeout',
+            http.ClientException() => 'network',
+            FormatException() => 'decode',
+            _ => 'unavailable',
+          });
     }
   }
 
@@ -847,6 +988,8 @@ class CloudAudio {
       double rate = 1,
       PlaybackTotals? totals,
       bool prefetch = true}) async {
+    observedCache = 'unknown';
+    observedCodec = null;
     final loading = Stopwatch()..start();
     final i = plan.index[position]!;
     if (store?.compact == true && !_clips.containsKey((plan, i))) {
@@ -855,11 +998,17 @@ class CloudAudio {
       bool valid() => token == _lookahead && current();
       try {
         final compact = await Future.any<GeorgeRecording?>([
-          _compact(plan, position, valid),
+          _compact(plan, position, valid, foreground: true),
           opening.future.then<GeorgeRecording?>((_) => null),
         ]);
-        if (!valid()) throw const ElevenError('Skipped the wait.');
+        if (!valid()) throw const ElevenError('Skipped the wait.', code: 'interrupted');
         if (compact != null) {
+          observedCodec = 'opus';
+          observedCache = _localAudio[compact] == true ? 'local' : 'hit';
+          observation?.annotate(
+              {'state': 'ready', 'cache_layer': observedCache, 'codec': 'opus',
+                ...?_selectedSource[compact],
+                if (_decodeTimes[compact] case final int ms) 'decode_ms': ms});
           if (prefetch) {
             // Estimate whether either of the next two responses will arrive
             // late. Start those requests immediately and wait only for the
@@ -880,7 +1029,7 @@ class CloudAudio {
               delay = openingDelay(compact.pcm.bytes.length / 48000, seconds,
                   _downloadRatio, rate);
             }
-            if (!valid()) throw const ElevenError('Skipped the wait.');
+            if (!valid()) throw const ElevenError('Skipped the wait.', code: 'interrupted');
             final ahead = _ahead(
                 plan, position, current, audible, withinPlayback, rate, token);
             if (delay > Duration.zero) {
@@ -889,10 +1038,11 @@ class CloudAudio {
             } else {
               unawaited(ahead);
             }
-            if (!valid()) throw const ElevenError('Skipped the wait.');
+            if (!valid()) throw const ElevenError('Skipped the wait.', code: 'interrupted');
             _starting = false;
             totals?.ready(cached: true, waitMs: loading.elapsedMilliseconds);
           }
+          if (current()) unawaited(store?.listened(plan.id, i));
           return compact;
         }
       } finally {
@@ -911,9 +1061,22 @@ class CloudAudio {
                 (withinPlayback?.call(pos) ?? true),
             rate: rate),
         clip.fallback.future.then<GeorgeRecording>(
-            (_) => throw const ElevenError('Skipped the wait.'))
+            (_) => throw const ElevenError('Skipped the wait.', code: 'interrupted'))
       ]);
+      if (current()) {
+        observedCache = clip.recovered || _localAudio[recording] == true
+            ? 'local' : clip.missed ? 'miss' : 'hit';
+        observedCodec = clip.codec;
+        observation?.annotate({
+          'state': 'ready',
+          'cache_layer': observedCache,
+          ...?_selectedSource[recording],
+          if (_decodeTimes[recording] case final int ms) 'decode_ms': ms,
+          if (observedCodec != null) 'codec': observedCodec!,
+        });
+      }
       clip.started = true;
+      if (current()) unawaited(store?.listened(plan.id, i));
       if (current() && prefetch) {
         // Finishing a cold prefetch early avoids a stall, but its first
         // play still needed generation. Only later plays reuse those bytes.
@@ -1067,5 +1230,69 @@ class PlaybackTotals {
     } catch (_) {
       // No persistent outbox or retries for optional reports.
     }
+  }
+}
+
+/// A playback lease is independent of analytics and has no stable user ID.
+class ListeningWindow {
+  final CloudAudio audio;
+  final AudioPlan plan;
+  final String session;
+  ListeningWindow(this.audio, this.plan)
+      : session = base64Url.encode(List.generate(18, (_) => _random.nextInt(256)));
+  static final _random = Random.secure();
+  int _sequence = 0;
+  double elapsed = 0, _last = -15;
+  int? _group;
+  bool _closed = false;
+
+  static int horizon(double seconds) =>
+      seconds >= 600 ? 300 : seconds >= 120 ? 180 : seconds >= 30 ? 120 : 60;
+
+  void advance(int position, double delta, double into, GeorgeRecording recording,
+      double? pali, double? english, int? boundary) {
+    if (_closed || audio.cacheOnly || delta <= 0) return;
+    final group = plan.index[position]!;
+    final old = horizon(elapsed);
+    elapsed += delta;
+    final target = horizon(elapsed);
+    if (_group == group && elapsed - _last < 15 && old == target) return;
+    _group = group;
+    _last = elapsed;
+    final ahead = <List<int>>[];
+    double seconds = 0;
+    // Use known sentence timings, then estimate from text for missing audio.
+    for (int i=group; i<plan.groups.length && i<group+96 && seconds<target; i++) {
+      final batch = plan.groups[i];
+      bool included = false;
+      for (final pos in batch.positions) {
+        if (pos < position || boundary != null && pos >= boundary) continue;
+        final speed = pos.isEven ? pali : english;
+        if (speed == null || speed <= 0) continue;
+        if (!included) ahead.add([i, seconds.floor()]);
+        included = true;
+        final bounds = recording.batch == batch ? recording.bounds[pos] : null;
+        final duration = bounds == null ? batch.estimatedSeconds(pos) :
+            (bounds.$2 - bounds.$1) / SpeechPcm.hz;
+        seconds += (duration - (pos == position ? into : 0)).clamp(0, double.infinity) / speed;
+      }
+      if (boundary != null && batch.last >= boundary) break;
+    }
+    if (ahead.isEmpty) return;
+    unawaited(_send({'groups':ahead,'elapsed':elapsed.floor(),
+      'script':audio._selectedSource[recording]?['script']}));
+  }
+
+  void close() {
+    if (!_closed && _sequence > 0) unawaited(_send({'stop':true}));
+    _closed = true;
+  }
+
+  Future<void> _send(Map<String,dynamic> payload) async {
+    try {
+      await audio.client.post(Uri.parse('${audio.endpoint}/v2/window/${plan.id}'),
+        body: jsonEncode({'session':session,'seq':++_sequence,...payload}))
+        .timeout(const Duration(seconds: 8));
+    } catch (_) { /* Interactive playback works without speculation. */ }
   }
 }

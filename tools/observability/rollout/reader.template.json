@@ -1,0 +1,59 @@
+{
+  "name": "tipitaka-pali-reader",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-14",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "tipitakapalireader.org",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./client",
+    "run_worker_first": [
+      "/api/feedback",
+      "/api/telemetry"
+    ]
+  },
+  "r2_buckets": [
+    {
+      "binding": "REPORTS",
+      "bucket_name": "tpr-private-feedback"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "LIMIT",
+      "namespace_id": "18403",
+      "simple": {
+        "limit": 12,
+        "period": 60
+      }
+    },
+    {
+      "name": "OBS_LIMIT",
+      "namespace_id": "18601",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    }
+  ],
+  "services": [
+    {
+      "binding": "TELEMETRY",
+      "service": "tpr-telemetry-production"
+    }
+  ],
+  "observability": {
+    "enabled": false,
+    "traces": {
+      "enabled": false
+    },
+    "logs": {
+      "enabled": false,
+      "invocation_logs": false
+    }
+  }
+}

@@ -60,7 +60,6 @@ class ReaderWindows {
     next.textSize = source.textSize;
     next.lineSpacing = source.lineSpacing;
     next.marginOffset = source.marginOffset;
-    next.hint = false;
     await next.flush();
     await show(id);
   }

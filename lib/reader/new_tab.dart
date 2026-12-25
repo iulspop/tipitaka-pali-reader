@@ -19,16 +19,39 @@ const selectedSuttas = [
   ('A-iii', 'AN 3.65', 'Kesamuttisuttaṃ', 'The advice to the Kālāmas'),
 ];
 
+enum _Basket {
+  vinaya('Vinaya', 'Vinaya Piṭaka'),
+  suttanta('Suttanta', 'Sutta Piṭaka'),
+  abhidhamma('Abhidhamma', 'Abhidhamma Piṭaka'),
+  all('All three', null);
+
+  const _Basket(this.label, this.group);
+  final String label;
+  final String? group;
+
+  bool includes(Branch volume) {
+    // Only the top-level basket counts. Commentary also has Nikāya groups.
+    final name = volume.path.elementAtOrNull(1)?.label;
+    return this == all
+        ? values.any((b) => b.group != null && b.group == name)
+        : name == group;
+  }
+}
+
 class _TextPreview {
   final Branch text;
   final String excerpt, translation;
-  const _TextPreview(this.text, this.excerpt, this.translation);
+  final _Basket? basket;
+  const _TextPreview(this.text, this.excerpt, this.translation, this.basket);
 
   static Future<_TextPreview> draw(
-      Corpus corpus, Place? previous, String language) async {
+      Corpus corpus, Place? previous, String language, _Basket? basket) async {
     // Sample volumes before documents so uncited works and extra books
     // participate without loading the whole library into memory.
-    final books = corpus.books.keys.toList()..shuffle();
+    final books = [
+      for (final book in corpus.books.entries)
+        if (basket == null || basket.includes(book.value)) book.key
+    ]..shuffle();
     if (books.length > 1) books.remove(previous?.book);
     for (final id in books.take(5)) {
       final tree = await corpus.tree(id);
@@ -50,7 +73,7 @@ class _TextPreview {
           .where((r) => !r.heading && r.pali.trim().isNotEmpty);
       if (lines.isNotEmpty) {
         return _TextPreview(text, lines.take(4).map((r) => r.pali).join(' '),
-            lines.take(4).map((r) => r.translation).join(' ').trim());
+            lines.take(4).map((r) => r.translation).join(' ').trim(), basket);
       }
     }
     throw StateError('No preview available');
@@ -187,11 +210,93 @@ class _NewTabState extends State<_NewTab> {
     }
   }
 
-  void draw() => load(() async {
-        final next = await _TextPreview.draw(
-            widget.corpus, page.preview?.text.place, widget.names.language);
-        if (mounted) showPage(() => page.preview = next);
+  static const onlyKey = 'reader.newTab.tipitakaOnly';
+  static const basketKey = 'reader.newTab.basket';
+
+  _Basket get preferredBasket {
+    final saved = widget.session.prefs.getString(basketKey);
+    return _Basket.values.where((b) => b.name == saved).firstOrNull ??
+        _Basket.suttanta;
+  }
+
+  void draw() {
+    final previous = page.preview;
+    final only = widget.session.prefs.getBool(onlyKey) ?? true;
+    drawFrom(previous != null
+        ? previous.basket
+        : only
+            ? preferredBasket
+            : null);
+  }
+
+  void drawFrom(_Basket? basket) => load(() async {
+        final _TextPreview next;
+        try {
+          next = await _TextPreview.draw(widget.corpus,
+              page.preview?.text.place, widget.names.language, basket);
+        } catch (_) {
+          workspaceAction('choose_preview', outcome: 'failure');
+          rethrow;
+        }
+        if (!mounted) {
+          workspaceAction('choose_preview', outcome: 'cancel');
+          return;
+        }
+        // A failed draw leaves the controls consistent with the visible text.
+        if (page.preview != null && page.preview!.basket != basket) {
+          final prefs = widget.session.prefs;
+          prefs.setBool(onlyKey, basket != null);
+          if (basket != null) prefs.setString(basketKey, basket.name);
+        }
+        showPage(() => page.preview = next);
+        workspaceAction('choose_preview');
       });
+
+  Widget drawMenu(_Basket? basket) => PopupMenuButton<VoidCallback>(
+        tooltip: 'Choose for me settings',
+        enabled: !busy,
+        position: PopupMenuPosition.under,
+        icon: Glyph('More', color: p.muted),
+        color: p.note,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+            side: BorderSide(color: p.rule),
+            borderRadius: BorderRadius.circular(14)),
+        onSelected: (apply) => apply(),
+        itemBuilder: (_) => [
+          PopupMenuItem(
+              value: () => drawFrom(basket == null ? preferredBasket : null),
+              child: Semantics(
+                  toggled: basket != null,
+                  child: Row(children: [
+                    Expanded(
+                        child: Text('Tipiṭaka only', style: ui(15, p.ink))),
+                    ExcludeSemantics(
+                        child: IgnorePointer(
+                            child: Switch.adaptive(
+                                value: basket != null,
+                                activeTrackColor: p.action,
+                                onChanged: (_) {})))
+                  ]))),
+          if (basket != null) ...[
+            const PopupMenuDivider(),
+            for (final b in _Basket.values)
+              PopupMenuItem(
+                  value: () {
+                    if (b != basket) drawFrom(b);
+                  },
+                  child: Semantics(
+                      selected: basket == b,
+                      child: Row(children: [
+                        Expanded(
+                            child: Text(b.label,
+                                style: ui(15, basket == b ? p.action : p.ink))),
+                        if (basket == b)
+                          Icon(Icons.check, size: 19, color: p.action)
+                      ])))
+          ]
+        ],
+      );
 
   void openSutta(int i) => load(() async {
         final (book, ref, _, _) = selectedSuttas[i];
@@ -539,11 +644,8 @@ class _NewTabState extends State<_NewTab> {
         .map(widget.names.branch)
         .join('  /  ');
     return Column(children: [
-      back(),
-      const SizedBox(height: 24),
-      Text('FROM THE WHOLE LIBRARY',
-          style: ui(13, p.action).copyWith(letterSpacing: 1.8)),
-      const SizedBox(height: 28),
+      Row(children: [Expanded(child: back()), drawMenu(sample.basket)]),
+      const SizedBox(height: 8),
       widget.divider,
       const SizedBox(height: 25),
       Text(widget.names.title(text),
@@ -574,7 +676,10 @@ class _NewTabState extends State<_NewTab> {
             Text('Another text',
                 style: serif(20, italic: true, color: p.muted)),
             draw),
-        textLink('Open text', () => widget.onOpen(text.place!), italic: false)
+        textLink('Open text', () {
+          workspaceAction('choose_open');
+          widget.onOpen(text.place!);
+        }, italic: false)
       ])
     ]);
   }
