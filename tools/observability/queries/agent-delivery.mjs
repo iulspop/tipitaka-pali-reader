@@ -9,7 +9,7 @@ export const periods = {
   "28d": 28 * day,
 };
 export const bucket = (now) => Math.floor(now / slot) * slot;
-const ready = (env) =>
+export const ready = (env) =>
   env.AGENT_RETENTION === "approved" &&
   env.AGENT_TELEMETRY === "on" &&
   /^[a-f0-9]{16}$/.test(env.AGENT_RELEASE) &&
@@ -17,6 +17,7 @@ const ready = (env) =>
   projected(env) !== null &&
   ["normal", "review"].includes(budgetState(env)) &&
   !env.DISABLED?.split(",").includes("agent-delivery");
+const exhausted = new WeakMap();
 export async function admit(request, env, now, body, grant) {
   const deny = (status) => new Response(null, { status });
   if (
@@ -36,9 +37,17 @@ export async function admit(request, env, now, body, grant) {
   if (!valid(event, env.AGENT_RELEASE)) return deny(400);
   const { id, release, operation, method, format, outcome, elapsed, bytes } =
     event;
-  if (!(await grant(env, "agent-delivery", now, 512))) return deny(429);
+  // Keep the final fifth of the same daily grant available for AI arrivals.
+  const referral = event.trust === "referral";
+  if (!referral && exhausted.get(env.AGENT_DB) === bucket(now)) return deny(429);
+  if (!(await grant(env, "agent-delivery", now, 512, referral))) {
+    await env.AGENT_DB.prepare("INSERT OR IGNORE INTO agent_gaps VALUES (?,?)")
+      .bind(bucket(now), release).run();
+    if (!referral) exhausted.set(env.AGENT_DB, bucket(now));
+    return deny(429);
+  }
   await env.AGENT_DB.prepare(
-    "INSERT OR IGNORE INTO agent_receipts VALUES (?,?,?,?,?,?,?,?,?)",
+    "INSERT OR IGNORE INTO agent_receipts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
   )
     .bind(
       id,
@@ -50,6 +59,7 @@ export async function admit(request, env, now, body, grant) {
       outcome,
       elapsed,
       bytes,
+      event.operator, event.purpose, event.trust, event.status,
     )
     .run();
   return deny(202);
@@ -62,6 +72,8 @@ export async function maintain(env, now, collecting) {
     "agent_totals",
     "agent_intervals",
     "agent_reports",
+    "agent_signals",
+    "agent_gaps",
   ].map((table, i) =>
     db
       .prepare(
@@ -99,31 +111,57 @@ export async function delivery(env, period, now) {
   const [coverage, rows] = await db.batch([
     db
       .prepare(
-        "SELECT COUNT(*) AS n, MAX(bucket) AS latest FROM agent_intervals WHERE release=? AND bucket>=? AND bucket<?",
+        "SELECT COUNT(*) AS n, MAX(bucket) AS latest, MIN(bucket) AS earliest, (SELECT COUNT(*) FROM agent_gaps WHERE release=?1 AND bucket>=?2 AND bucket<?3) AS gaps FROM agent_intervals WHERE release=?1 AND bucket>=?2 AND bucket<?3",
       )
       .bind(release, from, through),
     db
       .prepare(
-        "SELECT (bucket / ?) * ? AS at,operation,method,format,outcome,SUM(n) AS n FROM agent_totals WHERE release=? AND bucket>=? AND bucket<? GROUP BY 1,2,3,4,5 ORDER BY 1",
+        "SELECT CAST(bucket / ? AS INTEGER) * ? AS at,operation,method,format,outcome,SUM(n) AS n FROM agent_totals WHERE release=? AND bucket>=? AND bucket<? GROUP BY 1,2,3,4,5 ORDER BY 1",
       )
       .bind(step, step, release, from, through),
   ]);
-  const { n, latest } = coverage.results[0];
+  const { n, latest, gaps, earliest } = coverage.results[0];
   const state = !n
-    ? "missing"
+    ? rows.results.length ? "partial" : "missing"
     : latest < through - slot
       ? "delayed"
-      : n * slot !== through - from
+      : gaps || n * slot !== through - from
         ? "partial"
         : rows.results.length
           ? "complete"
           : "empty";
   return {
     state,
-    through: latest == null ? null : latest + slot,
+    intervals: n,
+    gaps, earliest,
+    through: latest == null ? (rows.results.length ? through : null) : latest + slot,
     step,
     rows: state === "delayed" || state === "missing" ? [] : rows.results,
   };
+}
+// Summarize only events that reached the canonical Worker. Never infer
+// visits to the redirect domain or firewall decisions from these statuses.
+export async function signals(env, period, now, coverage) {
+  const { state, intervals, through, step } = coverage;
+  if (!["complete","partial","empty"].includes(state)) {
+    const source = { state, through, rows: [] };
+    return {edge:source, referrals:source};
+  }
+  const end = bucket(now);
+  const {results} = await env.AGENT_DB.prepare(
+    "SELECT CAST(bucket / ? AS INTEGER) * ? AS at,operator,trust,purpose,status,SUM(n) AS n FROM agent_signals WHERE release=? AND bucket>=? AND bucket<? GROUP BY 1,2,3,4,5 ORDER BY 1"
+  ).bind(step,step,env.AGENT_RELEASE,end-periods[period],end).all();
+  const edge = [], totals = new Map();
+  for (const row of results) {
+    if (row.trust === "referral") {
+      totals.set(row.operator, (totals.get(row.operator) || 0) + row.n);
+    } else edge.push({...row, host:"tipitakapalireader.org"});
+  }
+  const source = rows => ({
+    state: state === "partial" ? "partial" : rows.length ? "complete" : "empty",
+    through, intervals, rows, scope:"reader",
+  });
+  return { edge:source(edge), referrals:source([...totals].map(([operator,n])=>({operator,n}))) };
 }
 export function summarize(rows) {
   const get = rows.filter((r) => r.method === "GET" && r.operation === "text");

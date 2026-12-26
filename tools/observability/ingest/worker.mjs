@@ -1,5 +1,6 @@
 import { recordDocuments } from "./document-time.mjs";
 import { admit, maintain } from "../queries/agent-delivery.mjs";
+import { scheduledAgents } from "./agent-probes.mjs";
 import { collectionOpen } from "./collection.mjs";
 import { deliver } from "./delivery.mjs";
 import { afterConflict, writeAttempts } from "./contention.mjs";
@@ -68,7 +69,7 @@ async function grant(env, source, now, size, terminal = false) {
     saved.available -= size;
     return true;
   }
-  const amount = ["probe", "deployment"].includes(source)
+  const amount = ["agent-delivery", "probe", "deployment"].includes(source)
     ? size
     : Math.max(size, 65536);
   const limit =
@@ -399,8 +400,16 @@ export default {
     }
     return result;
   },
-  scheduled(_, env, ctx) {
-    if(env.AGENT_DB) ctx.waitUntil(maintain(env,Date.now(),collectionOpen(env,Date.now()) && env.COLLECT==="1"));
+  scheduled(controller, env, ctx) {
+    const now = Date.now();
+    const minute = new Date(controller?.scheduledTime ?? now).getUTCMinutes();
+    if(env.AGENT_DB) {
+      const collecting = collectionOpen(env,now) && env.COLLECT==="1";
+      ctx.waitUntil(maintain(env,now,collecting));
+      if(collecting && minute % 30 === 1) ctx.waitUntil(scheduledAgents(env,now));
+    }
+    // The additional heartbeat must not double the existing probe schedule.
+    if(controller?.cron === "6,16,26,36,46,56 * * * *") return;
     ctx.waitUntil(probe(env, Date.now(), true));
     ctx.waitUntil(publishReleases(env));
   },

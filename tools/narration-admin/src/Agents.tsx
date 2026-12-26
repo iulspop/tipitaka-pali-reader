@@ -28,17 +28,15 @@ import {
 export type { AgentReport };
 function Data(props: {
   source?: Source;
+  empty?: string;
   children: (rows: Row[]) => JSX.Element;
 }) {
   const status = () => props.source?.state;
   return (
     <>
-      <Show when={status() === "partial"}>
-        <p>Some intervals are missing.</p>
-      </Show>
       <Show
         when={
-          ["complete", "partial"].includes(status() || "") &&
+          ["complete", "partial", "lastRun"].includes(status() || "") &&
           props.source?.rows?.length
         }
         fallback={
@@ -47,10 +45,10 @@ function Data(props: {
               ? "Delayed · last complete " +
                 stamp(props.source!.through!) +
                 " UTC"
-              : status() === "empty"
-                ? "No observations in this period."
+              : status() === "empty" || status() === "partial"
+                ? props.empty || "No observations during recorded intervals."
                 : status() === "missing"
-                  ? "No coverage for this period."
+                  ? "Waiting for a recorded five-minute interval."
                   : "This source is unavailable."}
           </p>
         }
@@ -67,8 +65,8 @@ function Activity(props: { rows: Row[] }) {
     at() && points().some((p) => p.at === at())
       ? props.rows.filter((r) => r.at === at())
       : props.rows;
-  const max = () =>
-    Math.max(1, ...points().map((p) => p.values.reduce((a, b) => a + b, 0)));
+  const max = createMemo(() =>
+    Math.max(1, ...points().map((p) => p.values.reduce((a, b) => a + b, 0))));
   const top = (i: number, k: number) =>
     180 -
     (170 *
@@ -76,20 +74,21 @@ function Activity(props: { rows: Row[] }) {
         [i].values.slice(0, k)
         .reduce((a, b) => a + b, 0)) /
       max();
-  const x = (i: number) => (600 * i) / Math.max(1, points().length - 1);
-  function area(k: number) {
-    const edge = (j: number) => points().map((_, i) => x(i) + "," + top(i, j));
-    return edge(k + 1)
-      .concat(edge(k).reverse())
-      .join(" ");
-  }
   return (
     <div class="agSplit">
       <div>
         <p>
-          {fmt(total(rows()))} estimated requests ·{" "}
-          {at() ? stamp(at()) + " UTC" : "Both domains"}
+          {fmt(total(rows()))} recorded requests ·{" "}
+          {at() ? stamp(at()) + " UTC" : Array.from(new Set(props.rows.map(r=>r.host))).join(" · ")}
         </p>
+        <Show when={points().length > 1} fallback={
+          <For each={operators}>
+            {operator=><div class="agRow">
+              <span>{operator}</span>
+              <strong>{fmt(total(rows().filter(r=>r.operator===operator)))}</strong>
+            </div>}
+          </For>
+        }>
         <svg
           class="agChart"
           viewBox="0 0 600 182"
@@ -101,19 +100,20 @@ function Activity(props: { rows: Row[] }) {
           </For>
           <For each={purposes}>
             {(_, k) => (
-              <polygon
-                points={area(k())}
-                fill={colours[k()]}
-                opacity=".78"
-                stroke="var(--surface)"
-                stroke-width=".8"
-              />
+              <For each={points()}>
+                {(_, i) => (
+                  <rect x={i()*600/points().length+1} y={top(i(),k()+1)}
+                    width={Math.max(1,600/points().length-2)}
+                    height={Math.max(0,top(i(),k())-top(i(),k()+1))}
+                    fill={colours[k()]} opacity=".8"/>
+                )}
+              </For>
             )}
           </For>
           <For each={points()}>
             {(p, i) => (
               <rect
-                x={x(i()) - 300 / points().length}
+                x={i()*600/points().length}
                 width={600 / points().length}
                 height="180"
                 fill={at() === p.at ? "#fff2" : "transparent"}
@@ -141,9 +141,10 @@ function Activity(props: { rows: Row[] }) {
           </select>
           <span>Peak {fmt(max())}</span>
         </div>
+        </Show>
       </div>
       <div>
-        <h2>Purpose</h2>
+        <h2>Declared purpose</h2>
         <For each={purposes}>
           {(p, i) => (
             <div class="agRow">
@@ -445,6 +446,7 @@ function Delivery(props: { rows: Row[] }) {
     <div class="agGrid">
       <section>
         <h2>Handler requests</h2>
+        <p>{fmt(total(props.rows))} requests across all clients</p>
         <p>
           {fmt(total(text().filter((r) => r.outcome === "body")))} bodies served
           across {fmt(total(text()))} text GETs
@@ -551,7 +553,7 @@ export function Agents(props: {
           </For>
         </nav>
         <div>
-          <Show when={tab() === "Activity"}>
+          <Show when={tab() === "Activity" || tab() === "Delivery"}>
             <select
               aria-label="Operator"
               onChange={(e) => filter(e.currentTarget.value)}
@@ -578,10 +580,20 @@ export function Agents(props: {
       <Show when={message()}>
         <p role="alert">{message()}</p>
       </Show>
+      <Show when={!props.sample && (tab()==="Activity" || tab()==="Delivery") && source()?.delivery?.through}>
+        <p class="agCoverage">
+          {source()?.delivery?.state==="partial" ? "Partial coverage · " : ""}
+          Through {stamp(source()!.delivery!.through!)} UTC
+          <Show when={source()?.delivery?.gaps}> · Collection limit reached during {source()?.delivery?.gaps} five-minute {source()?.delivery?.gaps===1 ? "interval" : "intervals"}</Show>
+        </p>
+      </Show>
       <Show when={tab() === "Activity"}>
         <section>
           <h2>Automated requests</h2>
-          <Data source={source()?.edge}>
+          <Show when={!props.sample}>
+            <p>We sample about 1 in 2,048 bulk crawler requests and count interactive retrievals and AI referrals until the daily limit. Totals show recorded requests only.</p>
+          </Show>
+          <Data source={source()?.edge} empty="0 recognized automated requests during recorded intervals.">
             {(rows) => (
               <Show
                 when={filtered(rows).some((r) => r.trust !== "unknown")}
@@ -597,6 +609,9 @@ export function Agents(props: {
         <div class="agGrid">
           <section>
             <h2>Research checks</h2>
+            <Show when={!props.sample && source()?.checks?.through}>
+              <small>Latest run · {stamp(source()!.checks!.through!)} UTC</small>
+            </Show>
             <Data source={source()?.checks}>
               {(rows) => (
                 <>
@@ -615,9 +630,9 @@ export function Agents(props: {
           </section>
           <section>
             <h2>Referrals from AI tools</h2>
-            <Data source={source()?.referrals}>
+            <Data source={source()?.referrals} empty="0 recognized AI referrals during recorded intervals.">
               {(rows) => (
-                <For each={filtered(rows)}>
+                <For each={filtered(rows)} fallback={<p>No referrals for this operator.</p>}>
                   {(r) => (
                     <div class="agRow">
                       {r.operator}
@@ -645,8 +660,17 @@ export function Agents(props: {
       <Show when={tab() === "Checks"}>
         <section>
           <h2>WebMCP</h2>
-          <small>Controlled checks · No reader activity included</small>
-          <Data source={source()?.webmcp}>
+          <Show when={!props.sample}>
+            <h3>Live site</h3>
+            <small>Every 30 minutes{source()?.readiness?.through ? " · "+stamp(source()!.readiness!.through!)+" UTC" : ""}</small>
+            <Data source={source()?.readiness}>
+              {(rows) => <For each={rows}>{r=><div class="agRow">{webmcpChecks[r.id]} <span class={r.result}>{r.result}</span></div>}</For>}
+            </Data>
+            <h3>Browser checks at release</h3>
+          </Show>
+          <small>Controlled checks · No reader activity included{!props.sample && source()?.webmcp?.through ? " · "+stamp(source()!.webmcp!.through!)+" UTC" : ""}</small>
+          <Data source={source()?.webmcp?.state==="delayed" && source()?.webmcp?.rows?.length
+            ? {...source()!.webmcp!,state:"lastRun"} : source()?.webmcp}>
             {(rows) => (
               <For each={rows}>
                 {(r) => <div class="agRow">
@@ -662,10 +686,10 @@ export function Agents(props: {
       </Show>
       <Show when={tab() === "Delivery"}>
         <section>
-          <h2>Delivery at the edge</h2>
-          <Data source={source()?.edge}>
+          <h2>Automated requests at the reader</h2>
+          <Data source={source()?.edge} empty="0 recognized automated requests during recorded intervals.">
             {(rows) => (
-              <For each={["tipitakapalireader.org", "palireader.org"]}>
+              <For each={Array.from(new Set(filtered(rows).map(r=>r.host)))} fallback={<p>No requests for this operator.</p>}>
                 {(host) => (
                   <div class="agRow">
                     <strong>{host}</strong>
@@ -675,7 +699,7 @@ export function Agents(props: {
                           {status} ·{" "}
                           {fmt(
                             total(
-                              rows.filter(
+                              filtered(rows).filter(
                                 (r) => r.host === host && r.status === status,
                               ),
                             ),
@@ -689,6 +713,7 @@ export function Agents(props: {
             )}
           </Data>
           <h3>Security actions</h3>
+          <Show when={source()?.security} fallback={<p>Firewall events are separate. Requests blocked before reaching the reader are excluded.</p>}>
           <Data source={source()?.security}>
             {(rows) => (
               <p>
@@ -697,6 +722,7 @@ export function Agents(props: {
               </p>
             )}
           </Data>
+          </Show>
         </section>
         <Data source={source()?.delivery}>
           {(rows) => <Delivery rows={rows} />}

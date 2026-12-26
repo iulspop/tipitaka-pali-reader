@@ -118,7 +118,10 @@ function selectionBridge(context, call, session) {
             { signal },
           );
         } catch {
-          if (!signal.aborted) revoke();
+          if (!signal.aborted) {
+            revoke();
+            console.warn("[TPR WebMCP] Selection tool registration failed");
+          }
         }
       };
     } catch {
@@ -173,9 +176,11 @@ export function start(mode, sharing) {
     const controller = (active = new AbortController());
     const { signal } = controller;
     pending = (async () => {
+      let registering;
       try {
         for (const spec of specifications) {
           if (signal.aborted) return;
+          registering = spec.name;
           const op = spec.name.slice("tpr_web_".length);
           await context.registerTool(
             {
@@ -199,7 +204,10 @@ export function start(mode, sharing) {
         if (sharing && !signal.aborted)
           revoke = selectionBridge(context, call, signal);
       } catch {
-        if (active === controller) stop();
+        if (active === controller) {
+          stop();
+          console.warn("[TPR WebMCP] Registration failed", registering);
+        }
       }
     })();
     return pending;

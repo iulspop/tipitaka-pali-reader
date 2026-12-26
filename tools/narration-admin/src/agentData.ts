@@ -17,14 +17,14 @@ export type Row = DeliveryFields & {
   result: string;
   evidence: string;
 };
-export type Source = { state: string; through?: number; rows?: Row[] };
+export type Source = { state: string; through?: number; rows?: Row[]; intervals?: number; scope?: string; gaps?: number; earliest?: number };
 export type AgentReport = {
   schema: number;
   period: string;
   release: string;
   generated: number;
   sources: Partial<
-    Record<"edge" | "security" | "delivery" | "checks" | "webmcp" | "referrals", Source>
+    Record<"edge" | "security" | "delivery" | "checks" | "webmcp" | "readiness" | "referrals", Source>
   >;
 };
 export const operators = ["OpenAI", "Google", "Anthropic", "Other"];
@@ -124,6 +124,10 @@ export function series(rows: Row[]) {
   }));
 }
 export const webmcpChecks: Record<string, string> = {
+  origin: "Trial origin and expiration",
+  pages: "Reader, Library and Search registration scripts",
+  module: "Tool module integrity",
+  exclusion: "No tools on missing pages",
   "wm-support": "Browser API available in test profile",
   "wm-registration": "Tools survive the Flutter handoff",
   "wm-execution": "Reference, search and verification tools",

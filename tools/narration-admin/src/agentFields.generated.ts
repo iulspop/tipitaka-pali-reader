@@ -41,5 +41,31 @@ export const agentFields = {
     "small",
     "medium",
     "large"
+  ],
+  "operator": [
+    "none",
+    "OpenAI",
+    "Google",
+    "Anthropic",
+    "Other"
+  ],
+  "purpose": [
+    "Indexing",
+    "Retrieval",
+    "Training",
+    "Other"
+  ],
+  "trust": [
+    "verified",
+    "claimed",
+    "referral",
+    "none"
+  ],
+  "status": [
+    "2xx",
+    "3xx",
+    "403",
+    "Other 4xx",
+    "5xx"
   ]
 } as const;

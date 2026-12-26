@@ -42,16 +42,16 @@ function inject(request, response, env) {
     !response.headers.get("content-type")?.startsWith("text/html")
   )
     return response;
-  const { pathname } = new URL(request.url);
+  const { pathname, origin } = new URL(request.url);
   if (!inScope(scope, pathname)) return response;
   const loader =
-    '<script>(()=>{try{const c=document.modelContext,f=document.featurePolicy;if(typeof c?.registerTool!=="function"||f?.features?.().includes("tools")&&!f.allowsFeature("tools")||!isSecureContext||top!==window||window.__tprWebMCP)return;const p=window.__tprWebMCP=import("' +
+    '<script>(()=>{const tag="[TPR WebMCP]";try{if(!isSecureContext||top!==window||window.__tprWebMCP)return;const f=document.featurePolicy;if(f?.features?.().includes("tools")&&!f.allowsFeature("tools"))return console.debug(tag,"Permissions Policy blocks tools");const c=document.modelContext;if(typeof c?.registerTool!=="function")return console.debug(tag,"API unavailable. Check browser support and origin trial status.");const p=window.__tprWebMCP=import("' +
     path +
     '").then(m=>m.start("' +
     scope +
     '",' +
     (env.TPR_WEBMCP_SELECTION === "on") +
-    ")).catch(()=>{});c.waitForToolsUntil?.(p)}catch{}})()</script>";
+    ')).catch(()=>console.warn(tag,"Module failed to load or start"));c.waitForToolsUntil?.(p)}catch{console.warn(tag,"Bootstrap failed")}})()</script>';
   const html = new HTMLRewriter()
     .on("head", {
       element(el) {
@@ -59,6 +59,16 @@ function inject(request, response, env) {
       },
     })
     .transform(response);
+  // Chrome validates the signed token against the document origin. Never
+  // emit it on preview hosts or on responses outside the enabled scope.
+  const trial = env.TPR_WEBMCP_ORIGIN_TRIAL?.trim();
+  if (
+    origin === "https://tipitakapalireader.org" &&
+    trial &&
+    /^[A-Za-z0-9+/]{32,4096}={0,2}$/.test(trial)
+  ) {
+    html.headers.append("Origin-Trial", trial);
+  }
   if (!/(?:^|,)\s*tools\s*=/.test(html.headers.get("Permissions-Policy") || ""))
     html.headers.append("Permissions-Policy", "tools=(self)");
   html.headers.delete("etag");

@@ -1,8 +1,10 @@
 # WebMCP in Tipiṭaka Pāḷi Reader
 
-Production pilot · 25 December 2026 · Reader build `7bd17c95a4bcdf59`
+Corpus-wide production rollout · 25 December 2026 · Reader build `7bd17c95a4bcdf59`
 
-The [MN 1](https://tipitakapalireader.org/read/mn1?from=p7-2#p7-2) and [Dhp 179–196](https://tipitakapalireader.org/read/dhp179-196?from=p598-1#p598-1) pages have the four public tools and one-time sharing enabled. The switches default to off in other environments. Live checks in Chrome with the test flags verified registration before and after Flutter, all four tools, exact citations, one-use sharing and the exclusion of MN 10. Chromium and WebKit loaded the reader without fetching the adapter. Independent assistant evaluation remains pending. The Admin view is deployed. Production has no agent snapshot database bound, so the controlled results are available locally only.
+The four public WebMCP tools are available across the reader, Home, Library and Search in compatible browsers. A reader can also approve a single retrieval of selected text. Production Worker `1e287c73-b73c-4c56-9de6-f5fb0c456984` expanded discovery from the two-work pilot by changing only `TPR_WEBMCP` to `all`. The switches default to off in other environments.
+
+Admin reads private aggregate snapshots. The [reporting runbook](implementation-status.md) describes scheduled checks and production browser verification.
 
 A compatible browser assistant can use the public research API from an open TPR tab. The four public tools accept explicit inputs only. For example, given “check this quotation at M-i 7:2”, the assistant can retrieve the English and Pāḷi sentence, check the quote against the same revision and cite [the exact sentence](https://tipitakapalireader.org/read/mn1?from=p7-2#p7-2). A client that just fetches a link still has the HTML, Markdown, JSON and discovery paths described in the [retrieval guide](retrieval-guide.md). Bhante’s hosted MCP server has its own data and release cycle.
 
@@ -42,7 +44,7 @@ node tools/reader_cloud/webmcp_perf.cjs
 
 The harness runs the locally bundled Worker on loopback with Miniflare. For the recorded run, the asset root was `build/observability-release` with a fresh Flutter compilation supplied via `WEBMCP_MAIN`. The full drag test needs that variable. Without it, the selection probe stays pending. Service workers and off-origin page requests are blocked. Keep `--enable-blink-features=WebMCP,WebMCPTesting` confined to a disposable Chrome test profile. The [browser API documentation](https://developer.chrome.com/docs/ai/webmcp) describes availability.
 
-The browser suite writes `build/agent-lab/webmcp-checks.json` locally. The seven fixed rows contain only an ID and pass, fail or pending. The existing Admin snapshot interface accepts them via `snapshot(db, "webmcp", release, period, through, rows)` with the matching release and aligned reporting time. Snapshots expire after two hours. The test does not upload results. **Agents experience → Checks → WebMCP** separates browser capability, registration, execution, citation, selection, fallback and independent assistant success. Do not use a local run as a production health report.
+The browser suite writes `build/agent-lab/webmcp-checks.json` locally. The seven fixed rows contain only an ID and pass, fail or pending. The existing Admin snapshot interface accepts them via `snapshot(db, "webmcp", release, period, through, rows)` with the matching release and aligned reporting time. Live readiness and research results become delayed after two hours. Browser checks retain the last release result with its timestamp until retention cleanup. Local tests do not upload results. **Agents experience → Checks → WebMCP** separates browser capability, registration, execution, citation, selection, fallback and independent assistant success. Do not use a local run as a production health report.
 
 ## Results and rollout
 
@@ -61,10 +63,23 @@ The final capability check was 296 bytes gzipped. These local Chrome medians com
 
 Small timing differences varied between runs. Neither run showed a repeatable regression above 5%. These tests establish a local baseline only.
 
+## Discovery in ordinary Chrome profiles
+
+On 25 December 2026, a fresh Chrome 159.0.8154.113 profile without experimental flags discovered four tools and resolved a reference on [MN 10](https://tipitakapalireader.org/read/mn10), its English page, [SN 43.1](https://tipitakapalireader.org/read/sn43.1), a [Dhammapada commentary passage](https://tipitakapalireader.org/read/vol/dhp-a-4468702d61~1#p2764-1), Home, Library, the MN collection, Search, search results and Advanced Search. The production checks also passed for MN 1 before and after Flutter, exact quotation verification, Dhp 183, a one-time selection grant, Chromium discovery and WebKit fallback. The sampled clip, Admin, API, Markdown and 404 responses carried neither loader nor token.
+
+The token expires at `2027-05-25T00:00:00Z`. Check renewal before 24 May 2027.
+
+To renew and verify the rollout, follow these steps.
+
+1. [Register for WebMCP](https://developer.chrome.com/origintrials/#/register_trial/4163014905550602241) with the exact first-party origin `https://tipitakapalireader.org`. This is the destination of shared links. Subdomain and third-party matching are unnecessary.
+2. Set the reader Worker's `TPR_WEBMCP_ORIGIN_TRIAL` text binding to the token alone and deploy the Worker containing the header support. Preserve this binding on subsequent builds. The Worker appends the [Origin-Trial header](https://developer.chrome.com/docs/web-platform/origin-trials) to successful HTML responses on the enrolled origin and enabled routes. Chrome verifies validity and expiry. Track the expiry on the registration and renew as needed.
+3. In a fresh Chrome profile without switches, check the document response header and the WebMCP trial status under DevTools → Application → Frames → top. Check MN 1 and Dhp 179–196 in pilot mode. In production, also check MN 10, a commentary deep link, Home, Library and Search. Confirm exclusions on a clip and a missing document. Check the four public tool names before and after Flutter loads. The temporary selection tool requires separate approval.
+4. Filter the console for `[TPR WebMCP]` and enable verbose output. Expected skips for policy or browser support use debug messages. Module, bootstrap and registration failures use warnings. Diagnostics omit request arguments, selections and raw exception text. The test token in the local routing harness checks header placement only.
+
 ## Release controls
 
 1. Leave `TPR_WEBMCP` and `TPR_WEBMCP_SELECTION` unset for ordinary builds. The adapter also requires `TPR_RESEARCH=on`. No editorial approvals change with these switches.
 2. On a staging Worker use `TPR_WEBMCP=pilot` for MN 1 and Dhp 179–196 only. A pilot limits where tools register. The public corpus remains searchable from an eligible page. A page first loaded outside the pilot needs an eligible document load to acquire the adapter.
-3. Before expanding the pilot, review access logs and test with an independent, compatible assistant using the MN 1 and Dhp 183 questions. Check the assistant’s actual choice of tools, citations, preserved brackets and treatment of missing commentary. Browser automation cannot pass this separate check. **Independent assistant evaluation is pending.**
-4. After review, `TPR_WEBMCP=all` includes reader pages, Home, Library and Search. Keep selection separately gated with `TPR_WEBMCP_SELECTION=on` only after consent review. Exclude clips, Admin and error pages. Update public discovery guidance when the feature is broadly available.
+3. For follow-up evaluation, review access logs and test with an independent, compatible assistant using the MN 1 and Dhp 183 questions. Check the assistant’s actual choice of tools, citations, preserved brackets and treatment of missing commentary. Browser automation cannot pass this separate check. **Independent assistant evaluation is pending.**
+4. For production releases, preserve `TPR_RESEARCH=on`, `TPR_WEBMCP=all` and the origin trial binding. Keep selection separately gated with `TPR_WEBMCP_SELECTION=on` only after consent review. Exclude clips, Admin and error pages. Update public discovery guidance when the feature is broadly available.
 5. To roll back, turn both switches off and refresh any cached HTML. Marked calls then receive 503 while ordinary research calls remain available. Already open tabs can retain registrations until navigation and an already granted in-memory excerpt until use, expiry or revocation. Verify a fresh page has no loader and ordinary reader and API tests still pass.

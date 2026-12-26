@@ -175,6 +175,7 @@ function bundle(outfile) {
         const response=new Response(asset.body,asset);
         const percent=Number(env.TPR_EARLY_HOME_PERCENT);
         response.headers.append("Server-Timing","home;desc="+(Number.isInteger(percent)&&percent>=0&&percent<=100?percent:0));
+        observe(request,response,start,env,ctx);
         return webmcp.inject(request,response,env);
       }
       return webmcp.inject(request,await routes.staticResponse(request,env.ASSETS),env);

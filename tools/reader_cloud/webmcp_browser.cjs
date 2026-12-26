@@ -33,7 +33,7 @@ async function check(name, run) {
   row.result = "pass";
   console.log(name, "passed");
 }
-async function server(mode = "pilot", sharing = true) {
+async function server(mode = "pilot", sharing = true, trial = "") {
   const scriptPath = "build/wm-reader.mjs";
   require("./build_routes.cjs").bundle(scriptPath);
   const mf = new Miniflare({
@@ -49,6 +49,7 @@ async function server(mode = "pilot", sharing = true) {
       TPR_RELATIONS: "on",
       TPR_WEBMCP: mode,
       TPR_WEBMCP_SELECTION: sharing ? "on" : "off",
+      TPR_WEBMCP_ORIGIN_TRIAL: trial,
     },
     serviceBindings: {
       ASSETS: async (r) => {
@@ -142,6 +143,7 @@ async function enabled(base) {
     });
     const response = await p.goto(base + mn, { waitUntil: "domcontentloaded" });
     const html = await response.text();
+    assert.equal(response.headers()["origin-trial"], undefined);
     assert.equal(response.status(), 200);
     const tag = html.match(/<script>[^<]*__tprWebMCP[^<]*<\/script>/)?.[0];
     assert(tag);
@@ -375,9 +377,14 @@ async function enabled(base) {
 async function fallback(base) {
   const testBrowser = await chromium.launch({ channel: "chrome", args });
   try {
-    for (const scenario of ["blocked", "partial"]) {
+    for (const scenario of ["blocked", "partial", "module"]) {
       const p = await tab(testBrowser, base);
       const errors = [];
+      const diagnostics = [];
+      p.on("console", (message) => {
+        if (message.text().startsWith("[TPR WebMCP]"))
+          diagnostics.push(message.text());
+      });
       p.on("pageerror", (e) => errors.push(e.message));
       if (scenario === "blocked") {
         await p.route("**/read/mn1*", async (route) => {
@@ -390,6 +397,8 @@ async function fallback(base) {
             },
           });
         });
+      } else if (scenario === "module") {
+        await p.route("**/api/v1/webmcp-*.mjs", (route) => route.abort());
       } else {
         await p.addInitScript(() => {
           const api = document.modelContext;
@@ -406,10 +415,26 @@ async function fallback(base) {
       }
       await p.goto(base + mn, { waitUntil: "domcontentloaded" });
       await ready(p);
-      if (scenario === "blocked")
+      if (scenario === "blocked") {
         assert(await p.evaluate(() => !window.__tprWebMCP));
-      else {
+        assert(
+          diagnostics.includes("[TPR WebMCP] Permissions Policy blocks tools"),
+        );
+      } else if (scenario === "module") {
+        assert(
+          diagnostics.includes("[TPR WebMCP] Module failed to load or start"),
+        );
+        await count(p, 0);
+      } else {
         assert(await p.evaluate(() => window.rejected > 0));
+        assert(
+          diagnostics.includes(
+            "[TPR WebMCP] Registration failed tpr_web_evidence",
+          ),
+        );
+        assert(
+          !diagnostics.join(" ").includes("simulated registration rejection"),
+        );
         await count(p, 0);
       }
       assert(await p.evaluate(() => !window.tprAssistantSelection));
@@ -439,9 +464,31 @@ async function fallback(base) {
   }
 }
 async function gates() {
-  for (const mode of ["off", "all"]) {
-    const { mf, base } = await server(mode, false);
+  const trial = "A".repeat(100) + "==";
+  for (const mode of ["off", "pilot", "all"]) {
+    const { mf, base } = await server(mode, false, trial);
     try {
+      for (const path of [
+        mn,
+        "/read/mn1/en",
+        dhp,
+        "/read/mn10",
+        "/read/x",
+        "/api/v1/resolve?ref=mn1",
+      ]) {
+        const res = await mf.dispatchFetch(
+          "https://tipitakapalireader.org" + path,
+        );
+        const enrolled = [mn, "/read/mn1/en", dhp].includes(path)
+          ? mode !== "off"
+          : mode === "all" && path === "/read/mn10";
+        assert.equal(
+          res.headers.get("origin-trial"),
+          enrolled ? trial : null,
+          mode + path,
+        );
+        await res.body?.cancel();
+      }
       for (const page of [
         "/",
         "/library",
@@ -450,6 +497,7 @@ async function gates() {
         "/read/x",
       ]) {
         const response = await fetch(base + page);
+        assert.equal(response.headers.has("origin-trial"), false);
         assert.equal(
           (await response.text()).includes("__tprWebMCP"),
           mode === "all" && page !== "/read/x",
@@ -462,7 +510,7 @@ async function gates() {
         });
         assert.equal(
           result.status,
-          !marker || (marker === "1" && mode === "all") ? 200 : 503,
+          !marker || (marker === "1" && mode !== "off") ? 200 : 503,
         );
       }
     } finally {

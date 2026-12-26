@@ -1,4 +1,4 @@
-import { delivery, periods, slot, bucket } from "./agent-delivery.mjs";
+import { delivery, periods, slot, bucket, signals } from "./agent-delivery.mjs";
 import { projected } from "../contracts/budget.mjs";
 const actions = ["Indexing", "Retrieval", "Training", "Other"];
 const providers = ["OpenAI", "Google", "Anthropic", "Other"];
@@ -27,6 +27,10 @@ const only = (row, keys) =>
   keys.every((k) => Object.hasOwn(row, k));
 // Only fixed, disjoint aggregate exports. No pass-through JSON or client labels.
 export function acceptable(source, list) {
+  if (source === "readiness") return Array.isArray(list) && list.length === 4 &&
+    new Set(list.map(r=>r?.id)).size === 4 &&
+    list.every(r => only(r,["id","result"]) &&
+      ["origin","module","pages","exclusion"].includes(r.id) && ["pass","fail"].includes(r.result));
   // Independent controlled probes. Missing steps must stay pending.
   if (source === "webmcp") return Array.isArray(list) &&
     list.length === webmcp.length && new Set(list.map(r=>r?.id)).size === webmcp.length &&
@@ -83,7 +87,7 @@ export async function snapshot(db, source, release, period, through, rows) {
     through % slot !== 0 ||
     through > Date.now() ||
     !/^[0-9a-f]{16}$/.test(release) ||
-    !["checks", "webmcp", "edge", "security", "referrals"].includes(source) ||
+    !["checks", "webmcp", "readiness", "edge", "security", "referrals"].includes(source) ||
     (source === "edge" &&
       rows.some((r) => r.at < through - periods[period] || r.at >= through))
   )
@@ -121,23 +125,28 @@ export async function agentReport(env, period, now = Date.now()) {
   for (const item of reports?.results || []) {
     const { source, through, payload } = item;
     if (
-      !["edge", "checks", "webmcp", "security", "referrals"].includes(source) ||
+      !["edge", "checks", "webmcp", "readiness", "security", "referrals"].includes(source) ||
       through > now
     )
       continue;
     try {
       const rows = JSON.parse(payload);
       if (!acceptable(source, rows)) continue;
-      const stale = now - through > (["checks", "webmcp"].includes(source) ? 7200000 : 1800000);
+      const stale = now - through > (["checks", "webmcp","readiness"].includes(source) ? 7200000 : 1800000);
       data.sources[source] = {
         state: stale ? "delayed" : rows.length ? "complete" : "empty",
         through,
-        rows: stale ? [] : rows,
+        rows: stale && source !== "webmcp" ? [] : rows,
       };
     } catch {}
   }
   data.sources.delivery = await delivery(env, period, now).catch(() => ({
     state: "unavailable",
   }));
+  if (env.AGENT_SIGNALS === "on") {
+    const live = await signals(env, period, now, data.sources.delivery).catch(()=>({}));
+    data.sources.edge ??= live.edge;
+    data.sources.referrals ??= live.referrals;
+  }
   return data;
 }
